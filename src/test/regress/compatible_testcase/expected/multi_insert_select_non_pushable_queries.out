@@ -1,0 +1,800 @@
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- VANILLA FUNNEL QUERY
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE JOIN IS NOT AN EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG)
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+    WHERE U.USER_ID != E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (100, 101, 102)
+  ) T
+  GROUP BY USER_ID
+) Q;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+--  FUNNEL GROUPED BY WHETHER OR NOT A USER HAS DONE AN EVENT
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE JOIN IS NOT AN EQUI JOIN LEFT PART OF THE UNION
+-- IS NOT EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG, VALUE_2_AGG )
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT)
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID != E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (100, 101, 102)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (103, 104, 105)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 10
+      AND E.USER_ID <= 25
+      AND E.EVENT_TYPE IN (106, 107, 108)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+-- NOT PUSHABLE SINCE THE JOIN IS NOT AN EQUI JOIN RIGHT PART OF THE UNION
+-- IS NOT JOINED ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG, VALUE_2_AGG )
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT)
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (100, 101, 102)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.EVENT_TYPE
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (103, 104, 105)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 10
+      AND E.USER_ID <= 25
+      AND E.EVENT_TYPE IN (106, 107, 108)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT;
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- THE LEFT JOIN CONDITON IS NOT ON THE PARTITION COLUMN (I.E., IS IT PART_KEY DIVIDED BY 2)
+-- STILL, RECURSIVE PLANNING WILL KICK IN TO PLAN SOME PART OF THE QUERY
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG, VALUE_2_AGG )
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT)
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (100, 101, 102)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 10
+      AND U.USER_ID <= 25
+      AND E.EVENT_TYPE IN (103, 104, 105)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 10
+      AND E.USER_ID <= 25
+      AND E.EVENT_TYPE IN (106, 107, 108)
+  ) T2 ON (T1.USER_ID = (T2.USER_ID)/2)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT;
+DEBUG:  Set operations are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E."TIME" FROM PUBLIC.USERS_TABLE U, PUBLIC.EVENTS_TABLE E WHERE ((U.USER_ID OPERATOR(UX_CATALOG.=) E.USER_ID) AND (U.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (U.USER_ID OPERATOR(UX_CATALOG.<=) 25) AND (E.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[100, 101, 102])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E."TIME" FROM PUBLIC.USERS_TABLE U, PUBLIC.EVENTS_TABLE E WHERE ((U.USER_ID OPERATOR(UX_CATALOG.=) E.USER_ID) AND (U.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (U.USER_ID OPERATOR(UX_CATALOG.<=) 25) AND (E.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[103, 104, 105])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE) UNION SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE)
+DEBUG:  generating subplan XXX_1 for subquery SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E."TIME" FROM PUBLIC.USERS_TABLE U, PUBLIC.EVENTS_TABLE E WHERE ((U.USER_ID OPERATOR(UX_CATALOG.=) E.USER_ID) AND (U.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (U.USER_ID OPERATOR(UX_CATALOG.<=) 25) AND (E.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[100, 101, 102]))) UNION SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E."TIME" FROM PUBLIC.USERS_TABLE U, PUBLIC.EVENTS_TABLE E WHERE ((U.USER_ID OPERATOR(UX_CATALOG.=) E.USER_ID) AND (U.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (U.USER_ID OPERATOR(UX_CATALOG.<=) 25) AND (E.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[103, 104, 105])))
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning the distributed subquery since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  generating subplan XXX_2 for subquery SELECT DISTINCT USER_ID, 'HAS DONE EVENT'::TEXT AS HASDONE_EVENT FROM PUBLIC.EVENTS_TABLE E WHERE ((USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USER_ID OPERATOR(UX_CATALOG.<=) 25) AND (EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[106, 107, 108])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, INT4(SUM(ARRAY_LENGTH(EVENTS_TABLE, 1))) AS VALUE_1_AGG, LENGTH(HASDONE_EVENT) AS VALUE_2_AGG FROM (SELECT T1.USER_ID, ARRAY_AGG(T1.EVENT ORDER BY T1."TIME") AS EVENTS_TABLE, COALESCE(T2.HASDONE_EVENT, 'HAS NOT DONE EVENT'::TEXT) AS HASDONE_EVENT FROM ((SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE)) T1 LEFT JOIN (SELECT "intermediate_result".USER_ID, "intermediate_result".HASDONE_EVENT FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, HASDONE_EVENT TEXT)) T2 ON ((T1.USER_ID OPERATOR(UX_CATALOG.=) (T2.USER_ID OPERATOR(UX_CATALOG./) 2)))) GROUP BY T1.USER_ID, T2.HASDONE_EVENT) T GROUP BY USER_ID, HASDONE_EVENT
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+RESET CLIENT_MIN_MESSAGES;
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FUNNEL, GROUPED BY THE NUMBER OF TIMES A USER HAS DONE AN EVENT
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE RIGHT OF THE UNION QUERY IS NOT JOINED ON
+-- THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG, VALUE_2_AGG)
+SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>1'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 10 AND
+      USERS_TABLE.USER_ID <= 70 AND
+      EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+      )
+    UNION
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>2'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID != EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 10 AND
+      USERS_TABLE.USER_ID <= 70 AND
+      EVENTS_TABLE.EVENT_TYPE > 12 AND EVENTS_TABLE.EVENT_TYPE < 14
+    )
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 10 AND
+      USER_ID <= 70 AND
+      USERS_TABLE.VALUE_1 > 15 AND USERS_TABLE.VALUE_1 < 17
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID = SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+ORDER BY
+  COUNT_PAY;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+-- NOT PUSHABLE SINCE THE JOIN CONDITION IS NOT EQUI JOIN
+-- (SUBQUERY_1 JOIN SUBQUERY_2)
+-- STILL, RECURSIVE PLANNING WILL KICK IN
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, VALUE_1_AGG, VALUE_2_AGG)
+SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>1'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 10 AND
+      USERS_TABLE.USER_ID <= 70 AND
+      EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+      )
+    UNION
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>2'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 10 AND
+      USERS_TABLE.USER_ID <= 70 AND
+      EVENTS_TABLE.EVENT_TYPE > 12 AND EVENTS_TABLE.EVENT_TYPE < 14
+    )
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 10 AND
+      USER_ID <= 70 AND
+      USERS_TABLE.VALUE_1 > 15 AND USERS_TABLE.VALUE_1 < 17
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID > SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+ORDER BY
+  COUNT_PAY;
+DEBUG:  Set operations are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, 'ACTION=>1'::TEXT AS EVENT, EVENTS_TABLE."TIME" FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<=) 70) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.>) 10) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.<) 12))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID, 'ACTION=>2'::TEXT AS EVENT, EVENTS_TABLE."TIME" FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<=) 70) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.>) 12) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.<) 14))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE) UNION SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE)
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, 'ACTION=>1'::TEXT AS EVENT, EVENTS_TABLE."TIME" FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<=) 70) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.>) 10) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.<) 12)) UNION SELECT USERS_TABLE.USER_ID, 'ACTION=>2'::TEXT AS EVENT, EVENTS_TABLE."TIME" FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<=) 70) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.>) 12) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.<) 14))
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning the distributed subquery since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, COUNT(*) AS COUNT_PAY FROM PUBLIC.USERS_TABLE WHERE ((USER_ID OPERATOR(UX_CATALOG.>=) 10) AND (USER_ID OPERATOR(UX_CATALOG.<=) 70) AND (VALUE_1 OPERATOR(UX_CATALOG.>) 15) AND (VALUE_1 OPERATOR(UX_CATALOG.<) 17)) GROUP BY USER_ID HAVING (COUNT(*) OPERATOR(UX_CATALOG.>) 1)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, INT4(AVG(ARRAY_LENGTH(EVENTS_TABLE, 1))) AS VALUE_1_AGG, INT4(COUNT_PAY) AS VALUE_2_AGG FROM (SELECT SUBQUERY_1.USER_ID, ARRAY_AGG(SUBQUERY_1.EVENT ORDER BY SUBQUERY_1."TIME") AS EVENTS_TABLE, COALESCE(SUBQUERY_2.COUNT_PAY, (0)::BIGINT) AS COUNT_PAY FROM ((SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT, "intermediate_result"."TIME" FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE)) SUBQUERY_1 LEFT JOIN (SELECT "intermediate_result".USER_ID, "intermediate_result".COUNT_PAY FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, COUNT_PAY BIGINT)) SUBQUERY_2 ON ((SUBQUERY_1.USER_ID OPERATOR(UX_CATALOG.>) SUBQUERY_2.USER_ID))) GROUP BY SUBQUERY_1.USER_ID, SUBQUERY_2.COUNT_PAY) SUBQUERY_TOP WHERE (ARRAY_NDIMS(EVENTS_TABLE) OPERATOR(UX_CATALOG.>) 0) GROUP BY COUNT_PAY, USER_ID ORDER BY COUNT_PAY
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+RESET CLIENT_MIN_MESSAGES;
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- MOST RECENTLY SEEN USERS_TABLE EVENTS_TABLE
+---------------------------------------------------------------------
+-- NOTE THAT WE DON'T USE ORDER BY/LIMIT YET
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE LATERAL JOIN IS NOT AN EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 10 AND
+        USER_ID <= 70 AND
+        USERS_TABLE.VALUE_1 > 10 AND USERS_TABLE.VALUE_1 < 12
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE USER_ID != U.USER_ID AND
+          EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+        ) T ON TRUE
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE LATERAL JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 10 AND
+        USER_ID <= 70 AND
+        USERS_TABLE.VALUE_1 > 10 AND USERS_TABLE.VALUE_1 < 12
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE EVENT_TYPE = U.USER_ID AND
+          EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+        ) T ON TRUE
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE LATERAL JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME, VALUE_3 AS VAL_3
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 10 AND
+        USER_ID <= 70 AND
+        USERS_TABLE.VALUE_1 > 10 AND USERS_TABLE.VALUE_1 < 12
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE EVENT_TYPE = U.VAL_3 AND
+          EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+        ) T ON TRUE
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- COUNT THE NUMBER OF DISTINCT USERS_TABLE WHO ARE IN SEGMENT X AND Y AND Z
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE PARTITION KEY IS NOT IN. USE PULL TO COORDINATOR INSTEAD.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD (USER_ID)
+SELECT DISTINCT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID NOT IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 10 AND VALUE_1 <= 20)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 30 AND VALUE_1 <= 40)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 50 AND VALUE_1 <= 60);
+$Q$);
+                   COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: pull to coordinator
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.USER_ID
+         ->  Custom Scan (UXmpp Adaptive)
+               ->  Distributed Subplan XXX_1
+                     ->  Custom Scan (UXmpp Adaptive)
+                           Task Count: 4
+(8 rows)
+
+-- NOT PUSHABLE SINCE PARTITION KEY IS NOT SELECTED FROM THE SECOND SUBQUERY.
+-- USE PULL TO COORDINATOR INSTEAD.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD (USER_ID)
+SELECT DISTINCT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 10 AND VALUE_1 <= 20)
+    AND USER_ID IN (SELECT VALUE_1 FROM USERS_TABLE WHERE VALUE_1 >= 30 AND VALUE_1 <= 40)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 50 AND VALUE_1 <= 60);
+$Q$);
+                   COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: pull to coordinator
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.USER_ID
+         ->  Custom Scan (UXmpp Adaptive)
+               ->  Distributed Subplan XXX_1
+                     ->  Custom Scan (UXmpp Adaptive)
+                           Task Count: 4
+(8 rows)
+
+-- NOT PUSHABLE SINCE SECOND SUBQUERY DOES NOT RETURN BARE PARTITION KEY.
+-- USE PULL TO COORDINATOR INSTEAD.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD (USER_ID)
+SELECT DISTINCT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 10 AND VALUE_1 <= 20)
+    AND USER_ID IN (SELECT 3 * USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 30 AND VALUE_1 <= 40)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 50 AND VALUE_1 <= 60);
+$Q$);
+                   COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: pull to coordinator
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.USER_ID
+         ->  Custom Scan (UXmpp Adaptive)
+               ->  Distributed Subplan XXX_1
+                     ->  Custom Scan (UXmpp Adaptive)
+                           Task Count: 4
+(8 rows)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FIND CUSTOMERS WHO HAVE DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE JOIN IS NOT AN EUQI JOIN
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 101 AND VALUE_1 < 110
+  AND VALUE_2 >= 5
+  AND EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE>101  AND EVENT_TYPE < 110 AND VALUE_3 > 100 AND USER_ID!=USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE THE JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 101 AND VALUE_1 < 110
+  AND VALUE_2 >= 5
+  AND EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE>101  AND EVENT_TYPE < 110 AND VALUE_3 > 100 AND EVENT_TYPE = USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVEN'T DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE JOIN IS NOT AN EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 = 101
+  AND VALUE_2 >= 5
+  AND NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE=101 AND VALUE_3 > 100 AND USER_ID!=USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE THE JOIN IS NOT THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 = 101
+  AND VALUE_2 >= 5
+  AND NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE=101 AND VALUE_3 > 100 AND EVENT_TYPE=USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE SECOND JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 100
+  AND VALUE_2 >= 5
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE!=100 AND VALUE_3 > 100 AND USER_ID=USERS_TABLE.USER_ID)
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE=101 AND VALUE_3 > 100 AND USER_ID!=USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND HAVEN'T DONE Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE FIRST JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_2 >= 5
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 100 AND EVENT_TYPE <= 300 AND VALUE_3 > 100 AND USER_ID!=USERS_TABLE.USER_ID)
+  AND  NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 300 AND EVENT_TYPE <= 350  AND VALUE_3 > 100 AND USER_ID=USERS_TABLE.USER_ID);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X MORE THAN 2 TIMES, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE SECOND JOIN IS NOT AN EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+  SELECT USER_ID,
+         VALUE_2
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 100
+         AND VALUE_1 < 124
+         AND VALUE_2 >= 5
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE > 100
+                            AND EVENT_TYPE < 124
+                            AND VALUE_3 > 100
+                            AND USER_ID != USERS_TABLE.USER_ID
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE THE SECOND JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+  SELECT USER_ID,
+         VALUE_2
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 100
+         AND VALUE_1 < 124
+         AND VALUE_2 >= 5
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE > 100
+                            AND EVENT_TYPE < 124
+                            AND VALUE_3 > 100
+                            AND EVENT_TYPE = USERS_TABLE.USER_ID
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOT PUSHABLE SINCE THE SECOND JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_2_AGG)
+  SELECT USER_ID,
+         VALUE_2
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 100
+         AND VALUE_1 < 124
+         AND VALUE_2 >= 5
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE > 100
+                            AND EVENT_TYPE < 124
+                            AND VALUE_3 > 100
+                            AND USER_ID = USERS_TABLE.VALUE_1
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FIND ME ALL USERS_TABLE WHO HAS DONE SOME EVENT AND HAS FILTERS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE DUE TO NOT IN. USE REPARTITION INSERT/SELECT.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID)
+SELECT USER_ID
+FROM EVENTS_TABLE
+WHERE EVENT_TYPE = 16
+AND VALUE_2 > 50
+AND USER_ID NOT IN
+  (SELECT USER_ID
+   FROM USERS_TABLE
+   WHERE VALUE_1 = 15
+   AND VALUE_2 > 25);
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+-- NOT PUSHABLE SINCE WE'RE NOT SELECTING THE PARTITION KEY.
+-- USE REPARTITION INSERT/SELECT.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID)
+SELECT USER_ID
+FROM EVENTS_TABLE
+WHERE EVENT_TYPE = 16
+AND VALUE_2 > 50
+AND USER_ID  IN
+  (SELECT VALUE_3
+   FROM USERS_TABLE
+   WHERE VALUE_1 = 15
+   AND VALUE_2 > 25);
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+ -- NOT PUSHABLE SINCE WE'RE NOT SELECTING THE PARTITION KEY
+ -- FROM THE EVENTS TABLE. USE REPARTITION INSERT/SELECT.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID)
+SELECT USER_ID
+FROM EVENTS_TABLE
+WHERE EVENT_TYPE = 16
+AND VALUE_2 > 50
+AND EVENT_TYPE  IN
+  (SELECT USER_ID
+   FROM USERS_TABLE
+   WHERE VALUE_1 = 15
+   AND VALUE_2 > 25);
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- WHICH EVENTS_TABLE DID PEOPLE WHO HAS DONE SOME SPECIFIC EVENTS_TABLE
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE DUE TO NOT IN. USE PULL TO COORDINATOR INSTEAD.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_1_AGG)
+SELECT USER_ID, EVENT_TYPE FROM EVENTS_TABLE
+WHERE USER_ID NOT IN (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 500 AND EVENT_TYPE < 505)
+GROUP BY USER_ID, EVENT_TYPE;
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+-- NOT PUSHABLE DUE TO NOT SELECTING THE PARTITION KEY. USE PULL TO COORDINATOR.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_1_AGG)
+SELECT USER_ID, EVENT_TYPE FROM EVENTS_TABLE
+WHERE USER_ID IN (SELECT VALUE_2 FROM EVENTS_TABLE WHERE EVENT_TYPE > 500 AND EVENT_TYPE < 505)
+GROUP BY USER_ID, EVENT_TYPE;
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+-- NOT PUSHABLE DUE TO NOT COMPARING USER ID FROM THE EVENTS TABLE.
+-- USE PULL TO COORDINATOR.
+SELECT COORDINATOR_PLAN($Q$
+EXPLAIN (COSTS OFF)
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_1_AGG)
+SELECT USER_ID, EVENT_TYPE FROM EVENTS_TABLE
+WHERE EVENT_TYPE IN (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 500 AND EVENT_TYPE < 505)
+GROUP BY USER_ID, EVENT_TYPE;
+$Q$);
+                COORDINATOR_PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp INSERT ... SELECT)
+   INSERT/SELECT method: repartition
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+(6 rows)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FIND MY ASSETS THAT HAVE THE HIGHEST PROBABILITY AND FETCH THEIR METADATA
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- NOT PUSHABLE SINCE THE JOIN IS NOT AN EQUI JOIN
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_1_AGG, VALUE_3_AGG)
+SELECT
+    USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1, PROB
+FROM
+   USERS_TABLE
+        JOIN
+   (SELECT
+      MA.USER_ID, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID != MA.USER_ID AND MA.VALUE_1 < 50 AND SHORT_LIST.EVENT_TYPE < 50
+    ) TEMP
+  ON USERS_TABLE.USER_ID = TEMP.USER_ID
+  WHERE USERS_TABLE.VALUE_1 < 50;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+-- NOT PUSHABLE SINCE THE JOIN IS NOT ON THE PARTITION KEY
+INSERT INTO AGG_RESULTS_THIRD(USER_ID, VALUE_1_AGG, VALUE_3_AGG)
+SELECT
+    USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1, PROB
+FROM
+   USERS_TABLE
+        JOIN
+   (SELECT
+      MA.USER_ID, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.VALUE_2 AND MA.VALUE_1 < 50 AND SHORT_LIST.EVENT_TYPE < 50
+    ) TEMP
+  ON USERS_TABLE.USER_ID = TEMP.USER_ID
+  WHERE USERS_TABLE.VALUE_1 < 50;
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- SUPPORTED VIA RECURSIVE PLANNING
+INSERT INTO AGG_RESULTS (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME, VALUE_3 AS VAL_3
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 10 AND USER_ID <= 70 AND
+        USERS_TABLE.VALUE_1 > 10 AND USERS_TABLE.VALUE_1 < 12
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE,(SELECT RANDOM()::INT AS X) AS F
+          WHERE USER_ID = U.USER_ID AND
+          EVENTS_TABLE.EVENT_TYPE > 10 AND EVENTS_TABLE.EVENT_TYPE < 12
+        ) T ON TRUE
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;

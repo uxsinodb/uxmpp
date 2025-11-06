@@ -1,0 +1,1846 @@
+-- This test relies on metadata being synced
+-- that's why is should be executed on MX schedule
+CREATE SCHEMA coordinator_evaluation_combinations_modify;
+SET search_path TO coordinator_evaluation_combinations_modify;
+-- in this test, we are considering combinations of
+-- several UXmpp features, and there is one prepared
+-- statement for the combinations of following:
+--     (a) Router Modify vs Fast Path Router Modify
+--     (b) Local Execution vs Remote Execution
+--     (c) Parameters on distribution key vs Parameters on non-dist key
+--         vs Non-parametrized queries
+--     (d) Coordinator Function Evaluation Required vs
+--         Coordinator Function Evaluation Not Required
+SET uxmpp.next_shard_id TO 1180000;
+-- create a volatile function that returns the local node id
+CREATE OR REPLACE FUNCTION GET_LOCAL_NODE_ID_STABLE()
+RETURNS INT AS $$
+DECLARE localGroupId int;
+BEGIN
+	SELECT groupid INTO localGroupId FROM ux_dist_local_group;
+  RETURN localGroupId;
+END; $$ language pluxsql STABLE;
+SELECT CREATE_DISTRIBUTED_FUNCTION('GET_LOCAL_NODE_ID_STABLE()');
+NOTICE:  procedure COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.GET_LOCAL_NODE_ID_STABLE is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+-- returns 1 on coordinator
+CREATE OR REPLACE FUNCTION get_constant_stable()
+RETURNS INT AS $$
+BEGIN
+  RETURN 1;
+END; $$ language pluxsql STABLE;
+CREATE TYPE user_data AS (name text, age int);
+SET uxmpp.shard_replication_factor TO 1;
+CREATE TABLE user_info_data (user_id int, u_data user_data, user_index int);
+SELECT CREATE_DISTRIBUTED_TABLE('USER_INFO_DATA', 'USER_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- show that local id is 0, we'll use this information
+SELECT GET_LOCAL_NODE_ID_STABLE();
+ GET_LOCAL_NODE_ID_STABLE
+---------------------------------------------------------------------
+                        0
+(1 row)
+
+INSERT INTO user_info_data SELECT i, ('name' || i, i % 20 + 20)::user_data, i FROM generate_series(0,7)i;
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE fast_path_router_with_param(int) AS DELETE FROM user_info_data WHERE USER_ID  = $1 RETURNING USER_ID, U_DATA;
+execute fast_path_router_with_param(0);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       0 | (name0,20)
+(1 row)
+
+execute fast_path_router_with_param(1);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       1 | (name1,21)
+(1 row)
+
+execute fast_path_router_with_param(2);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       2 | (name2,22)
+(1 row)
+
+execute fast_path_router_with_param(3);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | (name3,23)
+(1 row)
+
+execute fast_path_router_with_param(4);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       4 | (name4,24)
+(1 row)
+
+execute fast_path_router_with_param(5);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       5 | (name5,25)
+(1 row)
+
+execute fast_path_router_with_param(6);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       6 | (name6,26)
+(1 row)
+
+execute fast_path_router_with_param(7);
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       7 | (name7,27)
+(1 row)
+
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE fast_path_router_with_param_and_func(int) AS DELETE FROM user_info_data WHERE u_data = ('test', GET_LOCAL_NODE_ID_STABLE())::user_data AND USER_ID  = $1 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data SELECT i, ('test', 0)::user_data FROM generate_series(0,7)i;
+-- should evaluate the function on the coordinator, hence GET_LOCAL_NODE_ID_STABLE() returns zero
+execute fast_path_router_with_param_and_func(0);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       0 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(1);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(2);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       2 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(3);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(4);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(5);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       5 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(6);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       6 | (test,0)
+(1 row)
+
+execute fast_path_router_with_param_and_func(7);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,0)
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test', 0)::user_data, i FROM generate_series(0,7)i;
+PREPARE fast_path_router_with_param_and_func_on_non_dist_key(int) AS
+	DELETE FROM user_info_data WHERE USER_ID = 1 AND user_index = $1 AND u_data = ('test', GET_LOCAL_NODE_ID_STABLE())::user_data RETURNING *;
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(0);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          0
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(1);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          1
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(2);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          2
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(3);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          3
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(4);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          4
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(5);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          5
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(6);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          6
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(7);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          7
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test' || i, 0)::user_data FROM generate_series(0,7)i;
+PREPARE fast_path_router_with_param_on_non_dist_key_and_func(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 1 RETURNING USER_ID, U_DATA;
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test0', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test0,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test1', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test1,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test2', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test2,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test3', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test3,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test4', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test4,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test5', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test5,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test6', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test6,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('test7', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test7,0)
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test', i)::user_data FROM generate_series(0,7)i;
+PREPARE fast_path_router_with_param_on_non_dist_key(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 1 RETURNING
+ USER_ID, u_data;
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 0)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,0)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 2)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 3)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,3)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 4)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,4)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 5)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,5)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 6)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,6)
+(1 row)
+
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 7)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,7)
+(1 row)
+
+INSERT INTO user_info_data SELECT i, ('test', i)::user_data FROM generate_series(0,7)i;
+PREPARE fast_path_router_with_two_params(user_data, int) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = $2 RETURNING
+ USER_ID, u_data;
+EXECUTE fast_path_router_with_two_params(('test', 0)::user_data, 0);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       0 | (test,0)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 1)::user_data, 1);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 2);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       2 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 3)::user_data, 3);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,3)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 4)::user_data, 4);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,4)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 5)::user_data, 5);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       5 | (test,5)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 6)::user_data, 6);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       6 | (test,6)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 7)::user_data, 7);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,7)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+PREPARE fast_path_router_with_only_function AS DELETE FROM user_info_data WHERE GET_LOCAL_NODE_ID_STABLE() = 0 AND USER_ID = 1 RETURNING USER_ID, U_DATA;
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE fast_path_router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+PREPARE insert_with_function_and_param(user_data) AS INSERT INTO user_info_data VALUES (1, $1, GET_LOCAL_NODE_ID_STABLE()) RETURNING USER_ID;
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+ USER_ID
+---------------------------------------------------------------------
+       1
+(1 row)
+
+TRUNCATE user_info_data;
+INSERT INTO user_info_data SELECT i, ('test', i)::user_data FROM generate_series(0,7)i;
+-- make sure that it is also true for non fast-path router queries with paramaters
+PREPARE router_with_param(int) AS DELETE FROM user_info_data WHERE USER_ID  = $1 AND USER_ID = $1 RETURNING USER_ID, U_DATA;
+execute router_with_param(0);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       0 | (test,0)
+(1 row)
+
+execute router_with_param(1);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+execute router_with_param(2);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       2 | (test,2)
+(1 row)
+
+execute router_with_param(3);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,3)
+(1 row)
+
+execute router_with_param(4);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,4)
+(1 row)
+
+execute router_with_param(5);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       5 | (test,5)
+(1 row)
+
+execute router_with_param(6);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       6 | (test,6)
+(1 row)
+
+execute router_with_param(7);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,7)
+(1 row)
+
+-- make sure that it is also true for non fast-path router queries with paramaters
+PREPARE router_with_param_and_func(int) AS DELETE FROM user_info_data WHERE u_data = ('test', GET_LOCAL_NODE_ID_STABLE())::user_data AND USER_ID  = $1 AND USER_ID  = $1 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data SELECT i, ('test', 0)::user_data FROM generate_series(0,7)i;
+execute router_with_param_and_func(0);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       0 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(1);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(2);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       2 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(3);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(4);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(5);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       5 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(6);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       6 | (test,0)
+(1 row)
+
+execute router_with_param_and_func(7);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,0)
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test', 0)::user_data, i FROM generate_series(0,7)i;
+PREPARE router_with_param_and_func_on_non_dist_key(int) AS
+	DELETE FROM user_info_data WHERE USER_ID = 1 AND USER_ID = 1 AND user_index = $1 AND u_data = ('test', GET_LOCAL_NODE_ID_STABLE())::user_data RETURNING *;
+EXECUTE router_with_param_and_func_on_non_dist_key(0);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          0
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(1);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          1
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(2);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          2
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(3);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          3
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(4);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          4
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(5);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          5
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(6);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          6
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(7);
+ USER_ID |  U_DATA  | USER_INDEX
+---------------------------------------------------------------------
+       1 | (test,0) |          7
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test' || i, 0)::user_data FROM generate_series(0,7)i;
+PREPARE router_with_param_on_non_dist_key_and_func(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID = 1 AND USER_ID  = 1 RETURNING USER_ID, U_DATA;
+EXECUTE router_with_param_on_non_dist_key_and_func(('test0', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test0,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test1', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test1,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test2', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test2,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test3', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test3,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test4', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test4,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test5', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test5,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test6', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test6,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key_and_func(('test7', GET_LOCAL_NODE_ID_STABLE())::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test7,0)
+(1 row)
+
+INSERT INTO user_info_data SELECT 1, ('test', i)::user_data FROM generate_series(0,7)i;
+PREPARE router_with_param_on_non_dist_key(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 1 AND USER_ID  = 1 RETURNING USER_ID, U_DATA;
+EXECUTE router_with_param_on_non_dist_key(('test', 0)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,0)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 2)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,2)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 3)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,3)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 4)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,4)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 5)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,5)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 6)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,6)
+(1 row)
+
+EXECUTE router_with_param_on_non_dist_key(('test', 7)::user_data);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,7)
+(1 row)
+
+INSERT INTO user_info_data SELECT i, ('test', i)::user_data FROM generate_series(0,7)i;
+PREPARE router_with_two_params(user_data, int) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = $2 AND USER_ID  = $2 RETURNING
+ USER_ID, u_data;
+EXECUTE router_with_two_params(('test', 0)::user_data, 0);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       0 | (test,0)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 1)::user_data, 1);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 2);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       2 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 3)::user_data, 3);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,3)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 4)::user_data, 4);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,4)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 5)::user_data, 5);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       5 | (test,5)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 6)::user_data, 6);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       6 | (test,6)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 7)::user_data, 7);
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,7)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+PREPARE router_with_only_function AS DELETE FROM user_info_data WHERE GET_LOCAL_NODE_ID_STABLE() = 0 AND USER_ID = 1 AND USER_ID = 1 RETURNING USER_ID, U_DATA;
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data VALUES(1, ('test', 1)::user_data);
+EXECUTE router_with_only_function;
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       1 | (test,1)
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SET uxmpp.log_local_commands TO ON;
+SET search_path TO coordinator_evaluation_combinations_modify;
+-- returns 2 on the worker
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION get_constant_stable()
+RETURNS INT AS $$
+BEGIN
+  RETURN 2;
+END; $$ language pluxsql STABLE;
+RESET uxmpp.enable_metadata_sync;
+-- all local values
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, '(''test3'', 3)'), (4, '(''test4'', 4)'), (7, '(''test7'', 7)'),
+(9, '(''test9'', 9)'), (11, '(''test11'', 11)'), (12, '(''test12'', 12)'),
+(14, '(''test14'', 14)'), (16, '(''test16'', 16)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(''test3'',3)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(''test4'',4)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(''test7'',7)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(''test14'',14)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(''test16'',16)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(''test9'',9)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(''test11'',11)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(''test12'',12)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE fast_path_router_with_param(int) AS DELETE FROM user_info_data WHERE USER_ID  = $1 RETURNING USER_ID, U_DATA;
+execute fast_path_router_with_param(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 3) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test3',3)
+(1 row)
+
+execute fast_path_router_with_param(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 4) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       4 | ('test4',4)
+(1 row)
+
+execute fast_path_router_with_param(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 7) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       7 | ('test7',7)
+(1 row)
+
+execute fast_path_router_with_param(9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 9) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       9 | ('test9',9)
+(1 row)
+
+execute fast_path_router_with_param(11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 11) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      11 | ('test11',11)
+(1 row)
+
+execute fast_path_router_with_param(12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 12) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      12 | ('test12',12)
+(1 row)
+
+execute fast_path_router_with_param(14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 14) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      14 | ('test14',14)
+(1 row)
+
+execute fast_path_router_with_param(16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (USER_ID OPERATOR(UX_CATALOG.=) 16) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      16 | ('test16',16)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, '(''test'', 2)'), (4, '(''test'', 2)'), (7, '(''test'', 2)'),
+(9, '(''test'', 9)'), (11, '(''test'', 2)'), (12, '(''test'', 2)'),
+(14, '(''test'', 2)'), (16, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(''test'',9)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE fast_path_router_with_param_and_func(int) AS DELETE FROM user_info_data WHERE u_data = ('''test''', get_constant_stable())::user_data AND USER_ID  = $1 RETURNING USER_ID, U_DATA;
+execute fast_path_router_with_param_and_func(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 4)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       4 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 7)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       7 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 9)) RETURNING USER_ID, U_DATA
+ USER_ID | U_DATA
+---------------------------------------------------------------------
+(0 rows)
+
+execute fast_path_router_with_param_and_func(11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 11)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      11 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 12)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      12 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 14)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      14 | ('test',2)
+(1 row)
+
+execute fast_path_router_with_param_and_func(16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 16)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      16 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data SELECT 3, ('test', GET_LOCAL_NODE_ID_STABLE() > 0)::user_data, i FROM generate_series(0,7)i;
+NOTICE:  executing the copy locally for shard xxxxx
+PREPARE fast_path_router_with_param_and_func_on_non_dist_key(int) AS
+	DELETE FROM user_info_data WHERE USER_ID = 3 AND user_index = $1 AND u_data = ('test', (GET_LOCAL_NODE_ID_STABLE() > 0)::int)::user_data RETURNING USER_ID, USER_INDEX;
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(0);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 0) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          0
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(1);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 1) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          1
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(2);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 2) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          2
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 3) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          3
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 4) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          4
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(5);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 5) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          5
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(6);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 6) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          6
+(1 row)
+
+EXECUTE fast_path_router_with_param_and_func_on_non_dist_key(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 7) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          7
+(1 row)
+
+PREPARE fast_path_router_with_param_on_non_dist_key_and_func(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)'::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+PREPARE fast_path_router_with_param_on_non_dist_key(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, ('test', 2)), (4, ('test', 2)), (7, ('test', 2)),
+(9, ('test', 2)), (11, ('test', 2)), (12, ('test', 2)),
+(14, ('test', 2)), (16, ('test', 2));
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+PREPARE fast_path_router_with_two_params(user_data, int) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = $2 RETURNING USER_ID, U_DATA;
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 4)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 7)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 9)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       9 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 11)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      11 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 12)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      12 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 14)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      14 | (test,2)
+(1 row)
+
+EXECUTE fast_path_router_with_two_params(('test', 2)::user_data, 16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 16)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      16 | (test,2)
+(1 row)
+
+PREPARE fast_path_router_with_only_function AS DELETE FROM user_info_data WHERE get_constant_stable() = 2 AND USER_ID = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE fast_path_router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+PREPARE insert_with_function_and_param(user_data) AS INSERT INTO user_info_data VALUES (3, $1, (GET_LOCAL_NODE_ID_STABLE() > 0)::int) RETURNING USER_ID;
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+EXECUTE insert_with_function_and_param(('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA, USER_INDEX) VALUES (3, '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA, 1) RETURNING USER_ID
+ USER_ID
+---------------------------------------------------------------------
+       3
+(1 row)
+
+TRUNCATE user_info_data;
+-- all local values
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, '(''test3'', 3)'), (4, '(''test4'', 4)'), (7, '(''test7'', 7)'),
+(9, '(''test9'', 9)'), (11, '(''test11'', 11)'), (12, '(''test12'', 12)'),
+(14, '(''test14'', 14)'), (16, '(''test16'', 16)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(''test3'',3)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(''test4'',4)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(''test7'',7)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(''test14'',14)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(''test16'',16)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(''test9'',9)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(''test11'',11)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(''test12'',12)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE router_with_param(int) AS DELETE FROM user_info_data WHERE USER_ID  = $1 AND USER_ID = $1 RETURNING USER_ID, U_DATA;
+execute router_with_param(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test3',3)
+(1 row)
+
+execute router_with_param(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       4 | ('test4',4)
+(1 row)
+
+execute router_with_param(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       7 | ('test7',7)
+(1 row)
+
+execute router_with_param(9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       9 | ('test9',9)
+(1 row)
+
+execute router_with_param(11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      11 | ('test11',11)
+(1 row)
+
+execute router_with_param(12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      12 | ('test12',12)
+(1 row)
+
+execute router_with_param(14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      14 | ('test14',14)
+(1 row)
+
+execute router_with_param(16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) $1) AND (USER_ID OPERATOR(UX_CATALOG.=) $1)) RETURNING USER_ID, U_DATA
+ USER_ID |    U_DATA
+---------------------------------------------------------------------
+      16 | ('test16',16)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, '(''test'', 2)'), (4, '(''test'', 2)'), (7, '(''test'', 2)'),
+(9, '(''test'', 9)'), (11, '(''test'', 2)'), (12, '(''test'', 2)'),
+(14, '(''test'', 2)'), (16, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(''test'',9)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+-- make sure that it is also true for  fast-path router queries with paramaters
+PREPARE router_with_param_and_func(int) AS DELETE FROM user_info_data WHERE u_data = ('''test''', get_constant_stable())::user_data AND USER_ID  = $1 AND USER_ID  = $1 RETURNING USER_ID, U_DATA;
+execute router_with_param_and_func(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 4) AND (USER_ID OPERATOR(UX_CATALOG.=) 4)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       4 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 7) AND (USER_ID OPERATOR(UX_CATALOG.=) 7)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       7 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 9) AND (USER_ID OPERATOR(UX_CATALOG.=) 9)) RETURNING USER_ID, U_DATA
+ USER_ID | U_DATA
+---------------------------------------------------------------------
+(0 rows)
+
+execute router_with_param_and_func(11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 11) AND (USER_ID OPERATOR(UX_CATALOG.=) 11)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      11 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 12) AND (USER_ID OPERATOR(UX_CATALOG.=) 12)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      12 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 14) AND (USER_ID OPERATOR(UX_CATALOG.=) 14)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      14 | ('test',2)
+(1 row)
+
+execute router_with_param_and_func(16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 16) AND (USER_ID OPERATOR(UX_CATALOG.=) 16)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+      16 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data SELECT 3, ('test', GET_LOCAL_NODE_ID_STABLE() > 0)::user_data, i FROM generate_series(0,7)i;
+NOTICE:  executing the copy locally for shard xxxxx
+PREPARE router_with_param_and_func_on_non_dist_key(int) AS
+	DELETE FROM user_info_data WHERE USER_ID = 3 AND USER_ID = 3 AND user_index = $1 AND u_data = ('test', (GET_LOCAL_NODE_ID_STABLE() > 0)::int)::user_data RETURNING USER_ID, USER_INDEX;
+EXECUTE router_with_param_and_func_on_non_dist_key(0);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 0) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          0
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(1);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 1) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          1
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(2);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 2) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          2
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 3) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          3
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 4) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          4
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(5);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 5) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          5
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(6);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 6) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          6
+(1 row)
+
+EXECUTE router_with_param_and_func_on_non_dist_key(7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_INDEX OPERATOR(UX_CATALOG.=) 7) AND (U_DATA OPERATOR(UX_CATALOG.=) '(test,1)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)) RETURNING USER_ID, USER_INDEX
+ USER_ID | USER_INDEX
+---------------------------------------------------------------------
+       3 |          7
+(1 row)
+
+PREPARE router_with_param_on_non_dist_key_and_func(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 3 AND USER_ID  = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)'::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, '(''test'', 2)');
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, '(''test'',2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key_and_func(('''test''', get_constant_stable())::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |   U_DATA
+---------------------------------------------------------------------
+       3 | ('test',2)
+(1 row)
+
+PREPARE router_with_param_on_non_dist_key(user_data) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = 3 AND USER_ID  = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 1)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 1)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_param_on_non_dist_key(('test', 1)::user_data);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) 3) AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,1)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES
+(3, ('test', 2)), (4, ('test', 2)), (7, ('test', 2)),
+(9, ('test', 2)), (11, ('test', 2)), (12, ('test', 2)),
+(14, ('test', 2)), (16, ('test', 2));
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (3,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (4,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (7,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (14,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (16,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 AS UXMPP_TABLE_ALIAS (USER_ID, U_DATA) VALUES (9,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (11,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA), (12,'(test,2)'::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+PREPARE router_with_two_params(user_data, int) AS DELETE FROM user_info_data WHERE u_data = $1 AND USER_ID  = $2 AND USER_ID  = $2 RETURNING USER_ID, U_DATA;
+EXECUTE router_with_two_params(('test', 2)::user_data, 3);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 4);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       4 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 7);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       7 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 9);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       9 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 11);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      11 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 12);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180003 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      12 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 14);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      14 | (test,2)
+(1 row)
+
+EXECUTE router_with_two_params(('test', 2)::user_data, 16);
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE ((U_DATA OPERATOR(UX_CATALOG.=) $1::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA) AND (USER_ID OPERATOR(UX_CATALOG.=) $2) AND (USER_ID OPERATOR(UX_CATALOG.=) $2)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+      16 | (test,2)
+(1 row)
+
+PREPARE router_with_only_function AS DELETE FROM user_info_data WHERE get_constant_stable() = 2 AND USER_ID = 3 RETURNING USER_ID, U_DATA;
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+INSERT INTO user_info_data (USER_ID, U_DATA) VALUES  (3, ('test', 2)::user_data);
+NOTICE:  executing the command locally: INSERT INTO COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 (USER_ID, U_DATA) VALUES (3, ROW('test'::TEXT, 2)::COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_DATA)
+EXECUTE router_with_only_function;
+NOTICE:  executing the command locally: DELETE FROM COORDINATOR_EVALUATION_COMBINATIONS_MODIFY.USER_INFO_DATA_1180001 USER_INFO_DATA WHERE (true AND (USER_ID OPERATOR(UX_CATALOG.=) 3)) RETURNING USER_ID, U_DATA
+ USER_ID |  U_DATA
+---------------------------------------------------------------------
+       3 | (test,2)
+(1 row)
+
+-- suppress notices
+\c - - - :MASTER_PORT
+SET client_min_messages TO ERROR;
+DROP SCHEMA coordinator_evaluation_combinations_modify CASCADE;

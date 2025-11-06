@@ -1,0 +1,136 @@
+--
+-- MULTI_MX_TPCH_QUERY3
+--
+-- Query #3 from the TPC-H decision support benchmark.
+-- connect to the coordinator
+\c - - - :MASTER_PORT
+SELECT
+	l_orderkey,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate,
+	o_shippriority
+FROM
+	customer_mx,
+	orders_mx,
+	lineitem_mx
+WHERE
+	c_mktsegment = 'BUILDING'
+	AND c_custkey = o_custkey
+	AND l_orderkey = o_orderkey
+	AND o_orderdate < date '1995-03-15'
+	AND l_shipdate > date '1995-03-15'
+GROUP BY
+	l_orderkey,
+	o_orderdate,
+	o_shippriority
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY |   REVENUE   | O_ORDERDATE | O_SHIPPRIORITY
+---------------------------------------------------------------------
+       1637 | 268170.6408 | Wed Feb 08 00:00:00 1995 |              0
+       9696 | 252014.5497 | Mon Feb 20 00:00:00 1995 |              0
+      10916 | 242749.1996 | Sat Mar 11 00:00:00 1995 |              0
+        450 | 221012.3165 | Sun Mar 05 00:00:00 1995 |              0
+       5347 | 198353.7942 | Wed Feb 22 00:00:00 1995 |              0
+      10691 | 112800.1020 | Tue Mar 14 00:00:00 1995 |              0
+        386 | 104975.2484 | Wed Jan 25 00:00:00 1995 |              0
+       5765 |  88222.7556 | Thu Dec 15 00:00:00 1994 |              0
+       4707 |  88143.7774 | Mon Feb 27 00:00:00 1995 |              0
+       5312 |  83750.7028 | Fri Feb 24 00:00:00 1995 |              0
+       5728 |  70101.6400 | Sun Dec 11 00:00:00 1994 |              0
+        577 |  57986.6224 | Mon Dec 19 00:00:00 1994 |              0
+      12706 |  16636.6368 | Mon Nov 21 00:00:00 1994 |              0
+       3844 |   8851.3200 | Thu Dec 29 00:00:00 1994 |              0
+      11073 |   7433.6295 | Fri Dec 02 00:00:00 1994 |              0
+      13924 |   3111.4970 | Tue Dec 20 00:00:00 1994 |              0
+(16 rows)
+
+-- connect one of the workers
+\c - - - :WORKER_1_PORT
+SELECT
+	l_orderkey,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate,
+	o_shippriority
+FROM
+	customer_mx,
+	orders_mx,
+	lineitem_mx
+WHERE
+	c_mktsegment = 'BUILDING'
+	AND c_custkey = o_custkey
+	AND l_orderkey = o_orderkey
+	AND o_orderdate < date '1995-03-15'
+	AND l_shipdate > date '1995-03-15'
+GROUP BY
+	l_orderkey,
+	o_orderdate,
+	o_shippriority
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY |   REVENUE   | O_ORDERDATE | O_SHIPPRIORITY
+---------------------------------------------------------------------
+       1637 | 268170.6408 | Wed Feb 08 00:00:00 1995 |              0
+       9696 | 252014.5497 | Mon Feb 20 00:00:00 1995 |              0
+      10916 | 242749.1996 | Sat Mar 11 00:00:00 1995 |              0
+        450 | 221012.3165 | Sun Mar 05 00:00:00 1995 |              0
+       5347 | 198353.7942 | Wed Feb 22 00:00:00 1995 |              0
+      10691 | 112800.1020 | Tue Mar 14 00:00:00 1995 |              0
+        386 | 104975.2484 | Wed Jan 25 00:00:00 1995 |              0
+       5765 |  88222.7556 | Thu Dec 15 00:00:00 1994 |              0
+       4707 |  88143.7774 | Mon Feb 27 00:00:00 1995 |              0
+       5312 |  83750.7028 | Fri Feb 24 00:00:00 1995 |              0
+       5728 |  70101.6400 | Sun Dec 11 00:00:00 1994 |              0
+        577 |  57986.6224 | Mon Dec 19 00:00:00 1994 |              0
+      12706 |  16636.6368 | Mon Nov 21 00:00:00 1994 |              0
+       3844 |   8851.3200 | Thu Dec 29 00:00:00 1994 |              0
+      11073 |   7433.6295 | Fri Dec 02 00:00:00 1994 |              0
+      13924 |   3111.4970 | Tue Dec 20 00:00:00 1994 |              0
+(16 rows)
+
+-- connect to the other node
+\c - - - :WORKER_2_PORT
+SELECT
+	l_orderkey,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate,
+	o_shippriority
+FROM
+	customer_mx,
+	orders_mx,
+	lineitem_mx
+WHERE
+	c_mktsegment = 'BUILDING'
+	AND c_custkey = o_custkey
+	AND l_orderkey = o_orderkey
+	AND o_orderdate < date '1995-03-15'
+	AND l_shipdate > date '1995-03-15'
+GROUP BY
+	l_orderkey,
+	o_orderdate,
+	o_shippriority
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY |   REVENUE   | O_ORDERDATE | O_SHIPPRIORITY
+---------------------------------------------------------------------
+       1637 | 268170.6408 | Wed Feb 08 00:00:00 1995 |              0
+       9696 | 252014.5497 | Mon Feb 20 00:00:00 1995 |              0
+      10916 | 242749.1996 | Sat Mar 11 00:00:00 1995 |              0
+        450 | 221012.3165 | Sun Mar 05 00:00:00 1995 |              0
+       5347 | 198353.7942 | Wed Feb 22 00:00:00 1995 |              0
+      10691 | 112800.1020 | Tue Mar 14 00:00:00 1995 |              0
+        386 | 104975.2484 | Wed Jan 25 00:00:00 1995 |              0
+       5765 |  88222.7556 | Thu Dec 15 00:00:00 1994 |              0
+       4707 |  88143.7774 | Mon Feb 27 00:00:00 1995 |              0
+       5312 |  83750.7028 | Fri Feb 24 00:00:00 1995 |              0
+       5728 |  70101.6400 | Sun Dec 11 00:00:00 1994 |              0
+        577 |  57986.6224 | Mon Dec 19 00:00:00 1994 |              0
+      12706 |  16636.6368 | Mon Nov 21 00:00:00 1994 |              0
+       3844 |   8851.3200 | Thu Dec 29 00:00:00 1994 |              0
+      11073 |   7433.6295 | Fri Dec 02 00:00:00 1994 |              0
+      13924 |   3111.4970 | Tue Dec 20 00:00:00 1994 |              0
+(16 rows)
+

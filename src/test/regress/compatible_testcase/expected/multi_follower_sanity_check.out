@@ -1,0 +1,10 @@
+-- CHECK THAT THE NODES ARE ALL IN READ-ONLY MODE AND REJECTING WRITE QUERIES
+\c - - - :FOLLOWER_MASTER_PORT
+CREATE TABLE TAB (A INT);
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+\c - - - :FOLLOWER_WORKER_1_PORT
+CREATE TABLE TAB (A INT);
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+\c - - - :FOLLOWER_WORKER_2_PORT
+CREATE TABLE TAB (A INT);
+ERROR:  cannot execute CREATE TABLE in a read-only transaction

@@ -1,0 +1,52 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1-start-session-level-connection s3-acquire-advisory-lock s2-move-placement s1-start-session-level-connection s1-insert-violation-into-shard s3-release-advisory-lock
+step s1-start-session-level-connection: 
+ SELECT start_session_level_connection_to_node('localhost', 57638);
+
+START_SESSION_LEVEL_CONNECTION_TO_NODE
+--------------------------------------
+                                      
+(1 row)
+
+step s3-acquire-advisory-lock: 
+ SELECT ux_advisory_lock(44000, 55152);
+
+UX_ADVISORY_LOCK
+----------------
+                
+(1 row)
+
+step s2-move-placement: 
+ SELECT master_move_shard_placement((SELECT * FROM selected_shard_for_test_table), 'localhost', 57637, 'localhost', 57638);
+ <waiting ...>
+step s1-start-session-level-connection: 
+ SELECT start_session_level_connection_to_node('localhost', 57638);
+
+START_SESSION_LEVEL_CONNECTION_TO_NODE
+--------------------------------------
+                                      
+(1 row)
+
+step s1-insert-violation-into-shard: 
+ SELECT run_commands_on_session_level_connection_to_node(format('INSERT INTO t1_%s VALUES (-1, -1)', (SELECT * FROM selected_shard_for_test_table)));
+
+RUN_COMMANDS_ON_SESSION_LEVEL_CONNECTION_TO_NODE
+------------------------------------------------
+                                                
+(1 row)
+
+step s3-release-advisory-lock: 
+ SELECT ux_advisory_unlock(44000, 55152);
+
+UX_ADVISORY_UNLOCK
+------------------
+t                 
+(1 row)
+
+step s2-move-placement: <... completed>
+MASTER_MOVE_SHARD_PLACEMENT
+---------------------------
+                           
+(1 row)
+

@@ -1,0 +1,793 @@
+/*
+ * MULTI_MODIFY_PARENT.SQL
+ *
+ * @DESCRIPTION: REGRESSION TEST SCRIPT FOR MODIFICATION OF DATA STRUCTURE OF PARENT,
+ *		 AND CHECK/NON-NULL CONSTRAINT ON PARENT.
+ * @AUTHOR: JIAO LANLAN
+ * @VERSION: V1.0
+ * @DATE: 2019-12-11 
+ * @LASTEDITTIME: 2019-12-11
+ * @LASTEDITORS: JIAO LANLAN
+ *
+ * COPYRIGHT (C) 2019, UXSINO SOFTWARE CO., LTD.
+ * 
+ */
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.SHARD_COUNT TO 4;
+SET UXMPP.NEXT_SHARD_ID TO 1500500;
+CREATE TABLE PARENT(NO INT, NAME TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CHECK THE ORIGINAL TABLE STRUCTURE
+\D PARENT
+               TABLE "PUBLIC.PARENT"
+ COLUMN |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+--------+---------+-----------+----------+---------
+ NO     | INTEGER |           |          | 
+ NAME   | TEXT    |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                TABLE "PUBLIC.CHILD"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+INHERITS: PARENT
+
+ALTER TABLE PARENT ADD COLUMN AGE INT;
+\D PARENT
+               TABLE "PUBLIC.PARENT"
+ COLUMN |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+--------+---------+-----------+----------+---------
+ NO     | INTEGER |           |          | 
+ NAME   | TEXT    |           |          | 
+ AGE    | INTEGER |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                TABLE "PUBLIC.CHILD"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+ AGE     | INTEGER |           |          | 
+INHERITS: PARENT
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500504 | LOCALHOST |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER COLUMN AGE HAS BEEN ADDED TO CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+            TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+ AGE     | INTEGER |           |          | 
+INHERITS: PARENT_1500500
+
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ALTER COLUMN NAME TYPE VARCHAR(128);
+\D PARENT
+                      TABLE "PUBLIC.PARENT"
+ COLUMN |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+--------+------------------------+-----------+----------+---------
+ NO     | INTEGER                |           |          | 
+ NAME   | CHARACTER VARYING(128) |           |          | 
+ AGE    | INTEGER                |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                       TABLE "PUBLIC.CHILD"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+ AGE     | INTEGER                |           |          | 
+INHERITS: PARENT
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DATA TYPE OF NAME HAS CHANGED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+ AGE     | INTEGER                |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF DEFAULT VALUE.
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ALTER COLUMN AGE SET DEFAULT 18;
+-- CONNECT WORKER NODE TO CHECK WHETHER DEFAULT VALUE OF AGE HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+ AGE     | INTEGER                |           |          | 18
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF CHECK CONSTRAINT
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ADD CONSTRAINT CHECK_AGE CHECK(AGE >= 0);
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT ON PARENT HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+ AGE     | INTEGER                |           |          | 18
+CHECK CONSTRAINTS:
+    "CHECK_AGE" CHECK (AGE >= 0)
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF NON-NULL CONSTRAINT.
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ALTER COLUMN NAME SET NOT NULL;
+-- CONNECT WORKER NODE TO CHECK WHETHER NON-NULL CONSTRAINT ON PARENT HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           | NOT NULL | 
+ HOBBIES | TEXT                   |           |          | 
+ AGE     | INTEGER                |           |          | 18
+CHECK CONSTRAINTS:
+    "CHECK_AGE" CHECK (AGE >= 0)
+INHERITS: PARENT_1500500
+
+-- TEST RENAMING
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT RENAME COLUMN NAME TO NAME_NEW ;
+-- CONNECT WORKER NODE TO CHECK WHETHER RENAMING A COLUMN OF PARENT HAS BEEN PROPAGATED TO SHARDS OF CHILD
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500504"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           | NOT NULL | 
+ HOBBIES  | TEXT                   |           |          | 
+ AGE      | INTEGER                |           |          | 18
+CHECK CONSTRAINTS:
+    "CHECK_AGE" CHECK (AGE >= 0)
+INHERITS: PARENT_1500500
+
+-- TEST DROPPING CHECK CONSTRAINTS ON PARENT
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT DROP CONSTRAINT CHECK_AGE;
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT CHECK_AGE ON CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500504"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           | NOT NULL | 
+ HOBBIES  | TEXT                   |           |          | 
+ AGE      | INTEGER                |           |          | 18
+INHERITS: PARENT_1500500
+
+-- DROP NOT-NULL CONSTRAINTS ON PARENT
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ALTER COLUMN NAME_NEW DROP NOT NULL;
+-- CONNECT WORKER NODE TO CHECK WHETHER NON-NULL CONSTRAINT ON CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500504"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ HOBBIES  | TEXT                   |           |          | 
+ AGE      | INTEGER                |           |          | 18
+INHERITS: PARENT_1500500
+
+-- DROP DEFAULT VALUE FOR AGE
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT ALTER COLUMN AGE DROP DEFAULT;
+-- CONNECT WORKER NODE TO CHECK WHETHER DEFAULT VALUE FOR AGE OF CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500504"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ HOBBIES  | TEXT                   |           |          | 
+ AGE      | INTEGER                |           |          | 
+INHERITS: PARENT_1500500
+
+-- DROP COLUMN AGE
+\c - - - :MASTER_PORT
+ALTER TABLE PARENT DROP COLUMN AGE;
+-- CONNECT WORKER NODE TO CHECK WHETHER AGE OF CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500504"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- RENAME NAME_NEW TO NAME
+\c - - - :MASTER_PORT 
+ALTER TABLE PARENT RENAME COLUMN NAME_NEW TO NAME; 
+\D PARENT 
+                      TABLE "PUBLIC.PARENT"
+ COLUMN |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+--------+------------------------+-----------+----------+---------
+ NO     | INTEGER                |           |          | 
+ NAME   | CHARACTER VARYING(128) |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD 
+                       TABLE "PUBLIC.CHILD"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DATA TYPE OF NAME HAS CHANGED FOR CHILD_:SHARDID 
+\c - - :NODENAME :NODEPORT 
+\D CHILD_:SHARDID 
+                   TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- ALTER TYPE OF NAME AGAIN
+\c - - - :MASTER_PORT 
+ALTER TABLE PARENT ALTER COLUMN NAME TYPE TEXT; 
+\D PARENT 
+               TABLE "PUBLIC.PARENT"
+ COLUMN |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+--------+---------+-----------+----------+---------
+ NO     | INTEGER |           |          | 
+ NAME   | TEXT    |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD 
+                TABLE "PUBLIC.CHILD"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+INHERITS: PARENT
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DATA TYPE OF NAME HAS CHANGED FOR CHILD_:SHARDID 
+\c - - :NODENAME :NODEPORT 
+\D CHILD_:SHARDID 
+            TABLE "PUBLIC.CHILD_1500504"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST WHETHER CONSTRAINTS ON AND DATA STRUCTURE OF A DISTRIBUTED PARENT ARE INHERITED BY SHARDS OF CHILD
+-- WHEN CHILD IS DISTRIBUTED.
+\c - - - :MASTER_PORT
+CREATE OR REPLACE FUNCTION REPLACE_CHILD() RETURNS VOID AS
+$$
+	SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+	SET UXMPP.SHARD_COUNT TO 4;
+	SET UXMPP.NEXT_SHARD_ID TO 1500520;
+	DROP TABLE IF EXISTS CHILD;
+	CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT);
+$$LANGUAGE SQL;
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+-- CHECK THE ORIGINAL TABLE STRUCTURE
+\D PARENT
+               TABLE "PUBLIC.PARENT"
+ COLUMN |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+--------+---------+-----------+----------+---------
+ NO     | INTEGER |           |          | 
+ NAME   | TEXT    |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                TABLE "PUBLIC.CHILD"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+INHERITS: PARENT
+
+ALTER TABLE PARENT ADD COLUMN AGE INT;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\D PARENT
+               TABLE "PUBLIC.PARENT"
+ COLUMN |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+--------+---------+-----------+----------+---------
+ NO     | INTEGER |           |          | 
+ NAME   | TEXT    |           |          | 
+ AGE    | INTEGER |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                TABLE "PUBLIC.CHILD"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+ AGE     | INTEGER |           |          | 
+INHERITS: PARENT
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500520 | LOCALHOST |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER COLUMN AGE HAS BEEN ADDED TO CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+            TABLE "PUBLIC.CHILD_1500520"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 
+ NAME    | TEXT    |           |          | 
+ HOBBIES | TEXT    |           |          | 
+ AGE     | INTEGER |           |          | 
+INHERITS: PARENT_1500500
+
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ALTER COLUMN NAME TYPE VARCHAR(128);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\D PARENT
+                      TABLE "PUBLIC.PARENT"
+ COLUMN |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+--------+------------------------+-----------+----------+---------
+ NO     | INTEGER                |           |          | 
+ NAME   | CHARACTER VARYING(128) |           |          | 
+ AGE    | INTEGER                |           |          | 
+NUMBER OF CHILD TABLES: 1 (USE \D+ TO LIST THEM.)
+
+\D CHILD
+                       TABLE "PUBLIC.CHILD"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ AGE     | INTEGER                |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DATA TYPE OF NAME HAS CHANGED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500520"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ AGE     | INTEGER                |           |          | 
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF DEFAULT VALUE.
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ALTER COLUMN AGE SET DEFAULT 18;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DEFAULT VALUE OF AGE HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500520"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           |          | 
+ AGE     | INTEGER                |           |          | 18
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF NON-NULL CONSTRAINT.
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ALTER COLUMN NAME SET NOT NULL;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER NON-NULL CONSTRAINT ON PARENT HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                   TABLE "PUBLIC.CHILD_1500520"
+ COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+---------+------------------------+-----------+----------+---------
+ NO      | INTEGER                |           |          | 
+ NAME    | CHARACTER VARYING(128) |           | NOT NULL | 
+ AGE     | INTEGER                |           |          | 18
+ HOBBIES | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST RENAMING
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT RENAME COLUMN NAME TO NAME_NEW ;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER RENAMING A COLUMN OF PARENT HAS BEEN PROPAGATED TO SHARDS OF CHILD
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           | NOT NULL | 
+ AGE      | INTEGER                |           |          | 18
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- TEST INHERITANCE OF CHECK CONSTRAINT
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ADD CONSTRAINT CHECK_AGE CHECK(AGE >= 0);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT ON PARENT HAS BEEN INHERITED FOR CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           | NOT NULL | 
+ AGE      | INTEGER                |           |          | 18
+ HOBBIES  | TEXT                   |           |          | 
+CHECK CONSTRAINTS:
+    "CHECK_AGE" CHECK (AGE >= 0)
+INHERITS: PARENT_1500500
+
+-- TEST DROPPING CHECK CONSTRAINTS ON PARENT
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT DROP CONSTRAINT CHECK_AGE;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT CHECK_AGE ON CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           | NOT NULL | 
+ AGE      | INTEGER                |           |          | 18
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- DROP NOT-NULL CONSTRAINTS ON PARENT
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ALTER COLUMN NAME_NEW DROP NOT NULL;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER NON-NULL CONSTRAINT ON CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ AGE      | INTEGER                |           |          | 18
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- DROP DEFAULT VALUE FOR AGE
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT ALTER COLUMN AGE DROP DEFAULT;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER DEFAULT VALUE FOR AGE OF CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ AGE      | INTEGER                |           |          | 
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+-- DROP COLUMN AGE
+\c - - - :MASTER_PORT
+SELECT REPLACE_CHILD();
+ REPLACE_CHILD 
+---------------
+ 
+(1 row)
+
+ALTER TABLE PARENT DROP COLUMN AGE;
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- CONNECT WORKER NODE TO CHECK WHETHER AGE OF CHILD_:SHARDID HAS BEEN REMOVED
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+                    TABLE "PUBLIC.CHILD_1500520"
+  COLUMN  |          TYPE          | COLLATION | NULLABLE | DEFAULT 
+----------+------------------------+-----------+----------+---------
+ NO       | INTEGER                |           |          | 
+ NAME_NEW | CHARACTER VARYING(128) |           |          | 
+ HOBBIES  | TEXT                   |           |          | 
+INHERITS: PARENT_1500500
+
+\c - - - :MASTER_PORT
+DROP FUNCTION REPLACE_CHILD;
+DROP TABLE PARENT CASCADE;
+NOTICE:  DROP CASCADES TO TABLE CHILD
+-- TEST INHERITANCE OF CHECK CONSTRAINT WHEN PARENT HAS BEEN CREATED WITH A CHECK CONSTRAINT.
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500530;
+CREATE TABLE PARENT(NO INT DEFAULT 18, NAME TEXT NOT NULL CHECK(NAME IS NOT NULL));
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500534 | LOCALHOST |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+            TABLE "PUBLIC.CHILD_1500534"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 18
+ NAME    | TEXT    |           | NOT NULL | 
+ HOBBIES | TEXT    |           |          | 
+CHECK CONSTRAINTS:
+    "PARENT_NAME_CHECK" CHECK (NAME IS NOT NULL)
+INHERITS: PARENT_1500530
+
+\c - - - :MASTER_PORT
+DROP TABLE PARENT CASCADE;
+NOTICE:  DROP CASCADES TO TABLE CHILD
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500535;
+CREATE TABLE PARENT(NO INT DEFAULT 18, NAME TEXT NOT NULL CHECK(NAME IS NOT NULL));
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500539 | LOCALHOST |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_:SHARDID
+            TABLE "PUBLIC.CHILD_1500539"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 18
+ NAME    | TEXT    |           | NOT NULL | 
+ HOBBIES | TEXT    |           |          | 
+CHECK CONSTRAINTS:
+    "PARENT_NAME_CHECK" CHECK (NAME IS NOT NULL)
+INHERITS: PARENT_1500535
+
+\c - - - :MASTER_PORT
+--TEST INHERITANCE FROM MULTIPLE PARENT ONE OF WHICH IS A LOCAL TABLE.
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500550;
+CREATE TABLE PARENT_2(NO INT DEFAULT 18, NAME TEXT NOT NULL CHECK(NAME IS NOT NULL), HOBBIES TEXT CHECK( HOBBIES IS NOT NULL));
+CREATE TABLE CHILD_2() INHERITS(PARENT, PARENT_2);
+NOTICE:  MERGING MULTIPLE INHERITED DEFINITIONS OF COLUMN "NO"
+NOTICE:  MERGING MULTIPLE INHERITED DEFINITIONS OF COLUMN "NAME"
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD_2', 'NAME');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD_2'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500550 | LOCALHOST |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\D CHILD_2_:SHARDID
+           TABLE "PUBLIC.CHILD_2_1500550"
+ COLUMN  |  TYPE   | COLLATION | NULLABLE | DEFAULT 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 18
+ NAME    | TEXT    |           | NOT NULL | 
+ HOBBIES | TEXT    |           |          | 
+CHECK CONSTRAINTS:
+    "PARENT_2_HOBBIES_CHECK" CHECK (HOBBIES IS NOT NULL)
+    "PARENT_2_NAME_CHECK" CHECK (NAME IS NOT NULL)
+    "PARENT_NAME_CHECK" CHECK (NAME IS NOT NULL)
+INHERITS: PARENT_1500535
+
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500560;
+--CREATE TABLE PARENT_3(NO INT, NAME TEXT);
+--CREATE TABLE CHILD_3(HOBBIES TEXT) INHERITS(PARENT_3);
+--SELECT CREATE_DISTRIBUTED_TABLE('CHILD_3', 'NAME');
+-- TEST INHERITANCE FROM A LOCAL PARENT
+-- TEST DATA STRUCTURE OF  PARENT_3 OR CHECK/DEFAULT/NOT NULL CONSTRAINT ON PARENT_3 PROPAGATE TO DISTRIBUTED CHILD.
+--ALTER TABLE PARENT_3 ADD COLUMN AGE INT DEFAULT 18 NOT NULL CHECK(AGE > 0);
+-- FIND ONE SHARD ID OF CHILD
+--SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD_3'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+--\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+--\c - - :NODENAME :NODEPORT
+--\D CHILD_3_:SHARDID
+\c - - - :MASTER_PORT
+DROP TABLE PARENT CASCADE;
+NOTICE:  DROP CASCADES TO 2 OTHER OBJECTS
+DETAIL:  DROP CASCADES TO TABLE CHILD
+DROP CASCADES TO TABLE CHILD_2
+DROP TABLE PARENT_2 CASCADE;
+--DROP TABLE PARENT_3 CASCADE;

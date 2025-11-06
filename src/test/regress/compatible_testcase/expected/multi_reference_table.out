@@ -1,0 +1,1623 @@
+SET UXMPP.NEXT_SHARD_ID TO 1250000;
+CREATE TABLE REFERENCE_TABLE_TEST (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+-- INSERT SOME DATA, AND MAKE SURE THAT CANNOT BE CREATE_DISTRIBUTED_TABLE
+INSERT INTO REFERENCE_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+-- CREATE THE REFERENCE TABLE
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.REFERENCE_TABLE_TEST$$)
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- SEE THAT PARTKEY IS NULL
+SELECT
+	PARTMETHOD, (PARTKEY IS NULL) AS PARTKEYISNULL, REPMODEL
+FROM
+	UX_DIST_PARTITION
+WHERE
+	LOGICALRELID = 'REFERENCE_TABLE_TEST'::REGCLASS;
+ PARTMETHOD | PARTKEYISNULL | REPMODEL 
+---------------------------------------------------------------------
+ n          | t             | t
+(1 row)
+
+-- NOW SEE THAT SHARD MIN/MAX VALUES ARE NULL
+SELECT
+	SHARDID, (SHARDMINVALUE IS NULL) AS SHARDMINVALUEISNULL, (SHARDMAXVALUE IS NULL) AS SHARDMAXVALUEISNULL
+FROM
+	UX_DIST_SHARD
+WHERE
+	LOGICALRELID = 'REFERENCE_TABLE_TEST'::REGCLASS;
+ SHARDID | SHARDMINVALUEISNULL | SHARDMAXVALUEISNULL 
+---------------------------------------------------------------------
+ 1250000 | t                   | t
+(1 row)
+
+SELECT COUNT(*) ACTIVE_PRIMARIES FROM UX_DIST_NODE WHERE ISACTIVE AND NODEROLE='PRIMARY' \gset
+SELECT
+	SHARDID, BOOL_AND(SHARDSTATE = 1) ALL_PLACEMENTS_HEALTHY, COUNT(DISTINCT NODEPORT) = :ACTIVE_PRIMARIES REPLICATED_TO_ALL
+FROM
+	UX_DIST_SHARD_PLACEMENT
+WHERE
+	SHARDID IN (SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'REFERENCE_TABLE_TEST'::REGCLASS)
+GROUP BY SHARDID
+ORDER BY SHARDID;
+ SHARDID | ALL_PLACEMENTS_HEALTHY | REPLICATED_TO_ALL 
+---------------------------------------------------------------------
+ 1250000 | t                      | t
+(1 row)
+
+-- CHECK WHETHER DATA WAS COPIED INTO DISTRIBUTED TABLE
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+-- NOW, EXECUTE SOME MODIFICATION QUERIES
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (3, 3.0, '3', '2016-12-03');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (4, 4.0, '4', '2016-12-04');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (5, 5.0, '5', '2016-12-05');
+-- MOST OF THE QUERIES IN THIS FILE ARE ALREADY TESTED ON MULTI_ROUTER_PLANNER.SQL
+-- HOWEVER, FOR THE SAKE OF COMPLETENESS WE NEED TO RUN SIMILAR TESTS WITH
+-- REFERENCE TABLES AS WELL
+-- RUN SOME QUERIES ON TOP OF THE DATA
+SELECT
+	*
+FROM
+	REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+       3 |       3 | 3       | Sat Dec 03 00:00:00 2016
+       4 |       4 | 4       | Sun Dec 04 00:00:00 2016
+       5 |       5 | 5       | Mon Dec 05 00:00:00 2016
+(5 rows)
+
+SELECT
+	*
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_1 = 1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+SELECT
+	VALUE_1,
+	VALUE_2
+FROM
+	REFERENCE_TABLE_TEST
+ORDER BY
+	2 ASC LIMIT 3;
+ VALUE_1 | VALUE_2 
+---------------------------------------------------------------------
+       1 |       1
+       2 |       2
+       3 |       3
+(3 rows)
+
+SELECT
+	VALUE_1, VALUE_3
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 >= 4
+ORDER BY
+	2 LIMIT 3;
+ VALUE_1 | VALUE_3 
+---------------------------------------------------------------------
+       4 | 4
+       5 | 5
+(2 rows)
+
+SELECT
+	VALUE_1, 15 * VALUE_2
+FROM
+	REFERENCE_TABLE_TEST
+ORDER BY
+	2 ASC
+LIMIT 2;
+ VALUE_1 | ?COLUMN? 
+---------------------------------------------------------------------
+       1 |       15
+       2 |       30
+(2 rows)
+
+SELECT
+	VALUE_1, 15 * VALUE_2
+FROM
+	REFERENCE_TABLE_TEST
+ORDER BY
+	2 ASC LIMIT 2 OFFSET 2;
+ VALUE_1 | ?COLUMN? 
+---------------------------------------------------------------------
+       3 |       45
+       4 |       60
+(2 rows)
+
+SELECT
+	VALUE_2, VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 = 2 OR VALUE_2 = 3;
+ VALUE_2 |         VALUE_4          
+---------------------------------------------------------------------
+       2 | Fri Dec 02 00:00:00 2016
+       3 | Sat Dec 03 00:00:00 2016
+(2 rows)
+
+SELECT
+	VALUE_2, VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 = 2 AND VALUE_2 = 3;
+ VALUE_2 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT
+	VALUE_2, VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_3 = '2' OR VALUE_1 = 3;
+ VALUE_2 |         VALUE_4          
+---------------------------------------------------------------------
+       2 | Fri Dec 02 00:00:00 2016
+       3 | Sat Dec 03 00:00:00 2016
+(2 rows)
+
+SELECT
+	VALUE_2, VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	(
+		VALUE_3 = '2' OR VALUE_1 = 3
+	)
+	AND FALSE;
+ VALUE_2 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT
+	*
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 IN
+	(
+		SELECT
+			VALUE_3::FLOAT
+		FROM
+			REFERENCE_TABLE_TEST
+	)
+	AND VALUE_1 < 3;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+(2 rows)
+
+SELECT
+	VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_3 IN
+	(
+		'1', '2'
+	);
+         VALUE_4          
+---------------------------------------------------------------------
+ Thu Dec 01 00:00:00 2016
+ Fri Dec 02 00:00:00 2016
+(2 rows)
+
+SELECT
+	DATE_PART('DAY', VALUE_4)
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_3 IN
+	(
+		'5', '2'
+	);
+ DATE_PART 
+---------------------------------------------------------------------
+         2
+         5
+(2 rows)
+
+SELECT
+	VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 <= 2 AND VALUE_2 >= 4;
+ VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT
+	VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 <= 20 AND VALUE_2 >= 4;
+         VALUE_4          
+--------------------------
+ Sun Dec 04 00:00:00 2016
+ Mon Dec 05 00:00:00 2016
+(2 rows)
+
+SELECT
+	VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_2 >= 5 AND VALUE_2 <= RANDOM();
+ VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT
+	VALUE_1
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_4 BETWEEN '2016-12-01' AND '2016-12-03';
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+(3 rows)
+
+SELECT
+	VALUE_1
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	FALSE;
+ VALUE_1 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT
+	VALUE_1
+FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	INT4EQ(1, 2);
+ VALUE_1 
+---------------------------------------------------------------------
+(0 rows)
+
+-- RENAME OUTPUT NAME AND DO SOME OPERATIONS
+SELECT
+	VALUE_1 AS ID, VALUE_2 * 15 AS AGE
+FROM
+	REFERENCE_TABLE_TEST;
+ ID | AGE 
+---------------------------------------------------------------------
+  1 |  15
+  2 |  30
+  3 |  45
+  4 |  60
+  5 |  75
+(5 rows)
+
+-- QUERIES WITH CTES ARE SUPPORTED
+WITH SOME_DATA AS ( SELECT VALUE_2, VALUE_4 FROM REFERENCE_TABLE_TEST WHERE VALUE_2 >=3)
+SELECT
+	*
+FROM
+	SOME_DATA;
+ VALUE_2 |         VALUE_4          
+---------------------------------------------------------------------
+       3 | Sat Dec 03 00:00:00 2016
+       4 | Sun Dec 04 00:00:00 2016
+       5 | Mon Dec 05 00:00:00 2016
+(3 rows)
+
+-- QUERIES WITH CTES ARE SUPPORTED EVEN IF CTE IS NOT REFERENCED INSIDE QUERY
+WITH SOME_DATA AS ( SELECT VALUE_2, VALUE_4 FROM REFERENCE_TABLE_TEST WHERE VALUE_2 >=3)
+SELECT * FROM REFERENCE_TABLE_TEST ORDER BY 1 LIMIT 1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+-- QUERIES WHICH INVOLVE FUNCTIONS IN FROM CLAUSE ARE SUPPORTED IF IT GOES TO A SINGLE WORKER.
+SELECT
+	*
+FROM
+	REFERENCE_TABLE_TEST, POSITION('OM' IN 'THOMAS')
+WHERE
+	VALUE_1 = 1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          | POSITION 
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016 |        3
+(1 row)
+
+SELECT
+	*
+FROM
+	REFERENCE_TABLE_TEST, POSITION('OM' IN 'THOMAS')
+WHERE
+	VALUE_1 = 1 OR VALUE_1 = 2;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          | POSITION 
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016 |        3
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016 |        3
+(2 rows)
+
+-- SET OPERATIONS ARE SUPPORTED
+SELECT * FROM (
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 1
+	UNION
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 3
+) AS COMBINATION
+ORDER BY VALUE_1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       3 |       3 | 3       | Sat Dec 03 00:00:00 2016
+(2 rows)
+
+SELECT * FROM (
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 1
+	EXCEPT
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 3
+) AS COMBINATION
+ORDER BY VALUE_1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+SELECT * FROM (
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 1
+	INTERSECT
+	SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 3
+) AS COMBINATION
+ORDER BY VALUE_1;
+ VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+-- TO MAKE THE TESTS MORE INTERESTED FOR AGGREGATION TESTS, INGEST SOME MORE DATA
+INSERT INTO REFERENCE_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (3, 3.0, '3', '2016-12-03');
+-- SOME AGGREGATIONS
+SELECT
+	VALUE_4, SUM(VALUE_2)
+FROM
+	REFERENCE_TABLE_TEST
+GROUP BY
+	VALUE_4
+HAVING
+	SUM(VALUE_2) > 3
+ORDER BY
+	1;
+         VALUE_4          | SUM 
+---------------------------------------------------------------------
+ Fri Dec 02 00:00:00 2016 |   4
+ Sat Dec 03 00:00:00 2016 |   6
+ Sun Dec 04 00:00:00 2016 |   4
+ Mon Dec 05 00:00:00 2016 |   5
+(4 rows)
+
+SELECT
+	VALUE_4,
+	VALUE_3,
+	SUM(VALUE_2)
+FROM
+	REFERENCE_TABLE_TEST
+GROUP BY
+	GROUPING SETS ((VALUE_4), (VALUE_3))
+ORDER BY 1, 2, 3;
+         VALUE_4          | VALUE_3 | SUM 
+---------------------------------------------------------------------
+ Thu Dec 01 00:00:00 2016 |         |   2
+ Fri Dec 02 00:00:00 2016 |         |   4
+ Sat Dec 03 00:00:00 2016 |         |   6
+ Sun Dec 04 00:00:00 2016 |         |   4
+ Mon Dec 05 00:00:00 2016 |         |   5
+                          | 1       |   2
+                          | 2       |   4
+                          | 3       |   6
+                          | 4       |   4
+                          | 5       |   5
+(10 rows)
+
+-- DISTINCT CLAUSES ALSO WORK FINE
+SELECT DISTINCT
+	VALUE_4
+FROM
+	REFERENCE_TABLE_TEST
+ORDER BY
+	1;
+         VALUE_4          
+---------------------------------------------------------------------
+ Thu Dec 01 00:00:00 2016
+ Fri Dec 02 00:00:00 2016
+ Sat Dec 03 00:00:00 2016
+ Sun Dec 04 00:00:00 2016
+ Mon Dec 05 00:00:00 2016
+(5 rows)
+
+-- WINDOW FUNCTIONS ARE ALSO SUPPORTED
+SELECT
+	VALUE_4, RANK() OVER (PARTITION BY VALUE_1 ORDER BY VALUE_4)
+FROM
+	REFERENCE_TABLE_TEST;
+         VALUE_4          | RANK 
+---------------------------------------------------------------------
+ Thu Dec 01 00:00:00 2016 |    1
+ Thu Dec 01 00:00:00 2016 |    1
+ Fri Dec 02 00:00:00 2016 |    1
+ Fri Dec 02 00:00:00 2016 |    1
+ Sat Dec 03 00:00:00 2016 |    1
+ Sat Dec 03 00:00:00 2016 |    1
+ Sun Dec 04 00:00:00 2016 |    1
+ Mon Dec 05 00:00:00 2016 |    1
+(8 rows)
+
+-- WINDOW FUNCTIONS ARE ALSO SUPPORTED
+SELECT
+	VALUE_4, AVG(VALUE_1) OVER (PARTITION BY VALUE_4 ORDER BY VALUE_4)
+FROM
+	REFERENCE_TABLE_TEST;
+         VALUE_4          |          AVG           
+---------------------------------------------------------------------
+ Thu Dec 01 00:00:00 2016 | 1.00000000000000000000
+ Thu Dec 01 00:00:00 2016 | 1.00000000000000000000
+ Fri Dec 02 00:00:00 2016 |     2.0000000000000000
+ Fri Dec 02 00:00:00 2016 |     2.0000000000000000
+ Sat Dec 03 00:00:00 2016 |     3.0000000000000000
+ Sat Dec 03 00:00:00 2016 |     3.0000000000000000
+ Sun Dec 04 00:00:00 2016 |     4.0000000000000000
+ Mon Dec 05 00:00:00 2016 |     5.0000000000000000
+(8 rows)
+
+SELECT
+	COUNT(DISTINCT CASE
+			WHEN
+				VALUE_2 >= 3
+			THEN
+				VALUE_2
+			ELSE
+				NULL
+			END) AS C
+	FROM
+		REFERENCE_TABLE_TEST;
+ C 
+---------------------------------------------------------------------
+ 3
+(1 row)
+
+SELECT
+	VALUE_1,
+	COUNT(DISTINCT CASE
+			WHEN
+				VALUE_2 >= 3
+			THEN
+				VALUE_2
+			ELSE
+				NULL
+			END) AS C
+	FROM
+		REFERENCE_TABLE_TEST
+	GROUP BY
+		VALUE_1
+	ORDER BY
+		1;
+ VALUE_1 | C 
+---------------------------------------------------------------------
+       1 | 0
+       2 | 0
+       3 | 1
+       4 | 1
+       5 | 1
+(5 rows)
+
+-- SELECTS INSIDE A TRANSACTION WORKS FINE AS WELL
+BEGIN;
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+       3 |       3 | 3       | Sat Dec 03 00:00:00 2016
+       4 |       4 | 4       | Sun Dec 04 00:00:00 2016
+       5 |       5 | 5       | Mon Dec 05 00:00:00 2016
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+       3 |       3 | 3       | Sat Dec 03 00:00:00 2016
+(8 rows)
+
+SELECT * FROM REFERENCE_TABLE_TEST WHERE VALUE_1 = 1;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(2 rows)
+
+END;
+-- CURSOR QUERIES ALSO WORKS FINE
+BEGIN;
+DECLARE TEST_CURSOR CURSOR FOR
+	SELECT *
+		FROM REFERENCE_TABLE_TEST
+		WHERE VALUE_1 = 1 OR VALUE_1 = 2
+		ORDER BY VALUE_1;
+FETCH TEST_CURSOR;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+FETCH ALL TEST_CURSOR;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+(3 rows)
+
+FETCH TEST_CURSOR; -- FETCH ONE ROW AFTER THE LAST
+ VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+FETCH BACKWARD TEST_CURSOR;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+(1 row)
+
+END;
+-- TABLE CREATION QUERIES INSIDE CAN BE ROUTER PLANNABLE
+CREATE TEMP TABLE TEMP_REFERENCE_TEST AS
+	SELECT *
+	FROM REFERENCE_TABLE_TEST
+	WHERE VALUE_1 = 1;
+-- ALL KINDS OF JOINS ARE SUPPORTED AMONG REFERENCE TABLES
+-- FIRST CREATE TWO MORE TABLES
+CREATE TABLE REFERENCE_TABLE_TEST_SECOND (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST_SECOND');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE REFERENCE_TABLE_TEST_THIRD (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST_THIRD');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- INGEST SOME DATA TO BOTH TABLES
+INSERT INTO REFERENCE_TABLE_TEST_SECOND VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO REFERENCE_TABLE_TEST_SECOND VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO REFERENCE_TABLE_TEST_SECOND VALUES (3, 3.0, '3', '2016-12-03');
+INSERT INTO REFERENCE_TABLE_TEST_THIRD VALUES (4, 4.0, '4', '2016-12-04');
+INSERT INTO REFERENCE_TABLE_TEST_THIRD VALUES (5, 5.0, '5', '2016-12-05');
+-- SOME VERY BASIC TESTS
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2
+WHERE
+	T1.VALUE_2 = T2.VALUE_2
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+(3 rows)
+
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_THIRD T3
+WHERE
+	T1.VALUE_2 = T3.VALUE_2
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       4
+       5
+(2 rows)
+
+SELECT
+	DISTINCT T2.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST_SECOND T2, REFERENCE_TABLE_TEST_THIRD T3
+WHERE
+	T2.VALUE_2 = T3.VALUE_2
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+(0 rows)
+
+-- JOIN ON DIFFERENT COLUMNS AND DIFFERENT DATA TYPES VIA CASTS
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2
+WHERE
+	T1.VALUE_2 = T2.VALUE_1
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+(3 rows)
+
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2
+WHERE
+	T1.VALUE_2 = T2.VALUE_3::INT
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+(3 rows)
+
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2
+WHERE
+	T1.VALUE_2 = DATE_PART('DAY', T2.VALUE_4)
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+(3 rows)
+
+-- INGEST A COMMON ROW TO SEE MORE MEANINGFUL RESULTS WITH JOINS INVOLVING 3 TABLES
+INSERT INTO REFERENCE_TABLE_TEST_THIRD VALUES (3, 3.0, '3', '2016-12-03');
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2, REFERENCE_TABLE_TEST_THIRD T3
+WHERE
+	T1.VALUE_2 = DATE_PART('DAY', T2.VALUE_4) AND T3.VALUE_2 = T1.VALUE_2
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       3
+(1 row)
+
+-- SAME QUERY ON DIFFERENT COLUMNS
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1, REFERENCE_TABLE_TEST_SECOND T2, REFERENCE_TABLE_TEST_THIRD T3
+WHERE
+	T1.VALUE_1 = DATE_PART('DAY', T2.VALUE_4) AND T3.VALUE_2 = T1.VALUE_1
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       3
+(1 row)
+
+-- WITH THE JOIN SYNTAX
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1 JOIN REFERENCE_TABLE_TEST_SECOND T2 USING (VALUE_1)
+							JOIN REFERENCE_TABLE_TEST_THIRD T3 USING (VALUE_1)
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       3
+(1 row)
+
+-- AND LEFT/RIGHT JOINS
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1 LEFT JOIN REFERENCE_TABLE_TEST_SECOND T2 USING (VALUE_1)
+							LEFT JOIN REFERENCE_TABLE_TEST_THIRD T3 USING (VALUE_1)
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+       3
+       4
+       5
+(5 rows)
+
+SELECT
+	DISTINCT T1.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST T1 RIGHT JOIN REFERENCE_TABLE_TEST_SECOND T2 USING (VALUE_1)
+							RIGHT JOIN REFERENCE_TABLE_TEST_THIRD T3 USING (VALUE_1)
+ORDER BY
+	1;
+ VALUE_1 
+---------------------------------------------------------------------
+       3
+
+(2 rows)
+
+-- NOW, LETS HAVE SOME TESTS ON UPSERTS AND UNIQUNESS
+CREATE TABLE REFERENCE_TABLE_TEST_FOURTH (VALUE_1 INT, VALUE_2 FLOAT PRIMARY KEY, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST_FOURTH');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+\set VERBOSITY TERSE
+-- INSERT A ROW
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH VALUES (1, 1.0, '1', '2016-12-01');
+-- NOW GET THE UNIQUE KEY VIOLATION
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH VALUES (1, 1.0, '1', '2016-12-01');
+ERROR:  duplicate key value violates unique constraint "REFERENCE_TABLE_TEST_FOURTH_PKEY_1250003"
+-- NOW GET NULL CONSTRAINT VIOLATION DUE TO PRIMARY KEY
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH (VALUE_1, VALUE_3, VALUE_4) VALUES (1, '1.0', '2016-12-01');
+ERROR:  null value in column "VALUE_2" violates not-null constraint
+\set VERBOSITY DEFAULT
+-- LETS RUN SOME UPSERTS
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH VALUES (1, 1.0, '1', '2016-12-01') ON CONFLICT DO NOTHING RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH VALUES (1, 1.0, '10', '2016-12-01') ON CONFLICT (VALUE_2) DO
+	UPDATE SET VALUE_3 = EXCLUDED.VALUE_3, VALUE_2 = EXCLUDED.VALUE_2
+	RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 10      | Thu Dec 01 00:00:00 2016
+(1 row)
+
+-- UPDATE ALL COLUMNS
+INSERT INTO REFERENCE_TABLE_TEST_FOURTH VALUES (1, 1.0, '10', '2016-12-01') ON CONFLICT (VALUE_2) DO
+	UPDATE SET VALUE_3 = EXCLUDED.VALUE_3 || '+10', VALUE_2 = EXCLUDED.VALUE_2 + 10, VALUE_1 = EXCLUDED.VALUE_1 + 10, VALUE_4 = '2016-12-10'
+	RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+      11 |      11 | 10+10   | Sat Dec 10 00:00:00 2016
+(1 row)
+
+-- FINALLY SEE THAT SHARD HEALTHS ARE OK
+SELECT
+	SHARDID, BOOL_AND(SHARDSTATE = 1) ALL_PLACEMENTS_HEALTHY, COUNT(DISTINCT NODEPORT) = :ACTIVE_PRIMARIES REPLICATED_TO_ALL
+FROM
+	UX_DIST_SHARD_PLACEMENT
+WHERE
+	SHARDID IN (SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'REFERENCE_TABLE_TEST_FOURTH'::REGCLASS)
+GROUP BY SHARDID
+ORDER BY SHARDID;
+ SHARDID | ALL_PLACEMENTS_HEALTHY | REPLICATED_TO_ALL 
+---------------------------------------------------------------------
+ 1250003 | t                      | t
+(1 row)
+
+-- LET'S NOT RUN SOME UPDATE/DELETE QUERIES ON ARBITRARY COLUMNS
+DELETE FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_1 = 1
+RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(2 rows)
+
+DELETE FROM
+	REFERENCE_TABLE_TEST
+WHERE
+	VALUE_4 = '2016-12-05'
+RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       5 |       5 | 5       | Mon Dec 05 00:00:00 2016
+(1 row)
+
+UPDATE
+	REFERENCE_TABLE_TEST
+SET
+	VALUE_2 = 15
+WHERE
+	VALUE_2 = 2
+RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       2 |      15 | 2       | Fri Dec 02 00:00:00 2016
+       2 |      15 | 2       | Fri Dec 02 00:00:00 2016
+(2 rows)
+
+-- AND SOME QUERIES WITHOUT ANY FILTERS
+UPDATE
+	REFERENCE_TABLE_TEST
+SET
+	VALUE_2 = 15, VALUE_1 = 45
+RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+      45 |      15 | 2       | Fri Dec 02 00:00:00 2016
+      45 |      15 | 2       | Fri Dec 02 00:00:00 2016
+      45 |      15 | 3       | Sat Dec 03 00:00:00 2016
+      45 |      15 | 3       | Sat Dec 03 00:00:00 2016
+      45 |      15 | 4       | Sun Dec 04 00:00:00 2016
+(5 rows)
+
+DELETE FROM
+	REFERENCE_TABLE_TEST
+RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+      45 |      15 | 2       | Fri Dec 02 00:00:00 2016
+      45 |      15 | 2       | Fri Dec 02 00:00:00 2016
+      45 |      15 | 3       | Sat Dec 03 00:00:00 2016
+      45 |      15 | 3       | Sat Dec 03 00:00:00 2016
+      45 |      15 | 4       | Sun Dec 04 00:00:00 2016
+(5 rows)
+
+-- SOME TESTS WITH FUNCTION EVALUATION AND SEQUENCES
+CREATE TABLE REFERENCE_TABLE_TEST_FIFTH (VALUE_1 SERIAL  PRIMARY KEY, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST_FIFTH');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE SEQUENCE EXAMPLE_REF_VALUE_SEQ;
+-- SEE THAT SEQUENCES WORK AS EXPECTED
+INSERT INTO
+	REFERENCE_TABLE_TEST_FIFTH (VALUE_2) VALUES (2)
+RETURNING VALUE_1, VALUE_2;
+ VALUE_1 | VALUE_2 
+---------------------------------------------------------------------
+       1 |       2
+(1 row)
+
+INSERT INTO
+	REFERENCE_TABLE_TEST_FIFTH (VALUE_2) VALUES (2)
+RETURNING VALUE_1, VALUE_2;
+ VALUE_1 | VALUE_2 
+---------------------------------------------------------------------
+       2 |       2
+(1 row)
+
+INSERT INTO
+	REFERENCE_TABLE_TEST_FIFTH (VALUE_2, VALUE_3) VALUES (NEXTVAL('EXAMPLE_REF_VALUE_SEQ'), NEXTVAL('EXAMPLE_REF_VALUE_SEQ')::TEXT)
+RETURNING VALUE_1, VALUE_2, VALUE_3;
+ VALUE_1 | VALUE_2 | VALUE_3 
+---------------------------------------------------------------------
+       3 |       1 | 2
+(1 row)
+
+INSERT INTO
+	REFERENCE_TABLE_TEST_FIFTH (VALUE_4) VALUES (NOW())
+RETURNING VALUE_1, VALUE_2, VALUE_3;
+ VALUE_1 | VALUE_2 | VALUE_3 
+---------------------------------------------------------------------
+       4 |         |
+(1 row)
+
+UPDATE
+	REFERENCE_TABLE_TEST_FIFTH SET VALUE_4 = NOW()
+WHERE
+	VALUE_1 = 1
+RETURNING VALUE_1, VALUE_2, VALUE_4 > '2000-01-01';
+ VALUE_1 | VALUE_2 | ?COLUMN? 
+---------------------------------------------------------------------
+       1 |       2 | t
+(1 row)
+
+-- TEST COPYING FROM / TO
+-- FIRST DELETE ALL THE DATA
+DELETE FROM
+	REFERENCE_TABLE_TEST;
+COPY REFERENCE_TABLE_TEST FROM STDIN WITH CSV;
+COPY REFERENCE_TABLE_TEST (VALUE_2, VALUE_3, VALUE_4) FROM STDIN WITH CSV;
+COPY REFERENCE_TABLE_TEST (VALUE_3) FROM STDIN WITH CSV;
+COPY REFERENCE_TABLE_TEST FROM STDIN WITH CSV;
+COPY REFERENCE_TABLE_TEST TO STDOUT WITH CSV;
+1,1,1,2016-01-01 00:00:00
+,2,2,2016-01-02 00:00:00
+,,3,
+,,,
+-- INSERT INTO SELECT AMONG REFERENCE TABLES
+DELETE FROM
+	REFERENCE_TABLE_TEST_SECOND;
+INSERT INTO
+	REFERENCE_TABLE_TEST_SECOND
+	SELECT
+		*
+	FROM
+		REFERENCE_TABLE_TEST
+	RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Fri Jan 01 00:00:00 2016
+         |       2 | 2       | Sat Jan 02 00:00:00 2016
+         |         | 3       |
+         |         |         |
+(4 rows)
+
+INSERT INTO
+	REFERENCE_TABLE_TEST_SECOND (VALUE_2)
+	SELECT
+		REFERENCE_TABLE_TEST.VALUE_2
+	FROM
+		REFERENCE_TABLE_TEST JOIN REFERENCE_TABLE_TEST_SECOND USING (VALUE_1)
+	RETURNING *;
+ VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------------------------------------------------------------------
+         |       1 |         |
+(1 row)
+
+SET UXMPP.SHARD_COUNT TO 6;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 2;
+CREATE TABLE COLOCATED_TABLE_TEST (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+    SELECT CREATE_DISTRIBUTED_TABLE('COLOCATED_TABLE_TEST', 'VALUE_1');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE COLOCATED_TABLE_TEST_2 (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_DISTRIBUTED_TABLE('COLOCATED_TABLE_TEST_2', 'VALUE_1');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+DELETE FROM REFERENCE_TABLE_TEST;
+INSERT INTO REFERENCE_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO COLOCATED_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO COLOCATED_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO COLOCATED_TABLE_TEST_2 VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO COLOCATED_TABLE_TEST_2 VALUES (2, 2.0, '2', '2016-12-02');
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+SET UXMPP.LOG_MULTI_JOIN_ORDER TO TRUE;
+SELECT
+	REFERENCE_TABLE_TEST.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_1 = REFERENCE_TABLE_TEST.VALUE_1
+ORDER BY 1;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ]
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_2
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_2 = REFERENCE_TABLE_TEST.VALUE_2
+ORDER BY 1;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_2
+FROM
+	COLOCATED_TABLE_TEST, REFERENCE_TABLE_TEST
+WHERE
+	REFERENCE_TABLE_TEST.VALUE_1 = COLOCATED_TABLE_TEST.VALUE_1
+ORDER BY 1;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SET UXMPP.ENABLE_REPARTITION_JOINS = ON;
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_2
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_2 = REFERENCE_TABLE_TEST.VALUE_2
+ORDER BY COLOCATED_TABLE_TEST.VALUE_2;
+LOG:  join order: [ "COLOCATED_TABLE_TEST_2" ][ cartesian product reference join "REFERENCE_TABLE_TEST" ][ dual partition join "COLOCATED_TABLE_TEST" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       1
+       2
+       2
+(4 rows)
+
+RESET UXMPP.ENABLE_REPARTITION_JOINS;
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_2
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_1 = COLOCATED_TABLE_TEST_2.VALUE_1 AND COLOCATED_TABLE_TEST.VALUE_2 = REFERENCE_TABLE_TEST.VALUE_2
+ORDER BY 1;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ][ local partition join "COLOCATED_TABLE_TEST_2" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_2
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_2 = COLOCATED_TABLE_TEST_2.VALUE_2 AND COLOCATED_TABLE_TEST.VALUE_2 = REFERENCE_TABLE_TEST.VALUE_2
+ORDER BY COLOCATED_TABLE_TEST.VALUE_2;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ][ dual partition join "COLOCATED_TABLE_TEST_2" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SELECT
+	REFERENCE_TABLE_TEST.VALUE_2
+FROM
+	REFERENCE_TABLE_TEST, COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_1 = REFERENCE_TABLE_TEST.VALUE_1 AND COLOCATED_TABLE_TEST_2.VALUE_1 = REFERENCE_TABLE_TEST.VALUE_1
+ORDER BY REFERENCE_TABLE_TEST.VALUE_2;
+LOG:  join order: [ "COLOCATED_TABLE_TEST" ][ reference join "REFERENCE_TABLE_TEST" ][ dual partition join "COLOCATED_TABLE_TEST_2" ]
+ VALUE_2 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SET UXMPP.LOG_MULTI_JOIN_ORDER TO FALSE;
+SET UXMPP.SHARD_COUNT TO DEFAULT;
+-- SOME INSERT .. SELECT QUERIES THAT INVOLVE BOTH HASH DISTRIBUTED AND REFERENCE TABLES
+-- SHOULD GO VIA COORDINATOR SINCE WE'RE INSERTING INTO REFERENCE TABLE WHERE
+-- NOT ALL THE PARTICIPANTS ARE REFERENCE TABLES
+INSERT INTO
+	REFERENCE_TABLE_TEST (VALUE_1)
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_1
+FROM
+	COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_1 = COLOCATED_TABLE_TEST_2.VALUE_1;
+DEBUG:  only reference tables may be queried when targeting a reference table with distributed INSERT ... SELECT
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+-- SHOULD GO VIA COORDINATOR, SAME AS THE ABOVE
+INSERT INTO
+	REFERENCE_TABLE_TEST (VALUE_1)
+SELECT
+	COLOCATED_TABLE_TEST.VALUE_1
+FROM
+	COLOCATED_TABLE_TEST, REFERENCE_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST.VALUE_1 = REFERENCE_TABLE_TEST.VALUE_1;
+DEBUG:  only reference tables may be queried when targeting a reference table with distributed INSERT ... SELECT
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+-- SAFE TO PUSH DOWN EVEN LACK OF EQUALITY BETWEEN PARTITION COLUMN AND COLUMN OF REFERENCE TABLE
+INSERT INTO
+	COLOCATED_TABLE_TEST (VALUE_1, VALUE_2)
+SELECT
+	COLOCATED_TABLE_TEST_2.VALUE_1, REFERENCE_TABLE_TEST.VALUE_2
+FROM
+	COLOCATED_TABLE_TEST_2, REFERENCE_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST_2.VALUE_4 = REFERENCE_TABLE_TEST.VALUE_4
+ORDER BY 1
+RETURNING VALUE_1, VALUE_2;
+ VALUE_1 | VALUE_2 
+---------------------------------------------------------------------
+       1 |       1
+       2 |       2
+(2 rows)
+
+-- SIMILAR QUERY WITH THE ABOVE, THIS TIME PARTITION KEY BUT WITHOUT EQUALITY
+INSERT INTO
+	COLOCATED_TABLE_TEST (VALUE_1, VALUE_2)
+SELECT
+	COLOCATED_TABLE_TEST_2.VALUE_1, REFERENCE_TABLE_TEST.VALUE_2
+FROM
+	COLOCATED_TABLE_TEST_2, REFERENCE_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST_2.VALUE_1 > REFERENCE_TABLE_TEST.VALUE_2
+RETURNING VALUE_1, VALUE_2;
+ VALUE_1 | VALUE_2 
+---------------------------------------------------------------------
+       2 |       1
+(1 row)
+
+-- PARTITION COLUMN VALUE COMES FROM REFERENCE TABLE, GOES VIA COORDINATOR
+INSERT INTO
+	COLOCATED_TABLE_TEST (VALUE_1, VALUE_2)
+SELECT
+	REFERENCE_TABLE_TEST.VALUE_2, COLOCATED_TABLE_TEST_2.VALUE_1
+FROM
+	COLOCATED_TABLE_TEST_2, REFERENCE_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST_2.VALUE_4 = REFERENCE_TABLE_TEST.VALUE_4;
+DEBUG:  cannot perform distributed INSERT INTO ... SELECT because the partition columns in the source table and subquery do not match
+DETAIL:  The data type of the target table's partition column should exactly match the data type of the corresponding simple column reference in the subquery.
+DEBUG:  performing repartitioned INSERT ... SELECT
+INSERT INTO
+	COLOCATED_TABLE_TEST (VALUE_1, VALUE_2)
+SELECT
+	REFERENCE_TABLE_TEST.VALUE_1, COLOCATED_TABLE_TEST_2.VALUE_1
+FROM
+	COLOCATED_TABLE_TEST_2, REFERENCE_TABLE_TEST
+WHERE
+	COLOCATED_TABLE_TEST_2.VALUE_4 = REFERENCE_TABLE_TEST.VALUE_4;
+DEBUG:  cannot perform distributed INSERT INTO ... SELECT because the partition columns in the source table and subquery do not match
+DETAIL:  The target table's partition column should correspond to a partition column in the subquery.
+DEBUG:  performing repartitioned INSERT ... SELECT
+RESET CLIENT_MIN_MESSAGES;
+-- SOME TESTS FOR MARK_TABLES_COLOCATED
+-- SHOULD ERROR OUT
+SELECT UPDATE_DISTRIBUTED_TABLE_COLOCATION('COLOCATED_TABLE_TEST_2', COLOCATE_WITH => 'REFERENCE_TABLE_TEST');
+ERROR:  relation REFERENCE_TABLE_TEST should be a hash distributed table
+SELECT UPDATE_DISTRIBUTED_TABLE_COLOCATION('REFERENCE_TABLE_TEST', COLOCATE_WITH => 'REFERENCE_TABLE_TEST_FIFTH');
+ERROR:  relation REFERENCE_TABLE_TEST_FIFTH should be a hash distributed table
+-- ENSURE THAT REFERENCE TABLES ON
+-- DIFFERENT QUERIES WORKS AS EXPECTED
+CREATE SCHEMA REFERENCE_SCHEMA;
+-- CREATE WITH SCHEMA PREFIX
+CREATE TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SIXTH (VALUE_1 SERIAL  PRIMARY KEY, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SIXTH');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SET SEARCH_PATH TO 'REFERENCE_SCHEMA';
+-- CREATE ON THE SCHEMA
+CREATE TABLE REFERENCE_TABLE_TEST_SEVENTH (VALUE_1 SERIAL  PRIMARY KEY, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_TEST_SEVENTH');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- INGEST SOME DATA
+INSERT INTO REFERENCE_TABLE_TEST_SIXTH VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO REFERENCE_TABLE_TEST_SEVENTH VALUES (1, 1.0, '1', '2016-12-01');
+SET SEARCH_PATH TO 'PUBLIC';
+-- INGEST SOME DATA
+INSERT INTO REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SIXTH VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SEVENTH VALUES (2, 2.0, '2', '2016-12-02');
+-- SOME BASIC QUERIES
+SELECT
+	VALUE_1
+FROM
+	REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SIXTH;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+SET SEARCH_PATH TO 'REFERENCE_SCHEMA';
+SELECT
+	REFERENCE_TABLE_TEST_SIXTH.VALUE_1
+FROM
+	REFERENCE_TABLE_TEST_SIXTH, REFERENCE_TABLE_TEST_SEVENTH
+WHERE
+	REFERENCE_TABLE_TEST_SIXTH.VALUE_4 = REFERENCE_TABLE_TEST_SEVENTH.VALUE_4
+ORDER BY 1;
+ VALUE_1 
+---------------------------------------------------------------------
+       1
+       2
+(2 rows)
+
+-- LAST TEST WITH CROSS SCHEMAS
+SET SEARCH_PATH TO 'PUBLIC';
+SELECT
+	REFTABLE.VALUE_2, COLOCATED_TABLE_TEST_2.VALUE_1
+FROM
+	COLOCATED_TABLE_TEST_2, REFERENCE_SCHEMA.REFERENCE_TABLE_TEST_SIXTH AS REFTABLE
+WHERE
+	COLOCATED_TABLE_TEST_2.VALUE_4 = REFTABLE.VALUE_4
+ORDER BY 1, 2;
+ VALUE_2 | VALUE_1 
+---------------------------------------------------------------------
+       1 |       1
+       2 |       2
+(2 rows)
+
+-- LET'S NOW TEST TRUNCATE AND DROP TABLE
+-- DELETE ALL ROWS AND INGEST SOME DATA
+DELETE FROM REFERENCE_TABLE_TEST;
+INSERT INTO REFERENCE_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (3, 3.0, '3', '2016-12-03');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (4, 4.0, '4', '2016-12-04');
+INSERT INTO REFERENCE_TABLE_TEST VALUES (5, 5.0, '5', '2016-12-05');
+SELECT
+	COUNT(*)
+FROM
+	REFERENCE_TABLE_TEST;
+ COUNT 
+---------------------------------------------------------------------
+     5
+(1 row)
+
+-- TRUNCATE IT AND GET THE RESULT BACK
+TRUNCATE REFERENCE_TABLE_TEST;
+SELECT
+	COUNT(*)
+FROM
+	REFERENCE_TABLE_TEST;
+ COUNT 
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- NOW TRY DROPPING ONE OF THE EXISTING REFERENCE TABLES
+-- AND CHECK THE METADATA
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID::REGCLASS::TEXT LIKE '%REFERENCE_TABLE_TEST_FIFTH%';
+        LOGICALRELID        
+----------------------------
+ REFERENCE_TABLE_TEST_FIFTH
+(1 row)
+
+SELECT LOGICALRELID FROM UX_DIST_SHARD WHERE LOGICALRELID::REGCLASS::TEXT LIKE '%REFERENCE_TABLE_TEST_FIFTH%';
+        LOGICALRELID        
+----------------------------
+ REFERENCE_TABLE_TEST_FIFTH
+(1 row)
+
+DROP TABLE REFERENCE_TABLE_TEST_FIFTH;
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID::REGCLASS::TEXT LIKE '%REFERENCE_TABLE_TEST_FIFTH%';
+ LOGICALRELID 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT LOGICALRELID FROM UX_DIST_SHARD WHERE LOGICALRELID::REGCLASS::TEXT LIKE '%REFERENCE_TABLE_TEST_FIFTH%';
+ LOGICALRELID 
+---------------------------------------------------------------------
+(0 rows)
+
+-- NOW TEST DDL CHANGES
+CREATE TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL (VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_SCHEMA.REFERENCE_TABLE_DDL');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- CREATE & DROP INDEX AND CHECK THE WORKERS
+CREATE INDEX REFERENCE_INDEX_1 ON REFERENCE_SCHEMA.REFERENCE_TABLE_DDL(VALUE_1);
+CREATE INDEX REFERENCE_INDEX_2 ON REFERENCE_SCHEMA.REFERENCE_TABLE_DDL(VALUE_2, VALUE_3);
+-- SHOULD BE ABLE TO CREATE/DROP UNIQUE INDEX ON A REFERENCE TABLE
+CREATE UNIQUE INDEX REFERENCE_INDEX_3 ON REFERENCE_SCHEMA.REFERENCE_TABLE_DDL(VALUE_1);
+-- SHOULD BE ABLE TO ADD A COLUMN
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL ADD COLUMN VALUE_5 INTEGER;
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL ALTER COLUMN VALUE_5 SET DATA TYPE FLOAT;
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL DROP COLUMN VALUE_1;
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL ALTER COLUMN VALUE_2 SET DEFAULT 25.0;
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL ALTER COLUMN VALUE_3 SET NOT NULL;
+-- SEE THAT UXMPP APPLIED ALL DDLS TO THE TABLE
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM TABLE_DESC WHERE RELID='REFERENCE_SCHEMA.REFERENCE_TABLE_DDL'::REGCLASS;
+ COLUMN  |            TYPE             |  MODIFIERS   
+---------------------------------------------------------------------
+ VALUE_2 | DOUBLE PRECISION            | default 25.0
+ VALUE_3 | TEXT                        | not null
+ VALUE_4 | TIMESTAMP WITHOUT TIME ZONE | 
+ VALUE_5 | DOUBLE PRECISION            | 
+(4 rows)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM INDEX_ATTRS WHERE
+    RELID = 'REFERENCE_SCHEMA.REFERENCE_INDEX_2'::REGCLASS;
+ COLUMN  |       TYPE       | DEFINITION 
+---------------------------------------------------------------------
+ VALUE_2 | DOUBLE PRECISION | VALUE_2
+ VALUE_3 | TEXT             | VALUE_3
+(2 rows)
+
+-- ALSO TO THE SHARD PLACEMENTS
+\c - - - :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM TABLE_DESC WHERE RELID='REFERENCE_SCHEMA.REFERENCE_TABLE_DDL_1250019'::REGCLASS;
+ COLUMN  |            TYPE             |  MODIFIERS   
+---------------------------------------------------------------------
+ VALUE_2 | DOUBLE PRECISION            | default 25.0
+ VALUE_3 | TEXT                        | not null
+ VALUE_4 | TIMESTAMP WITHOUT TIME ZONE | 
+ VALUE_5 | DOUBLE PRECISION            | 
+(4 rows)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM INDEX_ATTRS WHERE
+    RELID = 'REFERENCE_SCHEMA.REFERENCE_INDEX_2_1250019'::REGCLASS;
+ COLUMN  |       TYPE       | DEFINITION 
+---------------------------------------------------------------------
+ VALUE_2 | DOUBLE PRECISION | VALUE_2
+ VALUE_3 | TEXT             | VALUE_3
+(2 rows)
+
+\c - - - :MASTER_PORT
+DROP INDEX REFERENCE_SCHEMA.REFERENCE_INDEX_2;
+\c - - - :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM TABLE_DESC WHERE RELID='REFERENCE_SCHEMA.REFERENCE_TABLE_DDL_1250019'::REGCLASS;
+ COLUMN  |            TYPE             |  MODIFIERS   
+---------------------------------------------------------------------
+ VALUE_2 | DOUBLE PRECISION            | default 25.0
+ VALUE_3 | TEXT                        | not null
+ VALUE_4 | TIMESTAMP WITHOUT TIME ZONE | 
+ VALUE_5 | DOUBLE PRECISION            | 
+(4 rows)
+
+\di REFERENCE_SCHEMA.REFERENCE_INDEX_2*
+          List of relations
+ Schema | Name | Type | Owner | Table
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :MASTER_PORT
+SET UXMPP.NEXT_SHARD_ID TO 1255000;
+-- NOW TEST THE RENAMING OF THE TABLE, AND BACK TO THE EXPECTED NAME
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL RENAME TO REFERENCE_TABLE_DDL_TEST;
+ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL_TEST RENAME TO REFERENCE_TABLE_DDL;
+-- NOW TEST REFERENCE TABLES AGAINST SOME HELPER UDFS THAT UXMPP PROVIDES
+-- CANNOT ADD SHARDS
+SELECT MASTER_CREATE_EMPTY_SHARD('REFERENCE_SCHEMA.REFERENCE_TABLE_DDL');
+ERROR:  relation "REFERENCE_SCHEMA.REFERENCE_TABLE_DDL" is a reference table
+DETAIL:  We currently don't support creating shards on reference tables
+-- GET/UPDATE THE STATISTICS
+SELECT SHARDID AS A_SHARD_ID  FROM UX_DIST_SHARD WHERE LOGICALRELID = 'REFERENCE_SCHEMA.REFERENCE_TABLE_DDL'::REGCLASS \gset
+SELECT MASTER_UPDATE_SHARD_STATISTICS(:A_SHARD_ID);
+ MASTER_UPDATE_SHARD_STATISTICS 
+---------------------------------------------------------------------
+                          32768
+(1 row)
+
+SELECT MASTER_GET_TABLE_DDL_EVENTS('REFERENCE_SCHEMA.REFERENCE_TABLE_DDL');
+                                                                                MASTER_GET_TABLE_DDL_EVENTS                                                                                 
+---------------------------------------------------------------------
+ CREATE TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL (VALUE_2 DOUBLE PRECISION DEFAULT 25.0, VALUE_3 TEXT NOT NULL, VALUE_4 TIMESTAMP WITHOUT TIME ZONE, VALUE_5 DOUBLE PRECISION)
+ ALTER TABLE REFERENCE_SCHEMA.REFERENCE_TABLE_DDL OWNER TO UXDB
+(2 rows)
+
+-- SOME QUERIES THAT ARE CAPTURED IN FUNCTIONS
+CREATE OR REPLACE FUNCTION SELECT_COUNT_ALL() RETURNS BIGINT AS '
+        SELECT
+                COUNT(*)
+        FROM
+                REFERENCE_TABLE_TEST;
+' LANGUAGE SQL;
+CREATE OR REPLACE FUNCTION INSERT_INTO_REF_TABLE(VALUE_1 INT, VALUE_2 FLOAT, VALUE_3 TEXT, VALUE_4 TIMESTAMP)
+RETURNS VOID AS '
+       INSERT INTO REFERENCE_TABLE_TEST VALUES ($1, $2, $3, $4);
+' LANGUAGE SQL;
+TRUNCATE REFERENCE_TABLE_TEST;
+SELECT SELECT_COUNT_ALL();
+ SELECT_COUNT_ALL 
+---------------------------------------------------------------------
+                0
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(1, 1.0, '1', '2016-12-01');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(2, 2.0, '2', '2016-12-02');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(3, 3.0, '3', '2016-12-03');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(4, 4.0, '4', '2016-12-04');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(5, 5.0, '5', '2016-12-05');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_INTO_REF_TABLE(6, 6.0, '6', '2016-12-06');
+ INSERT_INTO_REF_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT SELECT_COUNT_ALL();
+ SELECT_COUNT_ALL 
+---------------------------------------------------------------------
+                6
+(1 row)
+
+TRUNCATE REFERENCE_TABLE_TEST;
+-- SOME PREPARED QUERIES AND PL/UXSQL FUNCTIONS
+PREPARE INSERT_INTO_REF_TABLE_PR (INT, FLOAT, TEXT, TIMESTAMP)
+	AS INSERT INTO REFERENCE_TABLE_TEST VALUES ($1, $2, $3, $4);
+-- REFERENCE TABLES DO NOT HAVE UP-TO-FIVE EXECUTION LIMIT AS OTHER TABLES
+EXECUTE INSERT_INTO_REF_TABLE_PR(1, 1.0, '1', '2016-12-01');
+EXECUTE INSERT_INTO_REF_TABLE_PR(2, 2.0, '2', '2016-12-02');
+EXECUTE INSERT_INTO_REF_TABLE_PR(3, 3.0, '3', '2016-12-03');
+EXECUTE INSERT_INTO_REF_TABLE_PR(4, 4.0, '4', '2016-12-04');
+EXECUTE INSERT_INTO_REF_TABLE_PR(5, 5.0, '5', '2016-12-05');
+EXECUTE INSERT_INTO_REF_TABLE_PR(6, 6.0, '6', '2016-12-06');
+-- SEE THE COUNT, THEN TRUNCATE THE TABLE
+SELECT SELECT_COUNT_ALL();
+ SELECT_COUNT_ALL 
+---------------------------------------------------------------------
+                6
+(1 row)
+
+TRUNCATE REFERENCE_TABLE_TEST;
+-- REFERENCE TABLES WORK WITH COMPOSITE KEY
+-- AND WE EVEN DO NOT NEED TO CREATE HASH FUNCTION ETC.
+-- FIRST CREATE THE TYPE ON ALL NODES
+CREATE TYPE REFERENCE_COMP_KEY AS (KEY TEXT, VALUE TEXT);
+CREATE TABLE REFERENCE_TABLE_COMPOSITE (ID INT PRIMARY KEY, DATA REFERENCE_COMP_KEY);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE_COMPOSITE');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- INSERT AND QUERY SOME DATA
+INSERT INTO REFERENCE_TABLE_COMPOSITE (ID, DATA) VALUES (1, ('KEY_1', 'VALUE_1')::REFERENCE_COMP_KEY);
+INSERT INTO REFERENCE_TABLE_COMPOSITE (ID, DATA) VALUES (2, ('KEY_2', 'VALUE_2')::REFERENCE_COMP_KEY);
+SELECT * FROM REFERENCE_TABLE_COMPOSITE;
+ ID |      DATA       
+---------------------------------------------------------------------
+  1 | (KEY_1,VALUE_1)
+  2 | (KEY_2,VALUE_2)
+(2 rows)
+
+SELECT (DATA).KEY FROM REFERENCE_TABLE_COMPOSITE;
+  KEY  
+---------------------------------------------------------------------
+ KEY_1
+ KEY_2
+(2 rows)
+
+-- MAKE SURE THAT REFERENCE TABLES OBEYS SINGLE SHARD TRANSACTIONS
+TRUNCATE REFERENCE_TABLE_TEST;
+BEGIN;
+INSERT INTO REFERENCE_TABLE_TEST VALUES (1, 1.0, '1', '2016-12-01');
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       1 |       1 | 1       | Thu Dec 01 00:00:00 2016
+(1 row)
+
+ROLLBACK;
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------------------------------------------------------------------
+(0 rows)
+
+-- NOW INSERT A ROW AND COMMIT
+BEGIN;
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+COMMIT;
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+       2 |       2 | 2       | Fri Dec 02 00:00:00 2016
+(1 row)
+
+-- ONE BASIC UPDATE TEST
+BEGIN;
+UPDATE REFERENCE_TABLE_TEST SET VALUE_1 = 10 WHERE VALUE_1 = 2;
+COMMIT;
+SELECT * FROM REFERENCE_TABLE_TEST;
+ VALUE_1 | VALUE_2 | VALUE_3 |         VALUE_4          
+---------------------------------------------------------------------
+      10 |       2 | 2       | Fri Dec 02 00:00:00 2016
+(1 row)
+
+-- DDL+DML IS ALLOWED
+BEGIN;
+ALTER TABLE REFERENCE_TABLE_TEST ADD COLUMN VALUE_DUMMY INT;
+INSERT INTO REFERENCE_TABLE_TEST VALUES (2, 2.0, '2', '2016-12-02');
+ROLLBACK;
+-- PREVIOUS ISSUE FAILED TO RENAME REFERENCE TABLES IN SUBQUERIES
+EXPLAIN (COSTS OFF) SELECT VALUE_1, COUNT(*) FROM COLOCATED_TABLE_TEST GROUP BY VALUE_1
+HAVING (SELECT RT.VALUE_2 FROM REFERENCE_TABLE_TEST RT WHERE RT.VALUE_2 = 2) > 0
+ORDER BY 1;
+                                         QUERY PLAN
+---------------------------------------------------------------------
+ Sort
+   Sort Key: REMOTE_SCAN.VALUE_1
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 1
+                     Tasks Shown: All
+                     ->  Task
+                           Node: host=localhost port=xxxxx dbname=REGRESSION
+                           ->  Seq Scan on REFERENCE_TABLE_TEST_1250000 RT
+                                 Filter: (VALUE_2 = '2'::DOUBLE PRECISION)
+         Task Count: 6
+         Tasks Shown: One of 6
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  HashAggregate
+                     Group Key: COLOCATED_TABLE_TEST.VALUE_1
+                     InitPlan 1 (returns $0)
+                       ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+                     ->  Result
+                           One-Time Filter: ($0 > '0'::DOUBLE PRECISION)
+                           ->  Seq Scan on COLOCATED_TABLE_TEST_1250005 COLOCATED_TABLE_TEST
+(22 rows)
+
+WITH A AS (SELECT RT.VALUE_2 FROM REFERENCE_TABLE_TEST RT WHERE RT.VALUE_2 = 2)
+SELECT CT.VALUE_1, COUNT(*) FROM COLOCATED_TABLE_TEST CT JOIN A ON CT.VALUE_1 = A.VALUE_2
+WHERE EXISTS (SELECT * FROM A)
+GROUP BY 1 ORDER BY 1;
+ VALUE_1 | COUNT 
+---------------------------------------------------------------------
+       2 |     5
+(1 row)
+
+-- CLEAN UP TABLES, ...
+SET CLIENT_MIN_MESSAGES TO ERROR;
+DROP SEQUENCE EXAMPLE_REF_VALUE_SEQ;
+DROP TABLE REFERENCE_TABLE_TEST, REFERENCE_TABLE_TEST_SECOND, REFERENCE_TABLE_TEST_THIRD,
+		   REFERENCE_TABLE_TEST_FOURTH, REFERENCE_SCHEMA.REFERENCE_TABLE_DDL, REFERENCE_TABLE_COMPOSITE,
+		   COLOCATED_TABLE_TEST, COLOCATED_TABLE_TEST_2;
+DROP TYPE REFERENCE_COMP_KEY;
+DROP SCHEMA REFERENCE_SCHEMA CASCADE;
+RESET CLIENT_MIN_MESSAGES;

@@ -1,0 +1,54 @@
+---------------------------------------------------------------------
+-- THIS TEST SHOULD IDEALLY BE EXECUTED AT THE END OF
+-- THE REGRESSION TEST SUITE TO MAKE SURE THAT WE
+-- CLEAR ALL INTERMEDIATE RESULTS ON BOTH THE COORDINATOR
+-- AND ON THE WORKERS. HOWEVER, WE HAVE SOME ISSUES AROUND
+-- WINDOWS SUPPORT SO WE DISABLE THIS TEST ON WINDOWS
+---------------------------------------------------------------------
+WITH XACT_DIRS AS (
+  SELECT UX_LS_DIR('base/uxsql_job_cache') DIR WHERE UXMPP_VERSION() NOT ILIKE '%WINDOWS%'
+), RESULT_FILES AS (
+  SELECT DIR, UX_LS_DIR('base/uxsql_job_cache/' || DIR) RESULT_FILE FROM XACT_DIRS
+)
+SELECT ARRAY_AGG((XACT_DIRS.DIR, RESULT_FILES.RESULT_FILE)) FROM XACT_DIRS LEFT OUTER JOIN RESULT_FILES ON XACT_DIRS.DIR = RESULT_FILES.DIR;
+ ARRAY_AGG
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM RUN_COMMAND_ON_WORKERS($$
+  WITH XACT_DIRS AS (
+    SELECT UX_LS_DIR('base/uxsql_job_cache') DIR WHERE UXMPP_VERSION() NOT ILIKE '%WINDOWS%'
+  ), RESULT_FILES AS (
+    SELECT DIR, UX_LS_DIR('base/uxsql_job_cache/' || DIR) RESULT_FILE FROM XACT_DIRS
+  )
+  SELECT ARRAY_AGG((XACT_DIRS.DIR, RESULT_FILES.RESULT_FILE)) FROM XACT_DIRS LEFT OUTER JOIN RESULT_FILES ON XACT_DIRS.DIR = RESULT_FILES.DIR;
+$$) WHERE RESULT <> '';
+ NODENAME | NODEPORT | SUCCESS | RESULT
+---------------------------------------------------------------------
+(0 rows)
+
+-- ENSURE THAT WE DIDN'T LEAK ANY SCHEMAS IN REPARTITION JOINS
+SELECT NSPNAME
+FROM UX_CATALOG.UX_NAMESPACE
+WHERE NSPNAME LIKE 'UX_MERGE_JOB%';
+ NSPNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT NSPNAME
+FROM UX_CATALOG.UX_NAMESPACE
+WHERE NSPNAME LIKE 'UX_MERGE_JOB%';
+ NSPNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :WORKER_2_PORT
+SELECT NSPNAME
+FROM UX_CATALOG.UX_NAMESPACE
+WHERE NSPNAME LIKE 'UX_MERGE_JOB%';
+ NSPNAME
+---------------------------------------------------------------------
+(0 rows)
+

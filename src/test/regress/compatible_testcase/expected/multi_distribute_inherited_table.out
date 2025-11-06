@@ -1,0 +1,252 @@
+/*
+ * MULTI_DISTRIBUTE_INHERITED_TABLE.SQL
+ *
+ * @DESCRIPTION: REGRESSION TEST SCRIPT FOR DISTRIBUTING INHERITED TABLES
+ * @AUTHOR: JIAO LANLAN
+ * @VERSION: V1.0
+ * @DATE: 2019-12-10 
+ * @LASTEDITTIME: 2019-12-10
+ * @LASTEDITORS: JIAO LANLAN
+ *
+ * COPYRIGHT (C) 2019, UXSINO SOFTWARE CO., LTD.
+ * 
+ */
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1450000;
+-- DISTRIBUTE BOTH PARENT TABLE AND CHILD TABLE
+CREATE TABLE A (AA TEXT);
+CREATE TABLE B (BB TEXT) INHERITS (A);
+CREATE TABLE C (CC TEXT) INHERITS (A);
+-- BARE PARENT TABLE IS ALLOWED TO BE DISTRIUBTED BY HASH.
+SELECT CREATE_DISTRIBUTED_TABLE('A', 'AA');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT LOGICALRELID, PARTMETHOD, PARTKEY FROM UX_DIST_PARTITION WHERE LOGICALRELID IN ('A'::REGCLASS, 'B'::REGCLASS, 'C'::REGCLASS);
+ LOGICALRELID | PARTMETHOD |                                                         PARTKEY                                                          
+--------------+------------+--------------------------------------------------------------------------------------------------------------------------
+ A            | h          | {VAR :varno 1 :varattno 1 :vartype 25 :vartypmod -1 :varcollid 100 :varlevelsup 0 :varnoold 1 :varoattno 1 :location -1}
+(1 row)
+
+-- BARE CHILD TABLE IS ALLOWED TO BE DISTRIBUTED BY HASH.
+SELECT CREATE_DISTRIBUTED_TABLE('B', 'AA');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT LOGICALRELID, PARTMETHOD, PARTKEY FROM UX_DIST_PARTITION WHERE LOGICALRELID IN ('A'::REGCLASS, 'B'::REGCLASS, 'C'::REGCLASS);
+ LOGICALRELID | PARTMETHOD |                                                         PARTKEY                                                          
+--------------+------------+--------------------------------------------------------------------------------------------------------------------------
+ A            | h          | {VAR :varno 1 :varattno 1 :vartype 25 :vartypmod -1 :varcollid 100 :varlevelsup 0 :varnoold 1 :varoattno 1 :location -1}
+ B            | h          | {VAR :varno 1 :varattno 1 :vartype 25 :vartypmod -1 :varcollid 100 :varlevelsup 0 :varnoold 1 :varoattno 1 :location -1}
+(2 rows)
+
+-- ERROR OUT IF DISTRIBUTING INHERITED TABLE USING APPEND OR RANGE METHOD.
+SELECT CREATE_DISTRIBUTED_TABLE('C', 'AA', 'APPEND');
+ERROR:  inherited tables must be distributed using hash method.
+-- ERROR OUT WHEN ATTEMPTING TO TRANSFORM A INHERITED TABLE TO A REFERENCED TABLE.  
+SELECT CREATE_REFERENCE_TABLE('C');
+ERROR:  inherited tables must be distributed using hash method.
+SELECT LOGICALRELID, PARTMETHOD, PARTKEY FROM UX_DIST_PARTITION WHERE LOGICALRELID IN ('A'::REGCLASS, 'B'::REGCLASS, 'C'::REGCLASS);
+ LOGICALRELID | PARTMETHOD |                                                         PARTKEY                                                          
+--------------+------------+--------------------------------------------------------------------------------------------------------------------------
+ A            | h          | {VAR :varno 1 :varattno 1 :vartype 25 :vartypmod -1 :varcollid 100 :varlevelsup 0 :varnoold 1 :varoattno 1 :location -1}
+ B            | h          | {VAR :varno 1 :varattno 1 :vartype 25 :vartypmod -1 :varcollid 100 :varlevelsup 0 :varnoold 1 :varoattno 1 :location -1}
+(2 rows)
+
+\c - - - :WORKER_1_PORT 
+SELECT INHRELID::REGCLASS, INHPARENT::REGCLASS FROM UX_INHERITS;
+ INHRELID  | INHPARENT 
+-----------+-----------
+ B_1450004 | A_1450000
+ B_1450006 | A_1450002
+(2 rows)
+
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+DROP TABLE C, B, A;
+CREATE TABLE A (AA TEXT);
+CREATE TABLE B (BB TEXT);
+CREATE TABLE C (CC TEXT) INHERITS (A, B);
+SET UXMPP.NEXT_SHARD_ID TO 1500000;
+--  DISTRIBUTING TABLE WITH MULTIPLE PARENTS
+SELECT CREATE_DISTRIBUTED_TABLE('A', 'AA');  
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- SELECT CREATE_DISTRIBUTED_TABLE('B', 'BB');  
+SELECT CREATE_DISTRIBUTED_TABLE('C', 'CC'); 
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\c - - - :WORKER_1_PORT 
+-- INHERITANCE RELATIONSHIP BETWEEN SHARDS OF CHILD AND ITS DISTRIBUTED PARENTS IS RECORDED ON WORKER NODES.
+SELECT INHRELID::REGCLASS, INHPARENT::REGCLASS FROM UX_INHERITS;
+ INHRELID  | INHPARENT 
+-----------+-----------
+ C_1500004 | A_1500000
+ C_1500006 | A_1500002
+(2 rows)
+
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500100;
+SELECT CREATE_DISTRIBUTED_TABLE('B', 'BB');  
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\c - - - :WORKER_1_PORT
+-- INHERITANCE RELATIONSHIP BETWEEN SHARDS OF CHILD AND ITS DISTRIBUTED PARENTS IS RECORDED ON WORKER NODES.
+SELECT INHRELID::REGCLASS, INHPARENT::REGCLASS FROM UX_INHERITS;
+ INHRELID  | INHPARENT 
+-----------+-----------
+ C_1500004 | A_1500000
+ C_1500006 | A_1500002
+ C_1500004 | B_1500100
+ C_1500006 | B_1500102
+(4 rows)
+
+\c - - - :MASTER_PORT
+DROP TABLE A CASCADE;
+NOTICE:  drop cascades to table C
+DROP TABLE B CASCADE;
+----------------------------------------------------------------------------------------
+-- TEST WHETHER DATA STRUCTURE AND CHECK CONSTRAINT ARE INHERITED BY SHARDS OF CHILD
+----------------------------------------------------------------------------------------
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500535;
+CREATE TABLE PARENT(NO INT DEFAULT 18, NAME TEXT NOT NULL CHECK(NAME IS NOT NULL));
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT);
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500539 | localhost |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\d CHILD_:SHARDID
+            Table "PUBLIC.CHILD_1500539"
+ Column  |  Type   | Collation | Nullable | Default 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 18
+ NAME    | TEXT    |           | not null | 
+ HOBBIES | TEXT    |           |          | 
+Check constraints:
+    "PARENT_NAME_CHECK" CHECK (NAME IS NOT NULL)
+Inherits: PARENT_1500535
+
+-- GET INFORMATION ON THE CHECK CONSTRAINT ON THE CHILD SHARD.
+--FIX THIS. CONISLOCAL OF INHERITED CONSTRAINT ON CHILD SHARD SHOULD BE MARKED TRUE, AND CONINHCOUNT SHOULD REFLECT THE COUNT OF INHERITANCE, TOO. 
+SELECT B.RELNAME, A.CONNAME, A.CONNAMESPACE, A.CONISLOCAL, A.CONINHCOUNT FROM UX_CONSTRAINT A , UX_CLASS B WHERE A.CONNAME = 'PARENT_NAME_CHECK' AND B.RELNAME LIKE 'CHILD_%' AND A.CONRELID = B.OID ORDER BY B.RELNAME;
+    RELNAME    |      CONNAME      | CONNAMESPACE | CONISLOCAL | CONINHCOUNT 
+---------------+-------------------+--------------+------------+-------------
+ CHILD_1500539 | PARENT_NAME_CHECK |         2200 | t          |           1
+ CHILD_1500541 | PARENT_NAME_CHECK |         2200 | t          |           1
+(2 rows)
+
+-----------------------------------------------------------------------
+--TEST INHERITANCE FROM MULTIPLE PARENT ONE OF WHICH IS A LOCAL TABLE.
+----------------------------------------------------------------------
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500550;
+CREATE TABLE PARENT_2(NO INT DEFAULT 18, NAME TEXT NOT NULL CHECK(NAME IS NOT NULL), HOBBIES TEXT CHECK( HOBBIES IS NOT NULL));
+CREATE TABLE CHILD_2() INHERITS(PARENT, PARENT_2);
+NOTICE:  merging multiple inherited definitions of column "NO"
+NOTICE:  merging multiple inherited definitions of column "NAME"
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD_2', 'NAME');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- FIND ONE SHARD ID OF CHILD
+SELECT  A.SHARDID AS SHARDID, A.NODENAME AS NODENAME, A.NODEPORT AS NODEPORT FROM UX_DIST_SHARD_PLACEMENT A, UX_DIST_SHARD B WHERE A.SHARDID = B.SHARDID AND B.LOGICALRELID = 'CHILD_2'::REGCLASS ORDER BY A.SHARDID LIMIT 1;
+ SHARDID | NODENAME  | NODEPORT 
+---------+-----------+----------
+ 1500550 | localhost |    57637
+(1 row)
+
+\gset
+-- CONNECT WORKER NODE TO CHECK WHETHER CHECK CONSTRAINT IS INHERITED BY CHILD_:SHARDID
+\c - - :NODENAME :NODEPORT
+\d CHILD_2_:SHARDID
+           Table "PUBLIC.CHILD_2_1500550"
+ Column  |  Type   | Collation | Nullable | Default 
+---------+---------+-----------+----------+---------
+ NO      | INTEGER |           |          | 18
+ NAME    | TEXT    |           | not null | 
+ HOBBIES | TEXT    |           |          | 
+Check constraints:
+    "PARENT_2_HOBBIES_CHECK" CHECK (HOBBIES IS NOT NULL)
+    "PARENT_2_NAME_CHECK" CHECK (NAME IS NOT NULL)
+    "PARENT_NAME_CHECK" CHECK (NAME IS NOT NULL)
+Inherits: PARENT_1500535
+
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500560;
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT_2', 'NAME');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+DROP TABLE PARENT CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table CHILD
+drop cascades to table CHILD_2
+DROP TABLE PARENT_2 CASCADE;
+----------------------------------------------------------------------------
+-- CREATE TABLE ... INHERITS ... DOESN'T CHECK WHETHER A TABLE CAN BE PARENT
+----------------------------------------------------------------------------
+\c - - - :MASTER_PORT
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 2;
+SET UXMPP.NEXT_SHARD_ID TO 1500570;
+CREATE TABLE PP(NO INT);
+SELECT CREATE_DISTRIBUTED_TABLE('PP', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- SUCCEED BECAUSE CREATE TABLE ... INHERITS DOESN'T PERFORM CHECK ON PARENT TABLE FOR NOW.
+CREATE TABLE C1(NAME TEXT) INHERITS (PP);
+-- SHOULD FAIL
+SELECT CREATE_DISTRIBUTED_TABLE('C1','NO');
+ERROR:  can not distribute table "C1"
+HINT:  relation "C1" can not be colocated, because the latter has replication factor greater than 1.
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+-- SUCCEED BECAUSE CREATE TABLE ... INHERITS DOESN'T PERFORM CHECK ON PARENT TABLE FOR NOW.
+CREATE TABLE C2(NAME TEXT) INHERITS (PP);
+-- SHOULD FAIL
+SELECT CREATE_DISTRIBUTED_TABLE('C2','NO');
+ERROR:  can not distribute child table "C2"
+DETAIL:  parent "PP" is distributed with different replication factor.
+DROP TABLE C1;
+DROP TABLE C2;
+DROP TABLE PP CASCADE;

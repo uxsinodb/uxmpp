@@ -1,0 +1,495 @@
+-- TEST FUNCTIONS FOR PARTITIONING INTERMEDIATE RESULTS
+CREATE SCHEMA PARTITIONED_INTERMEDIATE_RESULTS;
+SET SEARCH_PATH TO 'PARTITIONED_INTERMEDIATE_RESULTS';
+-- HASH PARTITIONED INTERMEDIATE RESULTS
+BEGIN;
+SELECT * FROM WORKER_PARTITION_QUERY_RESULT('SQUARES_HASH',
+                                            'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I', 0, 'HASH',
+                                            '{-2147483648,-1073741824,0,1073741824}'::TEXT[],
+                                            '{-1073741825,-1,1073741823,2147483647}'::TEXT[], FALSE);
+ PARTITION_INDEX | ROWS_WRITTEN | BYTES_WRITTEN
+---------------------------------------------------------------------
+               0 |            4 |            21
+               1 |            3 |            14
+               2 |            1 |             5
+               3 |            2 |             9
+(4 rows)
+
+SELECT HASHINT4(X), X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_HASH_0', 'TEXT') AS RES (X INT, X2 INT)
+ORDER BY X;
+  HASHINT4   | X  | X2
+---------------------------------------------------------------------
+ -1905060026 |  1 |   1
+ -1330264708 |  5 |  25
+ -2047600124 |  8 |  64
+ -1547814713 | 10 | 100
+(4 rows)
+
+SELECT HASHINT4(X), X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_HASH_1', 'TEXT') AS RES (X INT, X2 INT)
+ORDER BY X;
+  HASHINT4   | X | X2
+---------------------------------------------------------------------
+   -28094569 | 3 |  9
+ -1011077333 | 4 | 16
+  -978793473 | 7 | 49
+(3 rows)
+
+SELECT HASHINT4(X), X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_HASH_2', 'TEXT') AS RES (X INT, X2 INT)
+ORDER BY X;
+ HASHINT4  | X | X2
+---------------------------------------------------------------------
+ 566031088 | 6 | 36
+(1 row)
+
+SELECT HASHINT4(X), X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_HASH_3', 'TEXT') AS RES (X INT, X2 INT)
+ORDER BY X;
+  HASHINT4  | X | X2
+---------------------------------------------------------------------
+ 1134484726 | 2 |  4
+ 1672378334 | 9 | 81
+(2 rows)
+
+END;
+-- RANGE PARTITIONED INTERMEDIATE RESULTS
+BEGIN;
+SELECT * FROM WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                            'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                            1, /* PARTITION BY X^2 */
+                                            'RANGE',
+                                            '{0,21,41,61}'::TEXT[],
+                                            '{20,40,60,100}'::TEXT[],
+                                            TRUE /* BINARY FORMAT */);
+ PARTITION_INDEX | ROWS_WRITTEN | BYTES_WRITTEN
+---------------------------------------------------------------------
+               0 |            4 |            93
+               1 |            2 |            57
+               2 |            1 |            39
+               3 |            3 |            75
+(4 rows)
+
+SELECT X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_RANGE_0', 'BINARY') AS RES (X INT, X2 INT)
+ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+(4 rows)
+
+SELECT X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_RANGE_1', 'BINARY') AS RES (X INT, X2 INT)
+ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 5 | 25
+ 6 | 36
+(2 rows)
+
+SELECT X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_RANGE_2', 'BINARY') AS RES (X INT, X2 INT)
+ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 7 | 49
+(1 row)
+
+SELECT X, X2 FROM
+READ_INTERMEDIATE_RESULT('SQUARES_RANGE_3', 'BINARY') AS RES (X INT, X2 INT)
+ORDER BY X;
+ X  | X2
+---------------------------------------------------------------------
+  8 |  64
+  9 |  81
+ 10 | 100
+(3 rows)
+
+END;
+-- 1M ROWS, JUST IN CASE. TEXT FORMAT.
+BEGIN;
+SELECT * FROM WORKER_PARTITION_QUERY_RESULT('DOUBLES_HASH',
+                                            'SELECT I, I * 2 FROM GENERATE_SERIES(1, 1000000) I', 0, 'HASH',
+                                            '{-2147483648,-1073741824,0,1073741824}'::TEXT[],
+                                            '{-1073741825,-1,1073741823,2147483647}'::TEXT[], FALSE);
+ PARTITION_INDEX | ROWS_WRITTEN | BYTES_WRITTEN
+---------------------------------------------------------------------
+               0 |       250199 |       3586179
+               1 |       249872 |       3581280
+               2 |       250278 |       3587487
+               3 |       249651 |       3578401
+(4 rows)
+
+SELECT COUNT(*) FROM READ_INTERMEDIATE_RESULTS(ARRAY['DOUBLES_HASH_0',
+                                                     'DOUBLES_HASH_1',
+                                                     'DOUBLES_HASH_2',
+                                                     'DOUBLES_HASH_3'], 'TEXT') AS RES (X INT, X2 INT);
+  COUNT
+---------------------------------------------------------------------
+ 1000000
+(1 row)
+
+END;
+-- 1M ROWS, JUST IN CASE. BINARY FORMAT.
+BEGIN;
+SELECT * FROM WORKER_PARTITION_QUERY_RESULT('DOUBLES_RANGE',
+                                            'SELECT I, I * 2 FROM GENERATE_SERIES(1, 1000000) I', 0, 'RANGE',
+                                            '{0,250001,500001,750001}'::TEXT[],
+                                            '{250000,500000,750000,1000000}'::TEXT[], TRUE);
+ PARTITION_INDEX | ROWS_WRITTEN | BYTES_WRITTEN
+---------------------------------------------------------------------
+               0 |       250000 |       4500021
+               1 |       250000 |       4500021
+               2 |       250000 |       4500021
+               3 |       250000 |       4500021
+(4 rows)
+
+SELECT COUNT(*) FROM READ_INTERMEDIATE_RESULTS(ARRAY['DOUBLES_RANGE_0',
+                                                     'DOUBLES_RANGE_1',
+                                                     'DOUBLES_RANGE_2',
+                                                     'DOUBLES_RANGE_3'], 'BINARY') AS RES (X INT, X2 INT);
+  COUNT
+---------------------------------------------------------------------
+ 1000000
+(1 row)
+
+END;
+--
+-- SOME ERROR CASES
+--
+-- NOT ALLOWED OUTSIDE TRANSACTION BLOCK
+SELECT * FROM WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                            'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                            1, 'RANGE', '{0}'::TEXT[], '{20}'::TEXT[], TRUE);
+ERROR:  worker_partition_query_result can only be used in a transaction block
+BEGIN;
+SAVEPOINT S1;
+-- SYNTAX ERROR IN QUERY
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECXT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'RANGE',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  syntax error at or near "SELECXT"
+ROLLBACK TO SAVEPOINT S1;
+-- INVALID RESULT PREFIX
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE/A/',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'RANGE',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  result key "SQUARES_RANGE/A/" contains invalid character
+HINT:  Result keys may only contain letters, numbers, underscores and hyphens.
+ROLLBACK TO SAVEPOINT S1;
+-- EMPTY MIN/MAX VALUES
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'RANGE', ARRAY[]::TEXT[], ARRAY[]::TEXT[], TRUE);
+ERROR:  number of partitions cannot be 0
+ROLLBACK TO SAVEPOINT S1;
+-- APPEND PARTITIONING
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'APPEND',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  only hash and range partitiong schemes are supported
+ROLLBACK TO SAVEPOINT S1;
+-- QUERY WITH NO RESULTS
+CREATE TABLE T(A INT);
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'INSERT INTO T VALUES (1), (2)',
+                                     1, 'RANGE',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  query must generate a set of rows
+ROLLBACK TO SAVEPOINT S1;
+-- NEGATIVE PARTITION INDEX
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     -1, 'RANGE',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  partition column index must be between 0 and 1
+ROLLBACK TO SAVEPOINT S1;
+-- TOO LARGE PARTITION INDEX
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     2, 'RANGE',
+                                     '{0,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  partition column index must be between 0 and 1
+ROLLBACK TO SAVEPOINT S1;
+-- MIN/MAX VALUES OF DIFFERENT LENGTHS
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_RANGE',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'RANGE',
+                                     '{0,21,41,61,101}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  min values and max values must have the same number of elements
+ROLLBACK TO SAVEPOINT S1;
+-- NULL VALUES IN MIN/MAX VALUES OF HASH PARTITIONED RESULTS
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_HASH',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I',
+                                     1, 'HASH',
+                                     '{NULL,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  hash partitioned table has uninitialized shards
+ROLLBACK TO SAVEPOINT S1;
+-- MULTIPLE QUERIES
+SELECT WORKER_PARTITION_QUERY_RESULT('SQUARES_HASH',
+                                     'SELECT I, I * I FROM GENERATE_SERIES(1, 10) I; SELECT 4, 16;',
+                                     1, 'HASH',
+                                     '{NULL,21,41,61}'::TEXT[],
+                                     '{20,40,60,100}'::TEXT[],
+                                     TRUE);
+ERROR:  cannot execute multiple utility events
+ROLLBACK TO SAVEPOINT S1;
+ROLLBACK;
+--
+-- PROCEDURE FOR CONVENIENTLY TESTING WORKER_PARTITION_QUERY_RESULT(). IT USES
+-- WORKER_PARTITION_QUERY_RESULTS TO PARTITION RESULT OF QUERY USING THE SAME
+-- SCHEME AS THE DISTRIBUTED TABLE REL, AND THEN COMPARES IF IT DID THE PARTITIONING
+-- THE SAME WAY AS SHARDS OF REL.
+--
+CREATE OR REPLACE PROCEDURE TEST_PARTITION_QUERY_RESULTS(REL REGCLASS, QUERY TEXT,
+                                                        BINARYCOPY BOOLEAN DEFAULT TRUE)
+AS $$
+DECLARE
+  PARTITION_MIN_VALUES TEXT[];
+  PARTITION_MAX_VALUES TEXT[];
+  PARTITION_COLUMN_INDEX INT;
+  PARTITION_METHOD UXMPP.DISTRIBUTION_TYPE;
+  PARTITIONED_RESULTS_ROW_COUNTS TEXT[];
+  DISTRIBUTED_TABLE_ROW_COUNTS TEXT[];
+  TUPLE_DEF TEXT;
+  PARTITION_RESULT_NAMES TEXT[];
+  NON_EMPTY_PARTITIONS INT[];
+  ROWS_DIFFERENT INT;
+BEGIN
+  -- GET TUPLE DEFINITION
+  SELECT STRING_AGG(A.ATTNAME || ' ' || UX_CATALOG.FORMAT_TYPE(A.ATTTYPID, A.ATTTYPMOD), ', ' ORDER BY A.ATTNUM)
+  INTO TUPLE_DEF
+  FROM UX_CATALOG.UX_ATTRIBUTE A
+  WHERE A.ATTRELID = REL::OID AND A.ATTNUM > 0 AND NOT A.ATTISDROPPED;
+
+  -- GET MIN/MAX VALUE ARRAYS
+  SELECT ARRAY_AGG(SHARDMINVALUE ORDER BY SHARDID),
+         ARRAY_AGG(SHARDMAXVALUE ORDER BY SHARDID)
+  INTO PARTITION_MIN_VALUES, PARTITION_MAX_VALUES
+  FROM UX_DIST_SHARD
+  WHERE LOGICALRELID=REL;
+
+  -- GET PARTITION COLUMN INDEX AND PARTITION METHOD
+  SELECT (REGEXP_MATCHES(PARTKEY, ':varattno ([0-9]+)'))[1]::INT - 1,
+         (CASE WHEN PARTMETHOD='h' THEN 'HASH' ELSE 'RANGE' END)
+  INTO PARTITION_COLUMN_INDEX, PARTITION_METHOD
+  FROM UX_DIST_PARTITION
+  WHERE LOGICALRELID=REL;
+
+  -- INSERT INTO THE DISTRIBUTED TABLE
+  EXECUTE 'INSERT INTO ' || REL::TEXT || ' ' || QUERY;
+
+  -- REPARTITION THE QUERY LOCALLY
+  SELECT ARRAY_AGG(ROWS_WRITTEN::TEXT ORDER BY PARTITION_INDEX),
+         ARRAY_AGG(PARTITION_INDEX) FILTER (WHERE ROWS_WRITTEN > 0)
+  INTO PARTITIONED_RESULTS_ROW_COUNTS,
+       NON_EMPTY_PARTITIONS
+  FROM WORKER_PARTITION_QUERY_RESULT('TEST_PREFIX', QUERY, PARTITION_COLUMN_INDEX,
+                                     PARTITION_METHOD, PARTITION_MIN_VALUES,
+                                     PARTITION_MAX_VALUES, BINARYCOPY);
+
+  SELECT ARRAY_AGG('TEST_PREFIX_' || I::TEXT)
+  INTO PARTITION_RESULT_NAMES
+  FROM UNNEST(NON_EMPTY_PARTITIONS) I;
+
+  EXECUTE 'SELECT COUNT(*) FROM ((' || QUERY || ') EXCEPT (SELECT * FROM READ_INTERMEDIATE_RESULTS($1,$2) AS RES (' || TUPLE_DEF || '))) T'
+  INTO ROWS_DIFFERENT
+  USING PARTITION_RESULT_NAMES, (CASE WHEN BINARYCOPY THEN 'BINARY' ELSE 'TEXT' END)::UX_CATALOG.UXMPP_COPY_FORMAT;
+
+  -- COMMIT SO RESULTS ARE AVAILABLE IN RUN_COMMAND_ON_SHARDS
+  COMMIT;
+
+  -- ROWS PER SHARD OF THE DISTRIBUTED TABLE
+  SELECT ARRAY_AGG(RESULT ORDER BY SHARDID) INTO DISTRIBUTED_TABLE_ROW_COUNTS
+  FROM RUN_COMMAND_ON_SHARDS(REL, 'SELECT COUNT(*) FROM %s');
+
+  IF PARTITIONED_RESULTS_ROW_COUNTS = DISTRIBUTED_TABLE_ROW_COUNTS THEN
+    RAISE NOTICE 'ROWS PER PARTITION MATCH ...';
+  ELSE
+    RAISE 'FAILED: ROWS PER PARTITION DO NOT MATCH, EXPECTING % GOT %', DISTRIBUTED_TABLE_ROW_COUNTS, PARTITIONED_RESULTS_ROW_COUNTS;
+  END IF;
+
+  IF ROWS_DIFFERENT = 0 THEN
+    RAISE NOTICE 'ROW VALUES MATCH ...';
+  ELSE
+    RAISE 'FAILED: COULD NOT FIND % OF EXPECTED ROWS IN PARTITIONS', ROWS_DIFFERENT;
+  END IF;
+
+  RAISE NOTICE 'PASSED.';
+END;
+$$ LANGUAGE PLUXSQL;
+\set VERBOSITY TERSE
+-- HASH PARTITIONING, 32 SHARDS
+SET UXMPP.SHARD_COUNT TO 32;
+CREATE TABLE T(A INT, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- HASH PARTITIONING, 1 SHARD
+SET UXMPP.SHARD_COUNT TO 1;
+CREATE TABLE T(A INT, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- HASH PARTITIONING, 17 SHARDS (SO HASH PARTITIONS AREN'T UNIFORM)
+SET UXMPP.SHARD_COUNT TO 17;
+CREATE TABLE T(A INT, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- HASH PARTITIONING, DATE PARTITION COLUMN
+SET UXMPP.SHARD_COUNT TO 8;
+CREATE TABLE T(A DATE, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT (''1985-05-18''::DATE + (X::TEXT || '' DAYS'')::INTERVAL)::DATE, X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- HASH PARTITIONING, INT4  RANGE PARTITION COLUMN
+SET UXMPP.SHARD_COUNT TO 8;
+CREATE TABLE T(A INT4RANGE, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT INT4RANGE(X,2*X+10), X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- RANGE PARTITIONING, INT PARTITION COLUMN
+CREATE TABLE T(KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'KEY', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('T', '{0,25,50,76}',
+                                          '{24,49,75,200}');
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X * X FROM GENERATE_SERIES(1, 105) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- NOT COVERING RANGES, SHOULD ERROR
+CREATE TABLE T(KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'KEY', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('T', '{0,25,50,100}',
+                                          '{24,49,75,200}');
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X * X FROM GENERATE_SERIES(1, 105) X');
+ERROR:  could not find shard for partition column value
+DROP TABLE T;
+-- OVERLAPPING RANGES, WE ALLOW THIS IN RANGE PARTITIONED DISTRIBUTED TABLES, SHOULD BE FINE
+CREATE TABLE T(KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'KEY', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('T', '{0,25,50,76}',
+                                          '{50,49,90,200}');
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X * X FROM GENERATE_SERIES(1, 105) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+-- RANGE PARTITIONING, COMPOSITE PARTITION COLUMN
+CREATE TYPE COMPOSITE_KEY_TYPE AS (F1 INT, F2 TEXT);
+SET UXMPP.SHARD_COUNT TO 8;
+CREATE TABLE T(KEY COMPOSITE_KEY_TYPE, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'KEY', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('T', '{"(0,A)","(25,A)","(50,A)","(75,A)"}',
+                                          '{"(24,Z)","(49,Z)","(74,Z)","(100,Z)"}');
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT (X, ''F2_'' || X::TEXT)::COMPOSITE_KEY_TYPE, X * X * X FROM GENERATE_SERIES(1, 100) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+DROP TYPE COMPOSITE_KEY_TYPE;
+-- UNSORTED RANGES
+CREATE TABLE T(KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T', 'KEY', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('T', '{50,25,76,0}',
+                                          '{75,49,200,24}');
+CALL TEST_PARTITION_QUERY_RESULTS('T', 'SELECT X, X * X * X FROM GENERATE_SERIES(1, 105) X');
+NOTICE:  ROWS PER PARTITION MATCH ...
+NOTICE:  ROW VALUES MATCH ...
+NOTICE:  PASSED.
+DROP TABLE T;
+SET CLIENT_MIN_MESSAGES TO WARNING;
+DROP SCHEMA PARTITIONED_INTERMEDIATE_RESULTS CASCADE;
+\set VERBOSITY DEFAULT
+SET CLIENT_MIN_MESSAGES TO DEFAULT;
+SET UXMPP.SHARD_COUNT TO DEFAULT;

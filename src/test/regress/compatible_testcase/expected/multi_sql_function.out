@@ -1,0 +1,376 @@
+--
+-- MULTI_SQL_FUNCTION
+--
+SET UXMPP.NEXT_SHARD_ID TO 1230000;
+CREATE FUNCTION SQL_TEST_NO_1() RETURNS BIGINT AS '
+	SELECT
+		COUNT(*)
+	FROM
+		ORDERS;
+' LANGUAGE SQL;
+CREATE FUNCTION SQL_TEST_NO_2() RETURNS BIGINT AS '
+	SELECT
+		COUNT(*)
+	FROM
+		ORDERS, LINEITEM
+	WHERE
+		O_ORDERKEY = L_ORDERKEY;
+' LANGUAGE SQL;
+CREATE FUNCTION SQL_TEST_NO_3() RETURNS BIGINT AS '
+	SELECT
+		COUNT(*)
+	FROM
+		ORDERS, CUSTOMER
+	WHERE
+		O_CUSTKEY = C_CUSTKEY;
+' LANGUAGE SQL;
+CREATE FUNCTION SQL_TEST_NO_4() RETURNS BIGINT AS '
+	SELECT
+		COUNT(*)
+	FROM
+		ORDERS, CUSTOMER, LINEITEM
+	WHERE
+		O_CUSTKEY = C_CUSTKEY AND
+		O_ORDERKEY = L_ORDERKEY;
+' LANGUAGE SQL;
+SET CLIENT_MIN_MESSAGES TO INFO;
+-- NOW, RUN PLAIN SQL FUNCTIONS
+SELECT SQL_TEST_NO_1();
+ SQL_TEST_NO_1
+---------------------------------------------------------------------
+          2985
+(1 row)
+
+SELECT SQL_TEST_NO_2();
+ SQL_TEST_NO_2
+---------------------------------------------------------------------
+         12000
+(1 row)
+
+SELECT SQL_TEST_NO_3();
+ SQL_TEST_NO_3
+---------------------------------------------------------------------
+          1956
+(1 row)
+
+SELECT SQL_TEST_NO_4();
+ SQL_TEST_NO_4
+---------------------------------------------------------------------
+          7806
+(1 row)
+
+-- RUN THE TESTS WHICH DO NOT REQUIRE RE-PARTITION
+-- WITH REAL-TIME EXECUTOR
+-- NOW, RUN PLAIN SQL FUNCTIONS
+SELECT SQL_TEST_NO_1();
+ SQL_TEST_NO_1
+---------------------------------------------------------------------
+          2985
+(1 row)
+
+SELECT SQL_TEST_NO_2();
+ SQL_TEST_NO_2
+---------------------------------------------------------------------
+         12000
+(1 row)
+
+-- TEST ROUTER EXECUTOR PARAMETERIZED SQL FUNCTIONS
+CREATE TABLE TEMP_TABLE (
+	KEY INT,
+	VALUE INT
+);
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SELECT CREATE_DISTRIBUTED_TABLE('TEMP_TABLE','KEY','HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION NO_PARAMETER_INSERT_SQL() RETURNS VOID AS $$
+	INSERT INTO TEMP_TABLE (KEY) VALUES (0);
+$$ LANGUAGE SQL;
+-- EXECUTE 6 TIMES
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NO_PARAMETER_INSERT_SQL();
+ NO_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION NON_PARTITION_PARAMETER_INSERT_SQL(INT) RETURNS VOID AS $$
+	INSERT INTO TEMP_TABLE (KEY, VALUE) VALUES (0, $1);
+$$ LANGUAGE SQL;
+-- EXECUTE 6 TIMES
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(10);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(20);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(30);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(40);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(50);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_INSERT_SQL(60);
+ NON_PARTITION_PARAMETER_INSERT_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+-- CHECK INSERTED VALUES
+SELECT * FROM TEMP_TABLE ORDER BY KEY, VALUE;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |    10
+   0 |    20
+   0 |    30
+   0 |    40
+   0 |    50
+   0 |    60
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+(12 rows)
+
+-- CHECK UPDATES
+CREATE FUNCTION NON_PARTITION_PARAMETER_UPDATE_SQL(INT, INT) RETURNS VOID AS $$
+	UPDATE TEMP_TABLE SET VALUE = $2 WHERE KEY = 0 AND VALUE = $1;
+$$ LANGUAGE SQL;
+-- EXECUTE 6 TIMES
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(10, 12);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(20, 22);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(30, 32);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(40, 42);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(50, 52);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_UPDATE_SQL(60, 62);
+ NON_PARTITION_PARAMETER_UPDATE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+-- CHECK AFTER UPDATES
+SELECT * FROM TEMP_TABLE ORDER BY KEY, VALUE;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |    12
+   0 |    22
+   0 |    32
+   0 |    42
+   0 |    52
+   0 |    62
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+(12 rows)
+
+-- CHECK DELETES
+CREATE FUNCTION NON_PARTITION_PARAMETER_DELETE_SQL(INT) RETURNS VOID AS $$
+	DELETE FROM TEMP_TABLE WHERE KEY = 0 AND VALUE = $1;
+$$ LANGUAGE SQL;
+-- EXECUTE 6 TIMES TO TRIGGER PREPARED STATEMENT USAGE
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(12);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(22);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(32);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(42);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(52);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT NON_PARTITION_PARAMETER_DELETE_SQL(62);
+ NON_PARTITION_PARAMETER_DELETE_SQL
+---------------------------------------------------------------------
+
+(1 row)
+
+-- CHECK AFTER DELETES
+SELECT * FROM TEMP_TABLE ORDER BY KEY, VALUE;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+   0 |
+(6 rows)
+
+-- TEST RUNNING PARAMETERIZED SQL FUNCTION
+CREATE TABLE TEST_PARAMETERIZED_SQL(ID INTEGER, ORG_ID INTEGER);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_PARAMETERIZED_SQL','ORG_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE OR REPLACE FUNCTION TEST_PARAMETERIZED_SQL_FUNCTION(ORG_ID_VAL INTEGER)
+RETURNS TABLE (A BIGINT)
+AS $$
+    SELECT COUNT(*) AS COUNT_VAL FROM TEST_PARAMETERIZED_SQL WHERE ORG_ID = ORG_ID_VAL;
+$$ LANGUAGE SQL STABLE;
+CREATE OR REPLACE FUNCTION TEST_PARAMETERIZED_SQL_FUNCTION_IN_SUBQUERY_WHERE(ORG_ID_VAL INTEGER)
+RETURNS TABLE (A BIGINT)
+AS $$
+    SELECT COUNT(*) AS COUNT_VAL FROM TEST_PARAMETERIZED_SQL AS T1 WHERE
+    ORG_ID IN (SELECT ORG_ID FROM TEST_PARAMETERIZED_SQL AS T2 WHERE T2.ORG_ID = T1.ORG_ID AND ORG_ID = ORG_ID_VAL);
+$$ LANGUAGE SQL STABLE;
+INSERT INTO TEST_PARAMETERIZED_SQL VALUES(1, 1);
+-- ALL OF THEM SHOULD FAIL
+SELECT * FROM TEST_PARAMETERIZED_SQL_FUNCTION(1);
+ERROR:  cannot perform distributed planning on this query because parameterized queries for SQL functions referencing distributed tables are not supported
+HINT:  Consider using PL/uxSQL functions instead.
+SELECT TEST_PARAMETERIZED_SQL_FUNCTION_IN_SUBQUERY_WHERE(1);
+ERROR:  could not create distributed plan
+DETAIL:  Possibly this is caused by the use of parameters in SQL functions, which is not supported in UXmpp.
+HINT:  Consider using PL/uxSQL functions instead.
+CONTEXT:  SQL function "TEST_PARAMETERIZED_SQL_FUNCTION_IN_SUBQUERY_WHERE" statement 1
+-- UXDB BEHAVES SLIGHTLY DIFFERENTLY FOR THE FOLLOWING
+-- QUERY WHERE THE TARGET LIST IS EMPTY
+SELECT TEST_PARAMETERIZED_SQL_FUNCTION(1);
+ TEST_PARAMETERIZED_SQL_FUNCTION
+---------------------------------------------------------------------
+                               1
+(1 row)
+
+-- TEST THAT SQL FUNCTION CALLS ARE TREATED AS MULTI-STATEMENT TRANSACTIONS
+-- AND ARE ROLLED BACK PROPERLY. SINGLE-ROW INSERTS FOR NOT-REPLICATED TABLES
+-- DON'T GO OVER 2PC IF THEY ARE NOT PART OF A BIGGER TRANSACTION.
+CREATE TABLE TABLE_WITH_UNIQUE_CONSTRAINT (A INT UNIQUE);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_WITH_UNIQUE_CONSTRAINT', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TABLE_WITH_UNIQUE_CONSTRAINT VALUES (1), (2), (3);
+CREATE OR REPLACE FUNCTION INSERT_TWICE() RETURNS VOID
+AS $$
+  INSERT INTO TABLE_WITH_UNIQUE_CONSTRAINT VALUES (4);
+  INSERT INTO TABLE_WITH_UNIQUE_CONSTRAINT VALUES (4);
+$$ LANGUAGE SQL;
+SELECT INSERT_TWICE();
+ERROR:  duplicate key value violates unique constraint "TABLE_WITH_UNIQUE_CONSTRAINT_A_KEY_1230009"
+DETAIL:  Key (A)=(4) already exists.
+CONTEXT:  while executing command on localhost:xxxxx
+SQL function "INSERT_TWICE" statement 2
+SELECT * FROM TABLE_WITH_UNIQUE_CONSTRAINT ORDER BY A;
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+(3 rows)
+
+DROP TABLE TEMP_TABLE, TEST_PARAMETERIZED_SQL, TABLE_WITH_UNIQUE_CONSTRAINT;
+-- CLEAN-UP FUNCTIONS
+DROP FUNCTION SQL_TEST_NO_1();
+DROP FUNCTION SQL_TEST_NO_2();
+DROP FUNCTION SQL_TEST_NO_3();
+DROP FUNCTION SQL_TEST_NO_4();
+DROP FUNCTION NO_PARAMETER_INSERT_SQL();
+DROP FUNCTION NON_PARTITION_PARAMETER_INSERT_SQL(INT);
+DROP FUNCTION NON_PARTITION_PARAMETER_UPDATE_SQL(INT, INT);
+DROP FUNCTION NON_PARTITION_PARAMETER_DELETE_SQL(INT);
+DROP FUNCTION TEST_PARAMETERIZED_SQL_FUNCTION(INT);
+DROP FUNCTION TEST_PARAMETERIZED_SQL_FUNCTION_IN_SUBQUERY_WHERE(INT);

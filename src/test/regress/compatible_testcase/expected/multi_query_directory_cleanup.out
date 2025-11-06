@@ -1,0 +1,236 @@
+--
+-- MULTI_QUERY_DIRECTORY_CLEANUP
+--
+-- We execute sub-queries on worker nodes, and copy query results to a directory
+-- on the master node for final processing. When the query completes or fails,
+-- the resource owner should automatically clean up these intermediate query
+-- result files.
+SET uxmpp.next_shard_id TO 810000;
+SET uxmpp.enable_unique_job_ids TO off;
+BEGIN;
+-- ux_ls_dir() displays jobids. We explicitly set the jobId sequence
+-- here so that the regression output becomes independent of the
+-- number of jobs executed prior to running this test.
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT ux_ls_dir('base/uxsql_job_cache');
+ UX_LS_DIR
+---------------------------------------------------------------------
+(0 rows)
+
+COMMIT;
+SELECT ux_ls_dir('base/uxsql_job_cache');
+ UX_LS_DIR
+---------------------------------------------------------------------
+(0 rows)
+
+BEGIN;
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT ux_ls_dir('base/uxsql_job_cache');
+ UX_LS_DIR
+---------------------------------------------------------------------
+(0 rows)
+
+ROLLBACK;
+SELECT ux_ls_dir('base/uxsql_job_cache');
+ UX_LS_DIR
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test that multiple job directories are all cleaned up correctly,
+-- both individually (by closing a cursor) and in bulk when ending a
+-- transaction.
+BEGIN;
+DECLARE c_00 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_00;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_01 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_01;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_02 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_02;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_03 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_03;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_04 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_04;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_05 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_05;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_06 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_06;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_07 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_07;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_08 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_08;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_09 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_09;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_10 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_10;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_11 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_11;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_12 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_12;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_13 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_13;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_14 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_14;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_15 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_15;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_16 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_16;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_17 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_17;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_18 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_18;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+DECLARE c_19 CURSOR FOR SELECT sum(l_extendedprice * l_discount) as revenue FROM lineitem;
+FETCH 1 FROM c_19;
+    REVENUE
+---------------------------------------------------------------------
+ 22770844.7654
+(1 row)
+
+SELECT * FROM ux_ls_dir('base/uxsql_job_cache') f ORDER BY f;
+ F
+---------------------------------------------------------------------
+(0 rows)
+
+-- close first, 17th (first after re-alloc) and last cursor.
+CLOSE c_00;
+CLOSE c_16;
+CLOSE c_19;
+SELECT * FROM ux_ls_dir('base/uxsql_job_cache') f ORDER BY f;
+ F
+---------------------------------------------------------------------
+(0 rows)
+
+ROLLBACK;
+SELECT ux_ls_dir('base/uxsql_job_cache');
+ UX_LS_DIR
+---------------------------------------------------------------------
+(0 rows)
+

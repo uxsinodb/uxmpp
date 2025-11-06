@@ -1,0 +1,468 @@
+CREATE SCHEMA UNDISTRIBUTE_TABLE;
+SET SEARCH_PATH TO UNDISTRIBUTE_TABLE;
+SET UXMPP.SHARD_COUNT TO 4;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+CREATE TABLE DIST_TABLE (ID INT, A INT, B TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('DIST_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO DIST_TABLE VALUES (1, 2, 'ABC'), (2, 3, 'ABCD'), (1, 3, 'ABC');
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID = 'DIST_TABLE'::REGCLASS;
+ LOGICALRELID
+---------------------------------------------------------------------
+ DIST_TABLE
+(1 row)
+
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_CLASS WHERE RELNAME LIKE 'DIST\_TABLE\_%'$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,5)
+ (localhost,57638,t,5)
+(2 rows)
+
+SELECT * FROM DIST_TABLE ORDER BY 1, 2, 3;
+ ID | A |  B
+---------------------------------------------------------------------
+  1 | 2 | ABC
+  1 | 3 | ABC
+  2 | 3 | ABCD
+(3 rows)
+
+-- WE CANNOT IMMEDIATELY CONVERT IN THE SAME STATEMENT, BECAUSE
+-- THE NAME->OID CONVERSION HAPPENS AT PARSE TIME.
+SELECT UNDISTRIBUTE_TABLE('DIST_TABLE'), CREATE_DISTRIBUTED_TABLE('DIST_TABLE', 'A');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.DIST_TABLE
+ERROR:  relation with OID XXXX does not exist
+SELECT UNDISTRIBUTE_TABLE('DIST_TABLE');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.DIST_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID = 'DIST_TABLE'::REGCLASS;
+ LOGICALRELID
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_CLASS WHERE RELNAME LIKE 'DIST\_TABLE\_%'$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,0)
+ (localhost,57638,t,0)
+(2 rows)
+
+SELECT * FROM DIST_TABLE ORDER BY 1, 2, 3;
+ ID | A |  B
+---------------------------------------------------------------------
+  1 | 2 | ABC
+  1 | 3 | ABC
+  2 | 3 | ABCD
+(3 rows)
+
+DROP TABLE DIST_TABLE;
+-- TEST INDEXES
+CREATE TABLE DIST_TABLE (ID INT, A INT, B TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('DIST_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO DIST_TABLE VALUES (1, 2, 'ABC'), (2, 3, 'ABCD'), (1, 3, 'ABC');
+CREATE INDEX INDEX1 ON DIST_TABLE (ID);
+SELECT * FROM UX_INDEXES WHERE TABLENAME = 'DIST_TABLE';
+     SCHEMANAME     | TABLENAME  | INDEXNAME | TABLESPACE |                               INDEXDEF
+---------------------------------------------------------------------
+ UNDISTRIBUTE_TABLE | DIST_TABLE | INDEX1    |            | CREATE INDEX INDEX1 ON UNDISTRIBUTE_TABLE.DIST_TABLE USING BTREE (ID)
+(1 row)
+
+SELECT UNDISTRIBUTE_TABLE('DIST_TABLE');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.DIST_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.DIST_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM UX_INDEXES WHERE TABLENAME = 'DIST_TABLE';
+     SCHEMANAME     | TABLENAME  | INDEXNAME | TABLESPACE |                               INDEXDEF
+---------------------------------------------------------------------
+ UNDISTRIBUTE_TABLE | DIST_TABLE | INDEX1    |            | CREATE INDEX INDEX1 ON UNDISTRIBUTE_TABLE.DIST_TABLE USING BTREE (ID)
+(1 row)
+
+DROP TABLE DIST_TABLE;
+-- TEST TABLES WITH REFERENCES
+-- WE EXPECT ERRORS
+CREATE TABLE REFERENCED_TABLE (ID INT PRIMARY KEY, A INT, B TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('REFERENCED_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REFERENCED_TABLE VALUES (1, 2, 'ABC'), (2, 3, 'ABCD'), (4, 3, 'ABC');
+CREATE TABLE REFERENCING_TABLE (ID INT REFERENCES REFERENCED_TABLE (ID), A INT, B TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('REFERENCING_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REFERENCING_TABLE VALUES (4, 6, 'CBA'), (1, 1, 'DCBA'), (2, 3, 'AAA');
+SELECT UNDISTRIBUTE_TABLE('REFERENCED_TABLE');
+ERROR:  cannot complete operation because table REFERENCED_TABLE is referenced by a foreign key
+HINT:  Use cascade option to undistribute all the relations involved in a foreign key relationship with UNDISTRIBUTE_TABLE.REFERENCED_TABLE by executing SELECT undistribute_table($$UNDISTRIBUTE_TABLE.REFERENCED_TABLE$$, cascade_via_foreign_keys=>true)
+SELECT UNDISTRIBUTE_TABLE('REFERENCING_TABLE');
+ERROR:  cannot complete operation because table REFERENCING_TABLE has a foreign key
+HINT:  Use cascade option to undistribute all the relations involved in a foreign key relationship with UNDISTRIBUTE_TABLE.REFERENCING_TABLE by executing SELECT undistribute_table($$UNDISTRIBUTE_TABLE.REFERENCING_TABLE$$, cascade_via_foreign_keys=>true)
+DROP TABLE REFERENCED_TABLE, REFERENCING_TABLE;
+-- TEST PARTITIONED TABLES
+CREATE TABLE PARTITIONED_TABLE (ID INT, A INT) PARTITION BY RANGE (ID);
+CREATE TABLE PARTITIONED_TABLE_1_5 PARTITION OF PARTITIONED_TABLE FOR VALUES FROM (1) TO (5);
+CREATE TABLE PARTITIONED_TABLE_6_10 PARTITION OF PARTITIONED_TABLE FOR VALUES FROM (6) TO (10);
+SELECT CREATE_DISTRIBUTED_TABLE('PARTITIONED_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO PARTITIONED_TABLE VALUES (2, 12), (7, 2);
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID::REGCLASS::TEXT LIKE 'PARTITIONED\_TABLE%' ORDER BY 1;
+      LOGICALRELID
+---------------------------------------------------------------------
+ PARTITIONED_TABLE
+ PARTITIONED_TABLE_1_5
+ PARTITIONED_TABLE_6_10
+(3 rows)
+
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_CLASS WHERE RELNAME LIKE 'PARTITIONED\_TABLE%'$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,18)
+ (localhost,57638,t,18)
+(2 rows)
+
+SELECT INHRELID::REGCLASS FROM UX_CATALOG.UX_INHERITS WHERE INHPARENT = 'PARTITIONED_TABLE'::REGCLASS ORDER BY 1;
+        INHRELID
+---------------------------------------------------------------------
+ PARTITIONED_TABLE_1_5
+ PARTITIONED_TABLE_6_10
+(2 rows)
+
+SELECT * FROM PARTITIONED_TABLE ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  2 | 12
+  7 |  2
+(2 rows)
+
+SELECT * FROM PARTITIONED_TABLE_1_5 ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  2 | 12
+(1 row)
+
+SELECT * FROM PARTITIONED_TABLE_6_10 ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  7 | 2
+(1 row)
+
+-- UNDISTRIBUTING PARTITIONS ARE NOT SUPPORTED
+SELECT UNDISTRIBUTE_TABLE('PARTITIONED_TABLE_1_5');
+ERROR:  cannot complete operation because table is a partition
+HINT:  the parent table is "PARTITIONED_TABLE"
+-- WE CAN UNDISTRIBUTE PARTITIONED PARENT TABLES
+SELECT UNDISTRIBUTE_TABLE('PARTITIONED_TABLE');
+NOTICE:  converting the partitions of UNDISTRIBUTE_TABLE.PARTITIONED_TABLE
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_1_5
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_1_5
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_1_5
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_1_5
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_6_10
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_6_10
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_6_10
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.PARTITIONED_TABLE_6_10
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.PARTITIONED_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.PARTITIONED_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.PARTITIONED_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT LOGICALRELID FROM UX_DIST_PARTITION WHERE LOGICALRELID::REGCLASS::TEXT LIKE 'PARTITIONED\_TABLE%'  ORDER BY 1;
+ LOGICALRELID
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_CLASS WHERE RELNAME LIKE 'PARTITIONED\_TABLE%'$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,0)
+ (localhost,57638,t,0)
+(2 rows)
+
+SELECT INHRELID::REGCLASS FROM UX_CATALOG.UX_INHERITS WHERE INHPARENT = 'PARTITIONED_TABLE'::REGCLASS ORDER BY 1;
+        INHRELID
+---------------------------------------------------------------------
+ PARTITIONED_TABLE_1_5
+ PARTITIONED_TABLE_6_10
+(2 rows)
+
+SELECT * FROM PARTITIONED_TABLE ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  2 | 12
+  7 |  2
+(2 rows)
+
+SELECT * FROM PARTITIONED_TABLE_1_5 ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  2 | 12
+(1 row)
+
+SELECT * FROM PARTITIONED_TABLE_6_10 ORDER BY 1, 2;
+ ID | A
+---------------------------------------------------------------------
+  7 | 2
+(1 row)
+
+DROP TABLE PARTITIONED_TABLE;
+-- TEST TABLES WITH SEQUENCES
+CREATE TABLE SEQ_TABLE (ID INT, A BIGSERIAL);
+SELECT CREATE_DISTRIBUTED_TABLE('SEQ_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OBJID::REGCLASS AS "SEQUENCE NAME" FROM UX_DEPEND WHERE REFOBJID = 'SEQ_TABLE'::REGCLASS::OID AND CLASSID = 'UX_CLASS'::REGCLASS::OID;
+      SEQUENCE NAME
+---------------------------------------------------------------------
+ SEQ_TABLE_UXDB_ROWID_SEQ
+ SEQ_TABLE_A_SEQ
+(2 rows)
+
+INSERT INTO SEQ_TABLE (ID) VALUES (5), (9), (3);
+SELECT * FROM SEQ_TABLE ORDER BY A;
+ ID | A
+---------------------------------------------------------------------
+  5 | 1
+  9 | 2
+  3 | 3
+(3 rows)
+
+SELECT UNDISTRIBUTE_TABLE('SEQ_TABLE');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.SEQ_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.SEQ_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.SEQ_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.SEQ_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OBJID::REGCLASS AS "SEQUENCE NAME" FROM UX_DEPEND WHERE REFOBJID = 'SEQ_TABLE'::REGCLASS::OID AND CLASSID = 'UX_CLASS'::REGCLASS::OID;
+      SEQUENCE NAME
+---------------------------------------------------------------------
+ SEQ_TABLE_UXDB_ROWID_SEQ
+ SEQ_TABLE_A_SEQ
+(2 rows)
+
+INSERT INTO SEQ_TABLE (ID) VALUES (7), (1), (8);
+SELECT * FROM SEQ_TABLE ORDER BY A;
+ ID | A
+---------------------------------------------------------------------
+  5 | 1
+  9 | 2
+  3 | 3
+  7 | 4
+  1 | 5
+  8 | 6
+(6 rows)
+
+DROP TABLE SEQ_TABLE;
+--TEST TABLES WITH VIEWS
+CREATE TABLE VIEW_TABLE (A INT, B INT, C INT);
+SELECT CREATE_DISTRIBUTED_TABLE('VIEW_TABLE', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO VIEW_TABLE VALUES (1, 2, 3), (2, 4, 6), (3, 6, 9);
+CREATE SCHEMA ANOTHER_SCHEMA;
+CREATE VIEW UNDIS_VIEW1 AS SELECT A, B FROM VIEW_TABLE;
+CREATE VIEW UNDIS_VIEW2 AS SELECT A, C FROM VIEW_TABLE;
+CREATE VIEW ANOTHER_SCHEMA.UNDIS_VIEW3 AS SELECT B, C FROM UNDIS_VIEW1 JOIN UNDIS_VIEW2 ON UNDIS_VIEW1.A = UNDIS_VIEW2.A;
+SELECT SCHEMANAME, VIEWNAME, VIEWOWNER, DEFINITION FROM UX_VIEWS WHERE VIEWNAME LIKE 'UNDIS\_VIEW%' ORDER BY VIEWNAME;
+     SCHEMANAME     |  VIEWNAME   | VIEWOWNER |                          DEFINITION
+---------------------------------------------------------------------
+ UNDISTRIBUTE_TABLE | UNDIS_VIEW1 | UXDB      |  SELECT VIEW_TABLE.A,                                       +
+                    |             |           |     VIEW_TABLE.B                                            +
+                    |             |           |    FROM VIEW_TABLE;
+ UNDISTRIBUTE_TABLE | UNDIS_VIEW2 | UXDB      |  SELECT VIEW_TABLE.A,                                       +
+                    |             |           |     VIEW_TABLE.C                                            +
+                    |             |           |    FROM VIEW_TABLE;
+ ANOTHER_SCHEMA     | UNDIS_VIEW3 | UXDB      |  SELECT UNDIS_VIEW1.B,                                      +
+                    |             |           |     UNDIS_VIEW2.C                                           +
+                    |             |           |    FROM (UNDIS_VIEW1                                        +
+                    |             |           |      JOIN UNDIS_VIEW2 ON ((UNDIS_VIEW1.A = UNDIS_VIEW2.A)));
+(3 rows)
+
+SELECT * FROM ANOTHER_SCHEMA.UNDIS_VIEW3 ORDER BY 1, 2;
+ B | C
+---------------------------------------------------------------------
+ 2 | 3
+ 4 | 6
+ 6 | 9
+(3 rows)
+
+SELECT UNDISTRIBUTE_TABLE('VIEW_TABLE');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.VIEW_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.VIEW_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.VIEW_TABLE
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to view UNDIS_VIEW1
+drop cascades to view UNDIS_VIEW2
+drop cascades to view ANOTHER_SCHEMA.UNDIS_VIEW3
+CONTEXT:  SQL statement "DROP TABLE UNDISTRIBUTE_TABLE.VIEW_TABLE CASCADE"
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.VIEW_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT SCHEMANAME, VIEWNAME, VIEWOWNER, DEFINITION FROM UX_VIEWS WHERE VIEWNAME LIKE 'UNDIS\_VIEW%' ORDER BY VIEWNAME;
+     SCHEMANAME     |  VIEWNAME   | VIEWOWNER |                          DEFINITION
+---------------------------------------------------------------------
+ UNDISTRIBUTE_TABLE | UNDIS_VIEW1 | UXDB      |  SELECT VIEW_TABLE.A,                                       +
+                    |             |           |     VIEW_TABLE.B                                            +
+                    |             |           |    FROM VIEW_TABLE;
+ UNDISTRIBUTE_TABLE | UNDIS_VIEW2 | UXDB      |  SELECT VIEW_TABLE.A,                                       +
+                    |             |           |     VIEW_TABLE.C                                            +
+                    |             |           |    FROM VIEW_TABLE;
+ ANOTHER_SCHEMA     | UNDIS_VIEW3 | UXDB      |  SELECT UNDIS_VIEW1.B,                                      +
+                    |             |           |     UNDIS_VIEW2.C                                           +
+                    |             |           |    FROM (UNDIS_VIEW1                                        +
+                    |             |           |      JOIN UNDIS_VIEW2 ON ((UNDIS_VIEW1.A = UNDIS_VIEW2.A)));
+(3 rows)
+
+SELECT * FROM ANOTHER_SCHEMA.UNDIS_VIEW3 ORDER BY 1, 2;
+ B | C
+---------------------------------------------------------------------
+ 2 | 3
+ 4 | 6
+ 6 | 9
+(3 rows)
+
+-- test the drop in undistribute_table cannot cascade to an extension
+CREATE TABLE extension_table (a INT);
+SELECT create_distributed_table('EXTENSION_TABLE', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE VIEW extension_view AS SELECT * FROM extension_table;
+ALTER EXTENSION pluxsql ADD VIEW extension_view;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+SELECT undistribute_table ('EXTENSION_TABLE');
+ERROR:  cannot alter table because an extension depends on it
+-- test the drop that doesn't cascade to an extension
+CREATE TABLE dist_type_table (a INT, b uxmpp.distribution_type);
+SELECT create_distributed_table('DIST_TYPE_TABLE', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('DIST_TYPE_TABLE');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.DIST_TYPE_TABLE
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.DIST_TYPE_TABLE
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.DIST_TYPE_TABLE
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.DIST_TYPE_TABLE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- test CREATE RULE with ON SELECT
+CREATE TABLE rule_table_1 (a INT);
+CREATE TABLE rule_table_2 (a INT);
+SELECT create_distributed_table('RULE_TABLE_2', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE RULE "_RETURN" AS ON SELECT TO rule_table_1 DO INSTEAD SELECT * FROM rule_table_2;
+-- the CREATE RULE turns rule_table_1 into a view
+ALTER EXTENSION pluxsql ADD VIEW rule_table_1;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+SELECT undistribute_table('RULE_TABLE_2');
+ERROR:  cannot alter table because an extension depends on it
+-- test CREATE RULE without ON SELECT
+CREATE TABLE rule_table_3 (a INT);
+CREATE TABLE rule_table_4 (a INT);
+SELECT create_distributed_table('RULE_TABLE_4', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE RULE "RULE_1" AS ON INSERT TO rule_table_3 DO INSTEAD SELECT * FROM rule_table_4;
+ALTER EXTENSION pluxsql ADD TABLE rule_table_3;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+SELECT undistribute_table('RULE_TABLE_4');
+NOTICE:  creating a new table for UNDISTRIBUTE_TABLE.RULE_TABLE_4
+NOTICE:  moving the data of UNDISTRIBUTE_TABLE.RULE_TABLE_4
+NOTICE:  dropping the old UNDISTRIBUTE_TABLE.RULE_TABLE_4
+NOTICE:  drop cascades to rule RULE_1 on table RULE_TABLE_3
+CONTEXT:  SQL statement "DROP TABLE UNDISTRIBUTE_TABLE.RULE_TABLE_4 CASCADE"
+NOTICE:  renaming the new table to UNDISTRIBUTE_TABLE.RULE_TABLE_4
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+ALTER EXTENSION pluxsql DROP VIEW extension_view;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+ALTER EXTENSION pluxsql DROP VIEW rule_table_1;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+ALTER EXTENSION pluxsql DROP TABLE rule_table_3;
+NOTICE:  UXmpp does not propagate adding/dropping member objects
+HINT:  You can add/drop the member objects on the workers as well.
+DROP TABLE VIEW_TABLE CASCADE;
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to view UNDIS_VIEW1
+drop cascades to view UNDIS_VIEW2
+drop cascades to view ANOTHER_SCHEMA.UNDIS_VIEW3
+DROP SCHEMA UNDISTRIBUTE_TABLE, ANOTHER_SCHEMA CASCADE;
+NOTICE:  drop cascades to 7 other objects
+DETAIL:  drop cascades to table EXTENSION_TABLE
+drop cascades to view EXTENSION_VIEW
+drop cascades to table DIST_TYPE_TABLE
+drop cascades to table RULE_TABLE_2
+drop cascades to view RULE_TABLE_1
+drop cascades to table RULE_TABLE_3
+drop cascades to table RULE_TABLE_4

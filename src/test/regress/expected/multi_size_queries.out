@@ -1,0 +1,190 @@
+--
+-- MULTI_SIZE_QUERIES
+--
+-- Test checks whether size of distributed tables can be obtained with uxmpp_table_size.
+-- To find the relation size and total relation size uxmpp_relation_size and
+-- uxmpp_total_relation_size are also tested.
+SET uxmpp.next_shard_id TO 1390000;
+-- Tests with invalid relation IDs
+SELECT uxmpp_table_size(1);
+ERROR:  could not compute table size: relation does not exist
+SELECT uxmpp_relation_size(1);
+ERROR:  could not compute table size: relation does not exist
+SELECT uxmpp_total_relation_size(1);
+ERROR:  could not compute table size: relation does not exist
+-- Tests with non-distributed table
+CREATE TABLE non_distributed_table (x int);
+SELECT uxmpp_table_size('non_distributed_table');
+ERROR:  cannot calculate the size because relation 'non_distributed_table' is not distributed
+SELECT uxmpp_relation_size('non_distributed_table');
+ERROR:  cannot calculate the size because relation 'non_distributed_table' is not distributed
+SELECT uxmpp_total_relation_size('non_distributed_table');
+ERROR:  cannot calculate the size because relation 'non_distributed_table' is not distributed
+DROP TABLE non_distributed_table;
+-- fix broken placements via disabling the node
+SET client_min_messages TO ERROR;
+SELECT replicate_table_shards('lineitem_hash_part', shard_replication_factor:=2, shard_transfer_mode:='block_writes');
+ replicate_table_shards
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Tests on distributed table with replication factor > 1
+VACUUM (FULL) lineitem_hash_part;
+SELECT uxmpp_table_size('lineitem_hash_part');
+ uxmpp_table_size
+---------------------------------------------------------------------
+          3801088
+(1 row)
+
+SELECT uxmpp_relation_size('lineitem_hash_part');
+ uxmpp_relation_size
+---------------------------------------------------------------------
+             3801088
+(1 row)
+
+SELECT uxmpp_total_relation_size('lineitem_hash_part');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                   3801088
+(1 row)
+
+VACUUM (FULL) customer_copy_hash;
+-- Tests on distributed tables with streaming replication.
+SELECT uxmpp_table_size('customer_copy_hash');
+ uxmpp_table_size
+---------------------------------------------------------------------
+           548864
+(1 row)
+
+SELECT uxmpp_relation_size('customer_copy_hash');
+ uxmpp_relation_size
+---------------------------------------------------------------------
+              548864
+(1 row)
+
+SELECT uxmpp_total_relation_size('customer_copy_hash');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                   1597440
+(1 row)
+
+-- Make sure we can get multiple sizes in a single query
+SELECT uxmpp_table_size('customer_copy_hash'),
+       uxmpp_table_size('customer_copy_hash'),
+       uxmpp_table_size('supplier');
+ uxmpp_table_size | uxmpp_table_size | uxmpp_table_size
+---------------------------------------------------------------------
+           548864 |           548864 |           442368
+(1 row)
+
+CREATE INDEX index_1 on customer_copy_hash(c_custkey);
+VACUUM (FULL) customer_copy_hash;
+-- Tests on distributed table with index.
+SELECT uxmpp_table_size('customer_copy_hash');
+ uxmpp_table_size
+---------------------------------------------------------------------
+           548864
+(1 row)
+
+SELECT uxmpp_relation_size('customer_copy_hash');
+ uxmpp_relation_size
+---------------------------------------------------------------------
+              548864
+(1 row)
+
+SELECT uxmpp_total_relation_size('customer_copy_hash');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                   2646016
+(1 row)
+
+-- Tests on reference table
+VACUUM (FULL) supplier;
+SELECT uxmpp_table_size('supplier');
+ uxmpp_table_size
+---------------------------------------------------------------------
+           376832
+(1 row)
+
+SELECT uxmpp_relation_size('supplier');
+ uxmpp_relation_size
+---------------------------------------------------------------------
+              376832
+(1 row)
+
+SELECT uxmpp_total_relation_size('supplier');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                    376832
+(1 row)
+
+CREATE INDEX index_2 on supplier(s_suppkey);
+VACUUM (FULL) supplier;
+SELECT uxmpp_table_size('supplier');
+ uxmpp_table_size
+---------------------------------------------------------------------
+           376832
+(1 row)
+
+SELECT uxmpp_relation_size('supplier');
+ uxmpp_relation_size
+---------------------------------------------------------------------
+              376832
+(1 row)
+
+SELECT uxmpp_total_relation_size('supplier');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                    458752
+(1 row)
+
+-- Test inside the transaction
+BEGIN;
+ALTER TABLE supplier ALTER COLUMN s_suppkey SET NOT NULL;
+select uxmpp_table_size('supplier');
+ERROR:  uxmpp size functions cannot be called in transaction blocks which contain multi-shard data modifications
+END;
+show uxmpp.node_conninfo;
+ uxmpp.node_conninfo
+---------------------------------------------------------------------
+ sslmode=require
+(1 row)
+
+ALTER SYSTEM SET uxmpp.node_conninfo = 'sslmode=require';
+SELECT ux_reload_conf();
+ ux_reload_conf
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- make sure that any invalidation to the connection info
+-- wouldn't prevent future commands to fail
+SELECT uxmpp_total_relation_size('customer_copy_hash');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                   2646016
+(1 row)
+
+SELECT ux_reload_conf();
+ ux_reload_conf
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT uxmpp_total_relation_size('customer_copy_hash');
+ uxmpp_total_relation_size
+---------------------------------------------------------------------
+                   2646016
+(1 row)
+
+-- reset back to the original node_conninfo
+ALTER SYSTEM RESET uxmpp.node_conninfo;
+SELECT ux_reload_conf();
+ ux_reload_conf
+---------------------------------------------------------------------
+ t
+(1 row)
+
+DROP INDEX index_1;
+DROP INDEX index_2;

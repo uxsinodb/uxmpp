@@ -1,0 +1,1211 @@
+-- ===================================================================
+-- TEST MULTI SUBQUERY FUNCTIONALITY FOR WINDOW FUNCTIONS
+-- ===================================================================
+CREATE VIEW SUBQ AS
+SELECT
+  DISTINCT USER_ID, RANK() OVER (PARTITION BY USER_ID ORDER BY VALUE_1)
+FROM
+  USERS_TABLE
+GROUP BY
+  USER_ID, VALUE_1
+HAVING COUNT(*) > 1;
+SELECT
+   USER_ID, TIME, RNK
+FROM
+(
+  SELECT
+    *, RANK() OVER MY_WIN AS RNK
+  FROM
+    EVENTS_TABLE
+    WINDOW MY_WIN AS (PARTITION BY USER_ID ORDER BY TIME DESC)
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | RNK
+---------------------------------------------------------------------
+       2 | Wed Nov 22 20:16:16.614779 2017 |  24
+       2 | Wed Nov 22 22:06:12.107108 2017 |  23
+       2 | Wed Nov 22 22:23:25.40611 2017  |  22
+       3 | Wed Nov 22 18:36:16.372893 2017 |  21
+       2 | Wed Nov 22 22:50:33.855696 2017 |  21
+       3 | Wed Nov 22 20:23:46.906523 2017 |  20
+       2 | Wed Nov 22 22:56:47.673504 2017 |  20
+       3 | Wed Nov 22 21:12:24.542921 2017 |  19
+       2 | Thu Nov 23 01:08:57.24208 2017  |  19
+       3 | Wed Nov 22 21:26:21.185134 2017 |  18
+(10 rows)
+
+-- THE SAME TEST WITH DIFFERENT SYNTAX
+SELECT
+   USER_ID, TIME, RNK
+FROM
+(
+  SELECT
+    *, RANK() OVER (PARTITION BY USER_ID ORDER BY TIME DESC) AS RNK
+  FROM
+    EVENTS_TABLE
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | RNK
+---------------------------------------------------------------------
+       2 | Wed Nov 22 20:16:16.614779 2017 |  24
+       2 | Wed Nov 22 22:06:12.107108 2017 |  23
+       2 | Wed Nov 22 22:23:25.40611 2017  |  22
+       3 | Wed Nov 22 18:36:16.372893 2017 |  21
+       2 | Wed Nov 22 22:50:33.855696 2017 |  21
+       3 | Wed Nov 22 20:23:46.906523 2017 |  20
+       2 | Wed Nov 22 22:56:47.673504 2017 |  20
+       3 | Wed Nov 22 21:12:24.542921 2017 |  19
+       2 | Thu Nov 23 01:08:57.24208 2017  |  19
+       3 | Wed Nov 22 21:26:21.185134 2017 |  18
+(10 rows)
+
+-- SIMILAR TEST WITH LAG
+SELECT
+   USER_ID, TIME, LAG_EVENT_TYPE, ROW_NO
+FROM
+(
+  SELECT
+    *, LAG(EVENT_TYPE) OVER MY_WIN  AS LAG_EVENT_TYPE, ROW_NUMBER() OVER MY_WIN AS ROW_NO
+  FROM
+    EVENTS_TABLE WINDOW MY_WIN AS (PARTITION BY USER_ID ORDER BY TIME DESC)
+) AS FOO
+ORDER BY
+  4 DESC, 3 DESC NULLS LAST, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | LAG_EVENT_TYPE | ROW_NO
+---------------------------------------------------------------------
+       2 | Wed Nov 22 20:16:16.614779 2017 |              0 |     24
+       2 | Wed Nov 22 22:06:12.107108 2017 |              3 |     23
+       2 | Wed Nov 22 22:23:25.40611 2017  |              4 |     22
+       2 | Wed Nov 22 22:50:33.855696 2017 |              4 |     21
+       3 | Wed Nov 22 18:36:16.372893 2017 |              3 |     21
+       2 | Wed Nov 22 22:56:47.673504 2017 |              2 |     20
+       3 | Wed Nov 22 20:23:46.906523 2017 |              1 |     20
+       2 | Thu Nov 23 01:08:57.24208 2017  |              3 |     19
+       3 | Wed Nov 22 21:12:24.542921 2017 |              1 |     19
+       3 | Wed Nov 22 21:26:21.185134 2017 |              3 |     18
+(10 rows)
+
+-- SIMPLE WINDOW FUNCTION, PARTITIONED AND GROUPED BY ON THE DISTRIBUTION KEY
+SELECT
+   USER_ID, RNK, AVG_VAL_2
+FROM
+(
+  SELECT
+    USER_ID, RANK() OVER MY_WIN AS RNK, AVG(VALUE_2) AS AVG_VAL_2
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID,  DATE_TRUNC('DAY', TIME)
+  WINDOW MY_WIN AS (PARTITION BY USER_ID ORDER BY AVG(EVENT_TYPE) DESC)
+) AS FOO
+ORDER BY
+  2 DESC, 1 DESC, 3 DESC
+LIMIT
+  10;
+ USER_ID | RNK |     AVG_VAL_2
+---------------------------------------------------------------------
+       6 |   2 | 2.0000000000000000
+       5 |   2 | 2.0909090909090909
+       4 |   2 | 2.4000000000000000
+       3 |   2 | 3.1666666666666667
+       2 |   2 | 2.0000000000000000
+       1 |   2 | 2.1428571428571429
+       6 |   1 | 2.5000000000000000
+       5 |   1 | 2.6666666666666667
+       4 |   1 | 2.5000000000000000
+       3 |   1 | 1.8000000000000000
+(10 rows)
+
+-- TOP LEVEL QUERY HAS A GROUP BY ON THE RESULT OF THE WINDOW FUNCTION
+SELECT
+   MIN(USER_ID), MIN(TIME), LAG_EVENT_TYPE, COUNT(*)
+FROM
+(
+  SELECT
+    *, LAG(EVENT_TYPE) OVER MY_WIN  AS LAG_EVENT_TYPE
+  FROM
+    EVENTS_TABLE WINDOW MY_WIN AS (PARTITION BY USER_ID ORDER BY TIME DESC)
+) AS FOO
+GROUP BY
+  LAG_EVENT_TYPE
+ORDER BY
+  3 DESC NULLS LAST, 1 DESC, 2 DESC
+LIMIT
+  10;
+ MIN |               MIN               | LAG_EVENT_TYPE | COUNT
+---------------------------------------------------------------------
+   1 | Thu Nov 23 11:09:38.074595 2017 |              6 |     1
+   2 | Wed Nov 22 19:00:10.396739 2017 |              5 |     7
+   1 | Wed Nov 22 18:49:42.327403 2017 |              4 |    21
+   1 | Wed Nov 22 18:36:16.372893 2017 |              3 |    21
+   1 | Wed Nov 22 19:07:03.846437 2017 |              2 |    17
+   1 | Wed Nov 22 19:03:01.772353 2017 |              1 |    23
+   1 | Wed Nov 22 20:16:16.614779 2017 |              0 |     5
+   1 | Thu Nov 23 14:00:13.20013 2017  |                |     6
+(8 rows)
+
+-- WINDOW FUNCTIONS SHOULD WORK ALONG WITH JOINS AS WELL
+SELECT * FROM
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1, RANK() OVER W1
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE ORDER BY EVENTS_TABLE.TIME)
+) AS FOO
+ORDER BY 3 DESC, 1 DESC, 2 DESC NULLS LAST
+LIMIT 10;
+ USER_ID | LAG | RANK
+---------------------------------------------------------------------
+       2 |   2 |  109
+       5 |   5 |  105
+       3 |   3 |  103
+       2 |   2 |   91
+       3 |   3 |   86
+       5 |   5 |   79
+       2 |   2 |   73
+       4 |   4 |   70
+       3 |   3 |   69
+       2 |   2 |   55
+(10 rows)
+
+-- TWO WINDOW FUNCTIONS IN A SINGLE SUBQUERY SHOULD WORK FINE AS WELL
+SELECT * FROM
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1, RANK() OVER W2
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE ORDER BY EVENTS_TABLE.TIME),
+  W2 AS (PARTITION BY USERS_TABLE.USER_ID, (EVENTS_TABLE.VALUE_2 % 25) ORDER BY EVENTS_TABLE.TIME)
+) AS FOO
+ORDER BY 3 DESC, 1 DESC, 2 DESC NULLS LAST
+LIMIT 10;
+ USER_ID | LAG | RANK
+---------------------------------------------------------------------
+       2 |   2 |   73
+       4 |   4 |   70
+       3 |   3 |   69
+       2 |   2 |   55
+       5 |   5 |   53
+       5 |     |   53
+       3 |   3 |   52
+       4 |   4 |   47
+       2 |   2 |   37
+       3 |   3 |   35
+(10 rows)
+
+-- WINDOW FUNCTIONS SHOULD BE FINE WITHIN SUBQUERY JOINS
+SELECT SUB_1.USER_ID, MAX(LAG_1), MAX(RANK_1), MAX(RANK_2) FROM
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1 AS LAG_1, RANK() OVER W2 AS RANK_1
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE ORDER BY EVENTS_TABLE.TIME),
+  W2 AS (PARTITION BY USERS_TABLE.USER_ID, (EVENTS_TABLE.VALUE_2 % 25) ORDER BY EVENTS_TABLE.TIME)
+) AS SUB_1
+JOIN
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1 AS LAG_2, RANK() OVER W2 AS RANK_2
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.VALUE_2 ORDER BY EVENTS_TABLE.TIME),
+  W2 AS (PARTITION BY USERS_TABLE.USER_ID, (EVENTS_TABLE.VALUE_2 % 50) ORDER BY EVENTS_TABLE.TIME)
+) AS SUB_2
+ ON(SUB_1.USER_ID = SUB_2.USER_ID)
+ GROUP BY
+  SUB_1.USER_ID
+ ORDER BY 3 DESC, 4 DESC, 1 DESC, 2 DESC NULLS LAST
+LIMIT 10;
+ USER_ID | MAX | MAX | MAX
+---------------------------------------------------------------------
+       2 |   2 |  73 |  73
+       4 |   4 |  70 |  70
+       3 |   3 |  69 |  69
+       5 |   5 |  53 |  53
+       6 |   6 |  21 |  21
+       1 |   1 |  15 |  15
+(6 rows)
+
+-- GROUP BYS AND PARTITION BYS SHOULD WORK FINE TOGETHER
+SELECT
+   AVG(USER_ID), MAX(TIME), MY_RANK
+FROM
+(
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, RANK() OVER MY_WIN AS MY_RANK
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (PARTITION BY USER_ID ORDER BY COUNT(*) DESC)
+) AS FOO
+WHERE
+  MY_RANK > 1
+GROUP BY
+  MY_RANK
+ORDER BY
+  3 DESC, 1 DESC,2 DESC
+LIMIT
+  10;
+        AVG         |           MAX            | MY_RANK
+---------------------------------------------------------------------
+ 3.5000000000000000 | Wed Nov 22 00:00:00 2017 |       2
+(1 row)
+
+-- AGGREGATES IN THE PARTITION BY IS ALSO ALLOWS
+SELECT
+   AVG(USER_ID), MAX(TIME), MY_RANK
+FROM
+(
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, RANK() OVER MY_WIN AS MY_RANK
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (PARTITION BY USER_ID, AVG(EVENT_TYPE%3)::INT ORDER BY COUNT(*) DESC)
+) AS FOO
+WHERE
+  MY_RANK > 0
+GROUP BY
+  MY_RANK
+ORDER BY
+  3 DESC, 1 DESC,2 DESC
+LIMIT
+  10;
+        AVG         |           MAX            | MY_RANK
+---------------------------------------------------------------------
+ 3.7500000000000000 | Wed Nov 22 00:00:00 2017 |       2
+ 3.3750000000000000 | Thu Nov 23 00:00:00 2017 |       1
+(2 rows)
+
+-- GROUP BY SHOULD NOT NECESSARLY BE INCLUSIVE OF PARTITIONING
+-- BUT THIS QUERY DOESN'T MAKE MUCH SENSE
+SELECT
+   AVG(USER_ID), MY_RANK
+FROM
+(
+  SELECT
+    USER_ID, RANK() OVER MY_WIN AS MY_RANK
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID
+    WINDOW MY_WIN AS (PARTITION BY USER_ID, MAX(EVENT_TYPE) ORDER BY COUNT(*) DESC)
+) AS FOO
+GROUP BY
+  MY_RANK
+ORDER BY
+  2 DESC, 1 DESC
+LIMIT
+  10;
+        AVG         | MY_RANK
+---------------------------------------------------------------------
+ 3.5000000000000000 |       1
+(1 row)
+
+  -- USING PREVIOUSLY DEFINED SUPPORTED WINDOW FUNCTION ON DISTRIBUTION KEY
+SELECT * FROM (
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, SUM(RANK) OVER W2
+  FROM (
+    SELECT DISTINCT
+      USER_ID AS USER_ID, TIME, RANK() OVER W1
+    FROM USERS_TABLE
+    WINDOW
+      W AS (PARTITION BY USER_ID),
+      W1 AS (W ORDER BY VALUE_2, VALUE_3)
+  ) FAB
+  WINDOW
+    W2 AS (PARTITION BY USER_ID, TIME)
+) A
+ORDER BY
+  1, 2, 3 DESC
+LIMIT
+  10;
+ USER_ID |           TIME           | SUM
+---------------------------------------------------------------------
+       1 | Wed Nov 22 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   7
+       1 | Thu Nov 23 00:00:00 2017 |   6
+       1 | Thu Nov 23 00:00:00 2017 |   5
+       1 | Thu Nov 23 00:00:00 2017 |   4
+       1 | Thu Nov 23 00:00:00 2017 |   3
+       1 | Thu Nov 23 00:00:00 2017 |   2
+       2 | Wed Nov 22 00:00:00 2017 |  17
+       2 | Thu Nov 23 00:00:00 2017 |  18
+       2 | Thu Nov 23 00:00:00 2017 |  16
+(10 rows)
+
+-- TEST WITH REFERENCE TABLE PARTITIONED ON COLUMNS FROM BOTH
+SELECT *
+FROM
+(
+    SELECT
+      DISTINCT USER_ID, IT_NAME, COUNT(ID) OVER (PARTITION BY USER_ID, ID)
+    FROM
+      USERS_TABLE, USERS_REF_TEST_TABLE
+    WHERE USERS_TABLE.VALUE_2 + 40 = USERS_REF_TEST_TABLE.K_NO
+) A
+ORDER BY
+  1, 2, 3
+LIMIT
+  20;
+ USER_ID | IT_NAME | COUNT
+---------------------------------------------------------------------
+       2 | User_1  |     2
+       3 | User_1  |     6
+       4 | User_1  |     2
+       5 | User_1  |     3
+(4 rows)
+
+-- GROUP BY HAS MORE COLUMNS THAN PARTITION BY
+SELECT * FROM (
+  SELECT
+    DISTINCT USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID)
+  FROM
+    USERS_TABLE
+  GROUP BY
+    USER_ID, VALUE_1, VALUE_2
+) A
+ORDER BY
+  2 DESC, 1
+LIMIT
+  10;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       3 |  44
+       5 |  43
+       4 |  41
+       2 |  38
+       1 |  16
+       6 |  16
+(6 rows)
+
+SELECT USER_ID, MAX(SUM) FROM (
+  SELECT
+    USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID, VALUE_1)
+  FROM
+    USERS_TABLE
+  GROUP BY
+    USER_ID, VALUE_1, VALUE_2
+) A
+GROUP BY USER_ID ORDER BY
+  2 DESC,1
+LIMIT
+  10;
+ USER_ID | MAX
+---------------------------------------------------------------------
+       3 |  15
+       4 |  13
+       2 |  10
+       5 |  10
+       6 |   7
+       1 |   6
+(6 rows)
+
+-- WINDOW FUNCTIONS WITH HAVING CLAUSE
+SELECT * FROM (
+  SELECT
+    DISTINCT USER_ID, RANK() OVER (PARTITION BY USER_ID ORDER BY VALUE_1)
+  FROM
+    USERS_TABLE
+  GROUP BY
+    USER_ID, VALUE_1 HAVING COUNT(*) > 1
+) A
+ORDER BY
+  2 DESC, 1
+LIMIT
+  10;
+ USER_ID | RANK
+---------------------------------------------------------------------
+       5 |    6
+       2 |    5
+       4 |    5
+       5 |    5
+       2 |    4
+       3 |    4
+       4 |    4
+       5 |    4
+       6 |    4
+       2 |    3
+(10 rows)
+
+-- WINDOW FUNCTION IN VIEW WORKS
+SELECT *
+FROM
+  SUBQ
+ORDER BY
+  2 DESC, 1
+LIMIT
+  10;
+ USER_ID | RANK
+---------------------------------------------------------------------
+       5 |    6
+       2 |    5
+       4 |    5
+       5 |    5
+       2 |    4
+       3 |    4
+       4 |    4
+       5 |    4
+       6 |    4
+       2 |    3
+(10 rows)
+
+-- WINDOW FUNCTIONS WITH UNION/UNION ALL WORKS
+SELECT
+  MAX(AVG)
+FROM
+(
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 6))
+) B
+GROUP BY USER_ID
+ORDER BY 1 DESC
+LIMIT 5;
+ MAX
+---------------------------------------------------------------------
+    5
+  3.5
+ 3.25
+    3
+    3
+(5 rows)
+
+SELECT *
+FROM (
+        ( SELECT USER_ID,
+                 SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              USERS_TABLE
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              EVENTS_TABLE) USER_ID_1
+         GROUP BY
+          USER_ID)
+      UNION
+        (SELECT
+            USER_ID, SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              USERS_TABLE
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              EVENTS_TABLE) USER_ID_2
+         GROUP BY
+            USER_ID)) AS FTOP
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 | 107
+       3 | 101
+       5 |  94
+       4 |  91
+       1 |  62
+(5 rows)
+
+-- SUBQUERY IN WHERE WITH WINDOW FUNCTION
+SELECT
+  USER_ID
+FROM
+  USERS_TABLE
+WHERE
+  VALUE_2 > 1 AND
+  VALUE_2 < ALL (
+    SELECT
+      AVG(VALUE_3) OVER (PARTITION BY USER_ID)
+    FROM
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+  )
+GROUP BY
+  USER_ID
+ORDER BY
+  USER_ID DESC
+LIMIT
+  3;
+ USER_ID
+---------------------------------------------------------------------
+       4
+       3
+       2
+(3 rows)
+
+-- SOME MORE NESTED QUERIES
+SELECT
+  USER_ID, RANK, SUM(ABS(VALUE_2 - VALUE_3)) AS DIFFERENCE, COUNT(*) AS DISTINCT_USERS
+FROM (
+  SELECT
+    *, RANK() OVER (PARTITION BY USER_ID ORDER BY VALUE_2 DESC)
+  FROM (
+    SELECT
+      USER_ID, VALUE_2, SUM(VALUE_3) OVER (PARTITION BY USER_ID, VALUE_2) AS VALUE_3
+    FROM USERS_TABLE
+  ) AS A
+) AS A
+GROUP BY
+  USER_ID, RANK
+ORDER BY
+  DIFFERENCE DESC, RANK DESC, USER_ID
+LIMIT 20;
+ USER_ID | RANK | DIFFERENCE | DISTINCT_USERS
+---------------------------------------------------------------------
+       4 |   12 |        306 |              9
+       5 |   12 |        136 |              8
+       3 |    1 |         84 |              6
+       5 |   20 |         70 |              5
+       3 |   11 |         55 |              5
+       2 |   11 |         44 |              4
+       2 |    3 |         40 |              5
+       5 |    7 |         30 |              5
+       2 |    8 |         24 |              3
+       4 |   21 |         21 |              3
+       2 |   15 |         21 |              3
+       5 |    4 |         21 |              3
+       6 |    9 |         20 |              2
+       4 |    3 |         15 |              5
+       3 |   16 |         14 |              2
+       4 |    8 |          9 |              3
+       1 |    1 |          9 |              3
+       5 |    1 |          9 |              3
+       6 |    7 |          8 |              2
+       1 |    4 |          8 |              2
+(20 rows)
+
+SELECT * FROM (
+  SELECT DISTINCT
+    F3.USER_ID, ABS(F2.SUM - F3.SUM)
+  FROM (
+    SELECT DISTINCT
+      USER_ID, SUM(VALUE_3) OVER (PARTITION BY USER_ID)
+    FROM
+      USERS_TABLE
+    GROUP BY
+      USER_ID, VALUE_3
+  ) F3,
+  (
+  SELECT DISTINCT
+    USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID)
+  FROM
+    USERS_TABLE
+  GROUP BY
+    USER_ID, VALUE_2
+  ) F2
+WHERE
+  F3.USER_ID=F2.USER_ID
+) A
+ORDER BY
+  ABS DESC, USER_ID
+LIMIT 10;
+ USER_ID | ABS
+---------------------------------------------------------------------
+       6 |   2
+       1 |   1
+       2 |   0
+       3 |   0
+       4 |   0
+       5 |   0
+(6 rows)
+
+-- PARTITION BY WITH AGGREGATE FUNCTIONS. THIS QUERY DOES NOT MAKE MUCH SENSE SINCE THE
+-- RESULT OF AGGREGATE FUNCTION WILL BE THE SAME FOR EVERY ROW IN A PARTITION AND IT IS
+-- NOT GOING TO AFFECT THE GROUP THAT THE COUNT FUNCTION WILL WORK ON.
+SELECT * FROM (
+  SELECT
+    USER_ID, COUNT(*) OVER (PARTITION BY USER_ID, MIN(VALUE_2))
+  FROM
+    USERS_TABLE
+  GROUP BY
+  1
+) A
+ORDER BY
+  1 DESC
+LIMIT
+  5;
+ USER_ID | COUNT
+---------------------------------------------------------------------
+       6 |     1
+       5 |     1
+       4 |     1
+       3 |     1
+       2 |     1
+(5 rows)
+
+EXPLAIN (COSTS FALSE)
+    SELECT *
+    FROM (
+            ( SELECT USER_ID,
+                     SUM(COUNTER)
+             FROM
+               (SELECT
+                  USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+                FROM
+                  USERS_TABLE
+              UNION
+                SELECT
+                  USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+                FROM
+                  EVENTS_TABLE) USER_ID_1
+             GROUP BY
+              USER_ID)
+          UNION
+            (SELECT
+                USER_ID, SUM(COUNTER)
+             FROM
+               (SELECT
+                  USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+                FROM
+                  USERS_TABLE
+              UNION
+                SELECT
+                  USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+                FROM
+                  EVENTS_TABLE) USER_ID_2
+             GROUP BY
+                USER_ID)) AS FTOP
+    ORDER BY 2 DESC, 1 DESC
+    LIMIT 5;
+                                                           QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.SUM DESC, REMOTE_SCAN.USER_ID DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM((SUM(USERS_TABLE.VALUE_2) OVER (?)))) DESC, USERS_TABLE.USER_ID DESC
+                                 ->  HashAggregate
+                                       Group Key: USERS_TABLE.USER_ID, (SUM((SUM(USERS_TABLE.VALUE_2) OVER (?))))
+                                       ->  Append
+                                             ->  HashAggregate
+                                                   Group Key: USERS_TABLE.USER_ID
+                                                   ->  HashAggregate
+                                                         Group Key: USERS_TABLE.USER_ID, (SUM(USERS_TABLE.VALUE_2) OVER (?))
+                                                         ->  Append
+                                                               ->  WindowAgg
+                                                                     ->  Sort
+                                                                           Sort Key: USERS_TABLE.USER_ID
+                                                                           ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE
+                                                               ->  WindowAgg
+                                                                     ->  Sort
+                                                                           Sort Key: EVENTS_TABLE.USER_ID
+                                                                           ->  Seq Scan on EVENTS_TABLE_1400260 EVENTS_TABLE
+                                             ->  HashAggregate
+                                                   Group Key: USERS_TABLE_1.USER_ID
+                                                   ->  HashAggregate
+                                                         Group Key: USERS_TABLE_1.USER_ID, (SUM(USERS_TABLE_1.VALUE_2) OVER (?))
+                                                         ->  Append
+                                                               ->  WindowAgg
+                                                                     ->  Sort
+                                                                           Sort Key: USERS_TABLE_1.USER_ID
+                                                                           ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE_1
+                                                               ->  WindowAgg
+                                                                     ->  Sort
+                                                                           Sort Key: EVENTS_TABLE_1.USER_ID
+                                                                           ->  Seq Scan on EVENTS_TABLE_1400260 EVENTS_TABLE_1
+(40 rows)
+
+-- TEST WITH WINDOW FUNCTIONS WHICH AREN'T PUSHED DOWN
+SELECT
+   USER_ID, TIME, RNK
+FROM
+(
+  SELECT
+    *, RANK() OVER MY_WIN AS RNK
+  FROM
+    EVENTS_TABLE
+    WINDOW MY_WIN AS (PARTITION BY EVENT_TYPE ORDER BY TIME DESC)
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | RNK
+---------------------------------------------------------------------
+       1 | Wed Nov 22 19:07:03.846437 2017 |  24
+       5 | Wed Nov 22 20:45:35.99031 2017  |  23
+       1 | Wed Nov 22 18:49:42.327403 2017 |  23
+       3 | Wed Nov 22 21:12:24.542921 2017 |  22
+       3 | Wed Nov 22 20:23:46.906523 2017 |  22
+       6 | Wed Nov 22 20:36:09.106561 2017 |  21
+       3 | Wed Nov 22 21:26:21.185134 2017 |  21
+       1 | Wed Nov 22 19:03:01.772353 2017 |  21
+       6 | Wed Nov 22 22:44:48.458334 2017 |  20
+       3 | Wed Nov 22 22:05:38.409323 2017 |  20
+(10 rows)
+
+SELECT
+   USER_ID, TIME, RNK
+FROM
+(
+  SELECT
+    *, RANK() OVER MY_WIN AS RNK
+  FROM
+    EVENTS_TABLE
+    WINDOW MY_WIN AS ()
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | RNK
+---------------------------------------------------------------------
+       6 | Thu Nov 23 14:00:13.20013 2017  |   1
+       6 | Thu Nov 23 11:16:13.106691 2017 |   1
+       6 | Thu Nov 23 07:27:32.822068 2017 |   1
+       6 | Thu Nov 23 02:06:53.132461 2017 |   1
+       6 | Thu Nov 23 00:45:41.784391 2017 |   1
+       6 | Thu Nov 23 00:01:48.155345 2017 |   1
+       6 | Wed Nov 22 23:15:15.875499 2017 |   1
+       6 | Wed Nov 22 22:44:48.458334 2017 |   1
+       6 | Wed Nov 22 21:17:09.549341 2017 |   1
+       6 | Wed Nov 22 20:36:09.106561 2017 |   1
+(10 rows)
+
+SELECT
+   USER_ID, TIME, RNK
+FROM
+(
+  SELECT
+    *, RANK() OVER MY_WIN AS RNK
+  FROM
+    EVENTS_TABLE
+    WINDOW MY_WIN AS (ORDER BY TIME DESC)
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC
+LIMIT
+  10;
+ USER_ID |              TIME               | RNK
+---------------------------------------------------------------------
+       3 | Wed Nov 22 18:36:16.372893 2017 | 101
+       1 | Wed Nov 22 18:49:42.327403 2017 | 100
+       4 | Wed Nov 22 19:00:10.396739 2017 |  99
+       1 | Wed Nov 22 19:03:01.772353 2017 |  98
+       1 | Wed Nov 22 19:07:03.846437 2017 |  97
+       2 | Wed Nov 22 20:16:16.614779 2017 |  96
+       3 | Wed Nov 22 20:23:46.906523 2017 |  95
+       6 | Wed Nov 22 20:36:09.106561 2017 |  94
+       5 | Wed Nov 22 20:45:35.99031 2017  |  93
+       1 | Wed Nov 22 20:56:21.122638 2017 |  92
+(10 rows)
+
+SELECT * FROM
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1, RANK() OVER W2
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE ORDER BY EVENTS_TABLE.TIME),
+  W2 AS (PARTITION BY USERS_TABLE.USER_ID+1, (EVENTS_TABLE.VALUE_2 % 25) ORDER BY EVENTS_TABLE.TIME)
+) AS FOO
+ORDER BY 3 DESC, 1 DESC, 2 DESC NULLS LAST
+LIMIT 10;
+ USER_ID | LAG | RANK
+---------------------------------------------------------------------
+       2 |   2 |   73
+       4 |   4 |   70
+       3 |   3 |   69
+       2 |   2 |   55
+       5 |   5 |   53
+       5 |     |   53
+       3 |   3 |   52
+       4 |   4 |   47
+       2 |   2 |   37
+       3 |   3 |   35
+(10 rows)
+
+SELECT * FROM
+(
+  SELECT
+    DISTINCT USERS_TABLE.USER_ID, LAG(USERS_TABLE.USER_ID) OVER W1, RANK() OVER W2
+  FROM
+    USERS_TABLE, EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+    EVENT_TYPE < 4
+  WINDOW W1 AS (PARTITION BY USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE ORDER BY EVENTS_TABLE.TIME),
+  W2 AS (ORDER BY EVENTS_TABLE.TIME)
+) AS FOO
+ORDER BY
+  3 DESC, 1 DESC, 2 DESC NULLS LAST
+LIMIT
+  10;
+ USER_ID | LAG | RANK
+---------------------------------------------------------------------
+       4 |   4 | 1262
+       3 |   3 | 1245
+       2 |   2 | 1227
+       4 |   4 | 1204
+       4 |     | 1204
+       5 |   5 | 1178
+       5 |   5 | 1152
+       5 |   5 | 1126
+       4 |   4 | 1103
+       2 |   2 | 1085
+(10 rows)
+
+SELECT
+   USER_ID, TIME, MY_RANK
+FROM
+(
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, RANK() OVER MY_WIN AS MY_RANK
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (ORDER BY AVG(EVENT_TYPE))
+) AS FOO
+WHERE
+  MY_RANK > 1
+ORDER BY
+  3 DESC, 1 DESC,2 DESC
+LIMIT
+  10;
+ USER_ID |           TIME           | MY_RANK
+---------------------------------------------------------------------
+       4 | Wed Nov 22 00:00:00 2017 |      12
+       6 | Wed Nov 22 00:00:00 2017 |      11
+       5 | Wed Nov 22 00:00:00 2017 |      10
+       6 | Thu Nov 23 00:00:00 2017 |       9
+       3 | Thu Nov 23 00:00:00 2017 |       8
+       1 | Thu Nov 23 00:00:00 2017 |       7
+       1 | Wed Nov 22 00:00:00 2017 |       6
+       2 | Thu Nov 23 00:00:00 2017 |       5
+       4 | Thu Nov 23 00:00:00 2017 |       4
+       2 | Wed Nov 22 00:00:00 2017 |       3
+(10 rows)
+
+SELECT
+   USER_ID, TIME, MY_RANK
+FROM
+(
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, RANK() OVER MY_WIN AS MY_RANK
+  FROM
+    EVENTS_TABLE
+  GROUP BY
+    USER_ID, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (PARTITION BY DATE_TRUNC('DAY', TIME) ORDER BY AVG(EVENT_TYPE))
+) AS FOO
+WHERE
+  MY_RANK > 1
+ORDER BY
+  3 DESC, 1 DESC,2 DESC
+LIMIT
+  10;
+ USER_ID |           TIME           | MY_RANK
+---------------------------------------------------------------------
+       6 | Thu Nov 23 00:00:00 2017 |       6
+       4 | Wed Nov 22 00:00:00 2017 |       6
+       6 | Wed Nov 22 00:00:00 2017 |       5
+       3 | Thu Nov 23 00:00:00 2017 |       5
+       5 | Wed Nov 22 00:00:00 2017 |       4
+       1 | Thu Nov 23 00:00:00 2017 |       4
+       2 | Thu Nov 23 00:00:00 2017 |       3
+       1 | Wed Nov 22 00:00:00 2017 |       3
+       4 | Thu Nov 23 00:00:00 2017 |       2
+       2 | Wed Nov 22 00:00:00 2017 |       2
+(10 rows)
+
+SELECT * FROM (
+  SELECT
+    USER_ID, DATE_TRUNC('DAY', TIME) AS TIME, SUM(RANK) OVER W2
+  FROM (
+    SELECT DISTINCT
+      USER_ID AS USER_ID, TIME, RANK() OVER W1
+    FROM
+      USERS_TABLE
+    WINDOW
+      W AS (PARTITION BY TIME), W1 AS (W ORDER BY VALUE_2, VALUE_3)
+  ) FAB
+  WINDOW
+    W2 AS (PARTITION BY USER_ID, TIME)
+) A
+ORDER BY
+1,2,3;
+ USER_ID |           TIME           | SUM
+---------------------------------------------------------------------
+       1 | Wed Nov 22 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       1 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Wed Nov 22 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       2 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Wed Nov 22 00:00:00 2017 |   1
+       3 | Wed Nov 22 00:00:00 2017 |   1
+       3 | Wed Nov 22 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       3 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Wed Nov 22 00:00:00 2017 |   1
+       4 | Wed Nov 22 00:00:00 2017 |   1
+       4 | Wed Nov 22 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       4 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Wed Nov 22 00:00:00 2017 |   1
+       5 | Wed Nov 22 00:00:00 2017 |   1
+       5 | Wed Nov 22 00:00:00 2017 |   1
+       5 | Wed Nov 22 00:00:00 2017 |   1
+       5 | Wed Nov 22 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       5 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Wed Nov 22 00:00:00 2017 |   1
+       6 | Wed Nov 22 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+       6 | Thu Nov 23 00:00:00 2017 |   1
+(101 rows)
+
+SELECT * FROM (
+  SELECT
+    USER_ID, COUNT(*) OVER (PARTITION BY SUM(USER_ID), MIN(VALUE_2))
+  FROM
+    USERS_TABLE
+  GROUP BY
+    USER_ID
+) A
+ORDER BY
+  1 DESC, 2 DESC;
+ USER_ID | COUNT
+---------------------------------------------------------------------
+       6 |     1
+       5 |     1
+       4 |     1
+       3 |     1
+       2 |     1
+       1 |     1
+(6 rows)
+
+-- TEST WITH REFERENCE TABLE PARTITIONED ON ONLY A COLUMN FROM REFERENCE TABLE
+SELECT *
+FROM
+(
+    SELECT
+      DISTINCT USER_ID, IT_NAME, COUNT(ID) OVER (PARTITION BY ID)
+    FROM
+      USERS_TABLE, USERS_REF_TEST_TABLE
+) A
+ORDER BY
+  1, 2, 3
+LIMIT
+  20;
+ USER_ID | IT_NAME | COUNT
+---------------------------------------------------------------------
+        1 | User_1  |   101
+       1 | User_2  |   101
+       1 | User_3  |   101
+       1 | User_4  |   101
+       1 | User_5  |   101
+       1 | User_6  |   101
+       2 | User_1  |   101
+       2 | User_2  |   101
+       2 | User_3  |   101
+       2 | User_4  |   101
+       2 | User_5  |   101
+       2 | User_6  |   101
+       3 | User_1  |   101
+       3 | User_2  |   101
+       3 | User_3  |   101
+       3 | User_4  |   101
+       3 | User_5  |   101
+       3 | User_6  |   101
+       4 | User_1  |   101
+       4 | User_2  |   101
+(20 rows)
+
+SELECT
+  MAX(AVG)
+FROM
+(
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY USER_ID), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT AVG(VALUE_3) OVER (PARTITION BY EVENT_TYPE), USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 6))
+) B
+GROUP BY USER_ID
+ORDER BY 1 DESC
+LIMIT 5;
+       MAX
+---------------------------------------------------------------------
+                5
+ 3.09090909090909
+                3
+                3
+            2.875
+(5 rows)
+
+SELECT *
+FROM (
+        ( SELECT USER_ID,
+                 SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              USERS_TABLE
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              EVENTS_TABLE) USER_ID_1
+         GROUP BY
+          USER_ID)
+      UNION
+        (SELECT
+            USER_ID, SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY USER_ID) AS COUNTER
+            FROM
+              USERS_TABLE
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) OVER (PARTITION BY EVENT_TYPE) AS COUNTER
+            FROM
+              EVENTS_TABLE) USER_ID_2
+         GROUP BY
+            USER_ID)) AS FTOP
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       5 | 298
+       6 | 244
+       1 | 244
+       4 | 235
+       2 | 235
+(5 rows)
+
+DROP VIEW SUBQ;

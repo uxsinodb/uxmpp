@@ -1,0 +1,394 @@
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+-- DO NOT CACHE ANY CONNECTIONS
+SET UXMPP.MAX_CACHED_CONNS_PER_WORKER TO 0;
+SET UXMPP.SHARD_COUNT = 1;
+SET UXMPP.SHARD_REPLICATION_FACTOR = 2; -- ONE SHARD PER WORKER
+SET UXMPP.MULTI_SHARD_COMMIT_PROTOCOL TO '1PC';
+SET UXMPP.NEXT_SHARD_ID TO 100400;
+SET UXMPP.MAX_CACHED_CONNS_PER_WORKER TO 0;
+ALTER SEQUENCE UX_CATALOG.UX_DIST_PLACEMENT_PLACEMENTID_SEQ RESTART 100;
+CREATE TABLE COPY_TEST (KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('COPY_TEST', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT UXMPP.CLEAR_NETWORK_TRAFFIC();
+ CLEAR_NETWORK_TRAFFIC
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+-- ==== KILL THE CONNECTION WHEN WE TRY TO START A TRANSACTION ====
+-- THE QUERY SHOULD ABORT
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="ASSIGN_DISTRIBUTED_TRANSACTION").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+COPY COPY_TEST, LINE 1: "0, 0"
+ERROR:  FAILURE ON CONNECTION MARKED AS ESSENTIAL: LOCALHOST:XXXXX
+CONTEXT:  COPY COPY_TEST, LINE 1: "0, 0"
+-- ==== KILL THE CONNECTION WHEN WE TRY TO START THE COPY ====
+-- THE QUERY SHOULD ABORT
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="FROM STDIN WITH").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+COPY COPY_TEST, LINE 1: "0, 0"
+-- ==== KILL THE CONNECTION WHEN WE FIRST START SENDING DATA ====
+-- THE QUERY SHOULD ABORT
+SELECT UXMPP.MITMPROXY('CONN.ONCOPYDATA().KILLALL()'); -- RAW ROWS FROM THE CLIENT
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  FAILED TO COPY TO SHARD XXXXX ON LOCALHOST:XXXXX
+-- ==== KILL THE CONNECTION WHEN THE WORKER CONFIRMS IT'S RECEIVED THE DATA ====
+-- THE QUERY SHOULD ABORT
+SELECT UXMPP.MITMPROXY('CONN.ONCOMMANDCOMPLETE(COMMAND="COPY").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  FAILED TO COPY TO SHARD XXXXX ON LOCALHOST:XXXXX
+-- ==== KILL THE CONNECTION WHEN WE TRY TO SEND COMMIT ====
+-- THE QUERY SHOULD SUCCEED, AND THE PLACEMENT SHOULD BE MARKED INACTIVE
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT COUNT(1) FROM UX_DIST_SHARD_PLACEMENT WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+) AND SHARDSTATE = 3;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="^COMMIT$").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  FAILED TO COMMIT TRANSACTION ON LOCALHOST:XXXXX
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+-- THE SHARD IS MARKED INVALID
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT COUNT(1) FROM UX_DIST_SHARD_PLACEMENT WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+) AND SHARDSTATE = 3;
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     8
+(1 row)
+
+-- ==== CLEAN UP A LITTLE BIT BEFORE RUNNING THE NEXT TEST ====
+UPDATE UX_DIST_SHARD_PLACEMENT SET SHARDSTATE = 1
+WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+);
+TRUNCATE COPY_TEST;
+-- ==== TRY TO COPY INVALID DATA ====
+-- HERE THE COORDINATOR ACTUALLY SENDS THE DATA, BUT THEN UNEXPECTEDLY CLOSES THE
+-- CONNECTION WHEN IT NOTICES THE DATA STREAM IS BROKEN. CRUCIALLY, IT CLOSES THE
+-- CONNECTION BEFORE SENDING COMMIT, SO NO DATA MAKES IT INTO THE WORKER.
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9 && echo 10' WITH CSV;
+ERROR:  MISSING DATA FOR COLUMN "VALUE"
+CONTEXT:  COPY COPY_TEST, LINE 5: "10"
+-- KILL THE CONNECTION IF THE COORDINATOR SENDS COMMIT. IT DOESN'T, SO NOTHING CHANGES
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="^COMMIT$").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9 && echo 10' WITH CSV;
+ERROR:  MISSING DATA FOR COLUMN "VALUE"
+CONTEXT:  COPY COPY_TEST, LINE 5: "10"
+SELECT * FROM COPY_TEST ORDER BY KEY, VALUE;
+ KEY | VALUE
+---------------------------------------------------------------------
+(0 rows)
+
+-- ==== CLEAN UP SOME MORE TO PREPARE FOR TESTS WITH ONLY ONE REPLICA ====
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+TRUNCATE COPY_TEST;
+UPDATE UX_DIST_SHARD_PLACEMENT SET SHARDSTATE = 3 WHERE NODEPORT = :WORKER_1_PORT;
+SELECT * FROM UX_DIST_SHARD_PLACEMENT WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+) ORDER BY NODEPORT, PLACEMENTID;
+ SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+  100400 |          1 |           0 | LOCALHOST |     9060 |         100
+  100400 |          3 |           0 | LOCALHOST |    57637 |         101
+(2 rows)
+
+-- ==== OKAY, RUN SOME TESTS WHERE THERE'S ONLY ONE ACTIVE SHARD ====
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE WORKER IS UNREACHABLE
+SELECT UXMPP.MITMPROXY('CONN.KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION TO THE REMOTE NODE LOCALHOST:XXXXX FAILED WITH THE FOLLOWING ERROR: SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  COPY COPY_TEST, LINE 1: "0, 0"
+ERROR:  COULD NOT CONNECT TO ANY ACTIVE PLACEMENTS
+CONTEXT:  COPY COPY_TEST, LINE 1: "0, 0"
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE FIRST MESSAGE FAILS
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="ASSIGN_DISTRIBUTED_TRANSACTION_ID").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+COPY COPY_TEST, LINE 1: "0, 0"
+ERROR:  FAILURE ON CONNECTION MARKED AS ESSENTIAL: LOCALHOST:XXXXX
+CONTEXT:  COPY COPY_TEST, LINE 1: "0, 0"
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE COPY MESSAGE FAILS
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="FROM STDIN WITH").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+COPY COPY_TEST, LINE 1: "0, 0"
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE COPY DATA FAILS
+SELECT UXMPP.MITMPROXY('CONN.ONCOPYDATA().KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  FAILED TO COPY TO SHARD XXXXX ON LOCALHOST:XXXXX
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE COMMIT FAILS
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="^COMMIT$").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  FAILED TO COMMIT TRANSACTION ON LOCALHOST:XXXXX
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  COULD NOT COMMIT TRANSACTION FOR SHARD XXXXX ON ANY ACTIVE NODE
+ERROR:  COULD NOT COMMIT TRANSACTION ON ANY ACTIVE NODE
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(4 rows)
+
+-- THE PLACEMENT IS NOT MARKED INVALID
+SELECT * FROM UX_DIST_SHARD_PLACEMENT WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+) ORDER BY NODEPORT, PLACEMENTID;
+ SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+  100400 |          1 |           0 | LOCALHOST |     9060 |         100
+  100400 |          3 |           0 | LOCALHOST |    57637 |         101
+(2 rows)
+
+-- THE COMMIT MAKES IT THROUGH BUT THE CONNECTION DIES BEFORE WE GET A RESPONSE
+SELECT UXMPP.MITMPROXY('CONN.ONCOMMANDCOMPLETE(COMMAND="COMMIT").KILLALL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  FAILED TO COMMIT TRANSACTION ON LOCALHOST:XXXXX
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  COULD NOT COMMIT TRANSACTION FOR SHARD XXXXX ON ANY ACTIVE NODE
+ERROR:  COULD NOT COMMIT TRANSACTION ON ANY ACTIVE NODE
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM UX_DIST_SHARD_PLACEMENT WHERE SHARDID IN (
+  SELECT SHARDID FROM UX_DIST_SHARD WHERE LOGICALRELID = 'COPY_TEST'::REGCLASS
+) ORDER BY NODEPORT, PLACEMENTID;
+ SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+  100400 |          1 |           0 | LOCALHOST |     9060 |         100
+  100400 |          3 |           0 | LOCALHOST |    57637 |         101
+(2 rows)
+
+SELECT * FROM COPY_TEST;
+ KEY | VALUE
+---------------------------------------------------------------------
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+   0 |     0
+   1 |     1
+   2 |     4
+   3 |     9
+(8 rows)
+
+-- ==== CLEAN UP, WE'RE DONE HERE ====
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE COPY_TEST;

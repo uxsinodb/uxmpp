@@ -1,0 +1,368 @@
+CREATE SCHEMA recursive_set_local;
+SET search_path TO recursive_set_local, public;
+SET uxmpp.enable_repartition_joins to ON;
+CREATE TABLE recursive_set_local.test (x int, y int);
+SELECT create_distributed_table('TEST', 'X');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE recursive_set_local.ref (a int, b int);
+SELECT create_reference_table('REF');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE recursive_set_local.local_test (x int, y int);
+INSERT INTO test VALUES (1,1), (2,2);
+INSERT INTO ref VALUES (2,2), (3,3);
+INSERT INTO local_test VALUES (3,3), (4,4);
+SET client_min_messages TO DEBUG;
+-- we should be able to run set operations with local tables
+(SELECT x FROM test) INTERSECT (SELECT x FROM local_test) ORDER BY 1 DESC;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+(0 rows)
+
+-- we should be able to run set operations with generate series
+(SELECT x FROM test) INTERSECT (SELECT i FROM generate_series(0, 100) i) ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT I.I FROM GENERATE_SERIES(0, 100) I(I) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+-- we'd first recursively plan the query with "test", thus don't need to recursively
+-- plan other query
+(SELECT x FROM test LIMIT 5) INTERSECT (SELECT i FROM generate_series(0, 100) i) ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 5
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST LIMIT 5
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT I.I FROM GENERATE_SERIES(0, 100) I(I) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+-- this doesn't require any recursive planning
+(SELECT a FROM ref) INTERSECT (SELECT i FROM generate_series(0, 100) i) ORDER BY 1 DESC;
+DEBUG:  Creating router plan
+ A
+---------------------------------------------------------------------
+ 3
+ 2
+(2 rows)
+
+-- same query with a failure on the worker (i.e., division by zero)
+(SELECT x FROM test) INTERSECT (SELECT i/0 FROM generate_series(0, 100) i) ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT (I.I OPERATOR(UX_CATALOG./) 0) AS "?COLUMN?" FROM GENERATE_SERIES(0, 100) I(I) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ERROR:  division by zero
+-- we should be able to run set operations with generate series and local tables as well
+((SELECT x FROM local_test) UNION ALL (SELECT x FROM test)) INTERSECT (SELECT i FROM generate_series(0, 100) i) ORDER BY 1 DESC;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION ALL SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) INTERSECT SELECT I.I FROM GENERATE_SERIES(0, 100) I(I) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 4
+ 3
+ 2
+ 1
+(4 rows)
+
+-- two local tables are on different leaf queries, so safe to plan & execute
+((SELECT x FROM local_test) UNION ALL (SELECT x FROM test)) INTERSECT (SELECT x FROM local_test) ORDER BY 1 DESC;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION ALL SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 4
+ 3
+(2 rows)
+
+-- use ctes inside unions along with local tables on the top level
+WITH
+cte_1 AS (SELECT user_id FROM users_table),
+cte_2 AS (SELECT user_id FROM events_table)
+((SELECT * FROM cte_1) UNION (SELECT * FROM cte_2) UNION (SELECT x FROM local_test)) INTERSECT (SELECT i FROM generate_series(0, 100) i)
+ORDER BY 1 DESC;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_2 is going to be inlined via distributed planning
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) CTE_1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT USER_ID FROM (SELECT EVENTS_TABLE.USER_ID FROM PUBLIC.EVENTS_TABLE) CTE_2
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) INTERSECT SELECT I.I FROM GENERATE_SERIES(0, 100) I(I) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ USER_ID
+---------------------------------------------------------------------
+       6
+       5
+       4
+       3
+       2
+       1
+(6 rows)
+
+-- CTEs inside subqueries unioned with local table
+-- final query is real-time
+SELECT
+	count(*)
+FROM
+	(
+		((WITH cte_1 AS (SELECT x FROM test) SELECT * FROM cte_1) UNION
+		(WITH cte_1 AS (SELECT a FROM ref) SELECT * FROM cte_1)) INTERSECT
+		(SELECT x FROM local_test)
+	) as foo,
+	test
+	WHERE test.y = foo.x;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM (SELECT TEST.X FROM RECURSIVE_SET_LOCAL.TEST) CTE_1
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT CTE_1.A FROM (SELECT REF.A FROM RECURSIVE_SET_LOCAL.REF) CTE_1) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) FOO, RECURSIVE_SET_LOCAL.TEST WHERE (TEST.Y OPERATOR(UX_CATALOG.=) FOO.X)
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- CTEs inside subqueries unioned with local table
+-- final query is router
+SELECT
+	count(*)
+FROM
+	(
+		((WITH cte_1 AS (SELECT x FROM test) SELECT * FROM cte_1) UNION
+		(WITH cte_1 AS (SELECT a FROM ref) SELECT * FROM cte_1)) INTERSECT
+		(SELECT x FROM local_test)
+	) as foo,
+	ref
+	WHERE ref.a = foo.x;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM (SELECT TEST.X FROM RECURSIVE_SET_LOCAL.TEST) CTE_1
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT CTE_1.A FROM (SELECT REF.A FROM RECURSIVE_SET_LOCAL.REF) CTE_1) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) FOO, RECURSIVE_SET_LOCAL.REF WHERE (REF.A OPERATOR(UX_CATALOG.=) FOO.X)
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- subquery union in WHERE clause without parition column equality is recursively planned including the local tables
+SELECT * FROM test a WHERE x IN (SELECT x FROM test b UNION SELECT y FROM test c UNION SELECT y FROM local_test d) ORDER BY 1,2;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT Y FROM RECURSIVE_SET_LOCAL.LOCAL_TEST D
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST B
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT Y FROM RECURSIVE_SET_LOCAL.TEST C
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_4 for subquery SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST A WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER))) ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- same query with subquery in where is wrapped in CTE
+SELECT * FROM test a WHERE x IN (WITH cte AS (SELECT x FROM test b UNION SELECT y FROM test c UNION SELECT y FROM local_test d) SELECT * FROM cte) ORDER BY 1,2;
+DEBUG:  CTE CTE is going to be inlined via distributed planning
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT Y FROM RECURSIVE_SET_LOCAL.LOCAL_TEST D
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST B
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT Y FROM RECURSIVE_SET_LOCAL.TEST C
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_4 for subquery SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST A WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT CTE.X FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) CTE)) ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- supported since final step only has local table and intermediate result
+SELECT * FROM ((SELECT * FROM test) EXCEPT (SELECT * FROM test ORDER BY x LIMIT 1)) u JOIN local_test USING (x) ORDER BY 1,2;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST ORDER BY X LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, LOCAL_TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_SET_LOCAL.LOCAL_TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Creating router plan
+ X | Y | Y
+---------------------------------------------------------------------
+(0 rows)
+
+-- though we replace some queries including the local query, the intermediate result is on the outer part of an outer join
+SELECT * FROM ((SELECT * FROM local_test) INTERSECT (SELECT * FROM test ORDER BY x LIMIT 1)) u LEFT JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST ORDER BY X LIMIT 1
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "TEST" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "TEST" to a subquery
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U LEFT JOIN (SELECT TEST_1.X, TEST_1.Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) TEST_1) TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Creating router plan
+ X | Y | Y
+---------------------------------------------------------------------
+(0 rows)
+
+-- we replace some queries including the local query, the intermediate result is on the inner part of an outer join
+SELECT * FROM ((SELECT * FROM local_test) INTERSECT (SELECT * FROM test ORDER BY x LIMIT 1)) u RIGHT JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST ORDER BY X LIMIT 1
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TEST.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U RIGHT JOIN RECURSIVE_SET_LOCAL.TEST USING (X)) ORDER BY TEST.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 |   | 1
+ 2 |   | 2
+(2 rows)
+
+-- recurively plan left part of the join, and run a final real-time query
+SELECT * FROM ((SELECT * FROM local_test) INTERSECT (SELECT * FROM test ORDER BY x LIMIT 1)) u INNER JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_SET_LOCAL.TEST ORDER BY X LIMIT 1
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_SET_LOCAL.TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+(0 rows)
+
+-- set operations and the sublink can be recursively planned
+SELECT * FROM ((SELECT x FROM test) UNION (SELECT x FROM (SELECT x FROM local_test) as foo WHERE x IN (SELECT x FROM test))) u ORDER BY 1;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT X FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) FOO WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)))
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_5 for subquery SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) U ORDER BY X
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 1
+ 2
+(2 rows)
+
+--  repartition is recursively planned before the set operation
+(SELECT x FROM test) INTERSECT (SELECT t1.x FROM test as t1, test as t2 WHERE t1.x = t2.y LIMIT 2) INTERSECT (((SELECT x FROM local_test) UNION ALL (SELECT x FROM test)) INTERSECT (SELECT i FROM generate_series(0, 100) i)) ORDER BY 1 DESC;
+DEBUG:  Local tables cannot be used in distributed queries.
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 2
+DEBUG:  join prunable for task partitionId 0 and 1
+DEBUG:  join prunable for task partitionId 0 and 2
+DEBUG:  join prunable for task partitionId 0 and 3
+DEBUG:  join prunable for task partitionId 1 and 0
+DEBUG:  join prunable for task partitionId 1 and 2
+DEBUG:  join prunable for task partitionId 1 and 3
+DEBUG:  join prunable for task partitionId 2 and 0
+DEBUG:  join prunable for task partitionId 2 and 1
+DEBUG:  join prunable for task partitionId 2 and 3
+DEBUG:  join prunable for task partitionId 3 and 0
+DEBUG:  join prunable for task partitionId 3 and 1
+DEBUG:  join prunable for task partitionId 3 and 2
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 2
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 4
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 8
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 10
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  pruning merge fetch taskId 11
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  generating subplan XXX_1 for subquery SELECT T1.X FROM RECURSIVE_SET_LOCAL.TEST T1, RECURSIVE_SET_LOCAL.TEST T2 WHERE (T1.X OPERATOR(UX_CATALOG.=) T2.Y) LIMIT 2
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.LOCAL_TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT X FROM RECURSIVE_SET_LOCAL.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT ((SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION ALL SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) INTERSECT SELECT I.I FROM GENERATE_SERIES(0, 100) I(I)) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+RESET client_min_messages;
+DROP SCHEMA recursive_set_local CASCADE;
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to table TEST
+drop cascades to table REF
+drop cascades to table LOCAL_TEST

@@ -1,0 +1,1138 @@
+-- ===================================================================
+-- test recursive planning functionality for non-colocated subqueries
+-- We preferred to use EXPLAIN almost all the queries here,
+-- otherwise the execution time of so many repartition queries would
+-- be too high for the regression tests. Also, note that we're mostly
+-- interested in recurive planning side of the things, thus supressing
+-- the actual explain output.
+-- ===================================================================
+SET client_min_messages TO DEBUG1;
+CREATE SCHEMA non_colocated_subquery;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed schema is run. To make sure subsequent commands see the schema correctly we need to make sure to use only one connection for all future commands
+SET search_path TO non_colocated_subquery, public;
+-- we don't use the data anyway
+CREATE TABLE users_table_local AS SELECT * FROM users_table LIMIT 0;
+DEBUG:  push down of limit count: 0
+CREATE TABLE events_table_local AS SELECT * FROM events_table LIMIT 0;
+DEBUG:  push down of limit count: 0
+SET uxmpp.enable_repartition_joins TO ON;
+\set VERBOSITY terse
+-- Function that parses explain output as JSON
+-- copied from multi_explain.sql and had to give
+-- a different name via postfix to prevent concurrent
+-- create/drop etc.
+CREATE OR REPLACE FUNCTION explain_json_2(query text)
+RETURNS jsonb
+AS $BODY$
+DECLARE
+  result jsonb;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT JSON) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+DEBUG:  switching to sequential query execution mode
+-- leaf queries contain colocated joins
+-- but not the subquery
+SELECT true AS valid FROM explain_json_2($$
+    SELECT
+        foo.value_2
+    FROM
+        (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.value_2 = bar.value_2;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.VALUE_2 FROM (SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.VALUE_2)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- simple non colocated join with subqueries in WHERE clause
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        events_table
+    WHERE
+        event_type
+    IN
+        (SELECT event_type FROM events_table WHERE user_id < 100);
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENT_TYPE FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<) 100)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.EVENTS_TABLE WHERE (EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT_TYPE INTEGER)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- simple non colocated join with subqueries in WHERE clause with NOT IN
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        events_table
+    WHERE
+        user_id
+    NOT IN
+        (SELECT user_id FROM events_table WHERE event_type = 2);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.EVENTS_TABLE WHERE (EVENT_TYPE OPERATOR(UX_CATALOG.=) 2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.EVENTS_TABLE WHERE (NOT (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Subqueries in WHERE and FROM are mixed
+-- In this query, only subquery in WHERE is not a colocated join
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id, event_type FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id AND
+        foo.event_type IN (SELECT event_type FROM events_table WHERE user_id < 3);
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENT_TYPE FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<) 3)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.USER_ID FROM (SELECT USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (FOO.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT_TYPE INTEGER))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Subqueries in WHERE and FROM are mixed
+-- In this query, one of the joins in the FROM clause is not colocated
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id, event_type FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT (users_table.user_id / 2) as user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id AND
+        foo.user_id IN (SELECT user_id FROM events_table WHERE user_id < 10);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG./) 2) AS USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.USER_ID FROM (SELECT USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (FOO.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT EVENTS_TABLE.USER_ID FROM PUBLIC.EVENTS_TABLE WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.<) 10))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Subqueries in WHERE and FROM are mixed
+-- In this query, both the joins in the FROM clause is not colocated
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id, event_type FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT (users_table.user_id / 2) as user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id AND
+        foo.user_id NOT IN (SELECT user_id FROM events_table WHERE user_id < 10);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG./) 2) AS USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<) 10)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.USER_ID FROM (SELECT USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (NOT (FOO.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Subqueries in WHERE and FROM are mixed
+-- In this query, one of the joins in the FROM clause is not colocated and subquery in WHERE clause is not colocated
+-- similar to the above, but, this time bar is the anchor subquery
+SELECT true AS valid FROM explain_json_2($$
+    SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id, event_type FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id AND
+        foo.event_type IN (SELECT event_type FROM events_table WHERE user_id < 4);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT EVENT_TYPE FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<) 4)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.USER_ID FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT_TYPE INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (FOO.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT_TYPE INTEGER))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- The inner subqueries and the subquery in WHERE are non-located joins
+SELECT true AS valid FROM explain_json_2($$
+    SELECT foo_top.*, events_table.user_id FROM
+    (
+
+            SELECT
+            foo.user_id, random()
+        FROM
+            (SELECT users_table.user_id, event_type FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) as foo,
+            (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.event_type AND event_type IN (5,6,7,8)) as bar
+        WHERE
+            foo.user_id = bar.user_id AND
+            foo.event_type IN (SELECT event_type FROM events_table WHERE user_id = 5)
+
+    ) as foo_top, events_table WHERE events_table.user_id = foo_top.user_id;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.EVENT_TYPE) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_3 for subquery SELECT EVENT_TYPE FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 5)
+DEBUG:  generating subplan XXX_4 for subquery SELECT FOO.USER_ID, RANDOM() AS RANDOM FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, EVENT_TYPE INTEGER)) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (FOO.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT_TYPE INTEGER))))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO_TOP.USER_ID, FOO_TOP.RANDOM, EVENTS_TABLE.USER_ID FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, RANDOM DOUBLE PRECISION)) FOO_TOP, PUBLIC.EVENTS_TABLE WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) FOO_TOP.USER_ID)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Slightly more complex query where there are 5 joins, 1 of them is non-colocated
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+      SELECT
+        foo1.user_id, random()
+    FROM
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo1,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as foo2,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo3,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (13,14,15,16)) as foo4,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (17,18,19,20)) as foo5
+
+    WHERE
+
+        foo1.user_id = foo4.user_id AND
+        foo1.user_id = foo2.user_id AND
+        foo1.user_id = foo3.user_id AND
+        foo1.user_id = foo4.user_id AND
+        foo1.user_id = foo5.value_1
+    ) as foo_top;
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[17, 18, 19, 20])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, RANDOM FROM (SELECT FOO1.USER_ID, RANDOM() AS RANDOM FROM (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO1, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) FOO2, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO3, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))) FOO4, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO5 WHERE ((FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO2.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO3.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO5.VALUE_1))) FOO_TOP
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Very similar to the above query
+-- One of the queries is not joined on partition key, but this time subquery itself
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+      SELECT
+        foo1.user_id, random()
+    FROM
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo1,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as foo2,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo3,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (13,14,15,16)) as foo4,
+        (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (17,18,19,20)) as foo5
+
+        WHERE
+
+        foo1.user_id = foo4.user_id AND
+        foo1.user_id = foo2.user_id AND
+        foo1.user_id = foo3.user_id AND
+        foo1.user_id = foo4.user_id AND
+        foo1.user_id = foo5.user_id
+    ) as foo_top;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[17, 18, 19, 20])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, RANDOM FROM (SELECT FOO1.USER_ID, RANDOM() AS RANDOM FROM (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO1, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) FOO2, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO3, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))) FOO4, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO5 WHERE ((FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO2.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO3.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO5.USER_ID))) FOO_TOP
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+--  There are two non colocated joins, one is in the one of the leaf queries,
+-- the other is on the top-level subquery
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+      SELECT
+        foo1.user_id, random()
+    FROM
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo1,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (5,6,7,8)) as foo2,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo3,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (13,14,15,16)) as foo4,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (17,18,19,20)) as foo5
+        WHERE
+            foo1.user_id = foo4.user_id AND
+            foo1.user_id = foo2.user_id AND
+            foo1.user_id = foo3.user_id AND
+            foo1.user_id = foo4.user_id AND
+            foo1.user_id = foo5.value_1
+    ) as foo_top;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[17, 18, 19, 20])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, RANDOM FROM (SELECT FOO1.USER_ID, RANDOM() AS RANDOM FROM (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO1, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO2, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO3, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))) FOO4, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO5 WHERE ((FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO2.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO3.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO5.VALUE_1))) FOO_TOP
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- a similar query to the above, but, this sime the second
+-- non colocated join is on the already recursively planned subquery
+-- the results should be the same
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+      SELECT
+        foo1.user_id, random()
+    FROM
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo1,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (5,6,7,8)) as foo2,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo3,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (13,14,15,16)) as foo4,
+            (SELECT users_table.user_id, users_table.value_1 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (17,18,19,20)) as foo5
+        WHERE
+            foo1.user_id = foo4.user_id AND
+            foo1.user_id = foo2.user_id AND
+            foo1.user_id = foo3.user_id AND
+            foo1.user_id = foo4.user_id AND
+            foo2.user_id = foo5.value_1
+    ) as foo_top;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[17, 18, 19, 20])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, RANDOM FROM (SELECT FOO1.USER_ID, RANDOM() AS RANDOM FROM (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO1, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO2, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO3, (SELECT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))) FOO4, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) FOO5 WHERE ((FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO2.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO3.USER_ID) AND (FOO1.USER_ID OPERATOR(UX_CATALOG.=) FOO4.USER_ID) AND (FOO2.USER_ID OPERATOR(UX_CATALOG.=) FOO5.VALUE_1))) FOO_TOP
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+--  Deeper subqueries are non-colocated
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+    (
+        SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as foo_top JOIN
+
+    (
+        SELECT
+        foo.user_id
+    FROM
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as bar_top
+        ON (foo_top.user_id = bar_top.user_id);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT FOO.USER_ID FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)) FOO_TOP JOIN (SELECT FOO.USER_ID FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)) BAR_TOP ON ((FOO_TOP.USER_ID OPERATOR(UX_CATALOG.=) BAR_TOP.USER_ID)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+--  Top level Subquery is not colocated
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+    (
+        SELECT
+        foo.user_id, foo.value_2
+    FROM
+        (SELECT DISTINCT users_table.user_id, users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as foo_top JOIN
+
+    (
+        SELECT
+        foo.user_id
+    FROM
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo,
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (13,14,15,16)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as bar_top
+        ON (foo_top.value_2 = bar_top.user_id);
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT FOO.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO, (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT FOO.USER_ID, FOO.VALUE_2 FROM (SELECT DISTINCT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)) FOO_TOP JOIN (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR_TOP ON ((FOO_TOP.VALUE_2 OPERATOR(UX_CATALOG.=) BAR_TOP.USER_ID)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+--  Top level Subquery is not colocated as the above
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+    (
+        SELECT
+        foo.user_id, foo.value_2
+    FROM
+        (SELECT DISTINCT users_table.user_id, users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as foo_top JOIN
+    (
+        SELECT
+        foo.user_id
+    FROM
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as foo,
+        (SELECT DISTINCT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (13,14,15,16)) as bar
+    WHERE
+        foo.user_id = bar.user_id) as bar_top
+    ON (foo_top.value_2 = bar_top.user_id);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[13, 14, 15, 16])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT FOO.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT FOO.USER_ID, FOO.VALUE_2 FROM (SELECT DISTINCT USERS_TABLE.USER_ID, USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))) BAR WHERE (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.USER_ID)) FOO_TOP JOIN (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR_TOP ON ((FOO_TOP.VALUE_2 OPERATOR(UX_CATALOG.=) BAR_TOP.USER_ID)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+--  non colocated joins are deep inside the query
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (
+            SELECT *  FROM
+                (SELECT DISTINCT users_table.user_id FROM users_table,
+                (SELECT events_table.user_id as my_users FROM events_table, users_table WHERE events_table.event_type = users_table.user_id) as foo
+                WHERE foo.my_users = users_table.user_id) as mid_level_query
+        ) as bar;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENTS_TABLE.USER_ID AS MY_USERS FROM PUBLIC.EVENTS_TABLE, PUBLIC.USERS_TABLE WHERE (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT MID_LEVEL_QUERY.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, (SELECT "intermediate_result".MY_USERS FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MY_USERS INTEGER)) FOO WHERE (FOO.MY_USERS OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)) MID_LEVEL_QUERY) BAR
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- similar to the above, with relation rtes
+-- we're able to recursively plan foo
+-- note that if we haven't added random() to the subquery, we'd be able run the query
+-- via regular repartitioning since UXsinoDB would pull the query up
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT count(*) FROM ( SELECT * FROM
+        (SELECT DISTINCT users_table.user_id FROM users_table,
+        (SELECT events_table.event_type as my_users, random() FROM events_table, users_table WHERE events_table.user_id = users_table.user_id) as foo
+        WHERE foo.my_users = users_table.user_id) as mid_level_query   ) as bar;
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENTS_TABLE.EVENT_TYPE AS MY_USERS, RANDOM() AS RANDOM FROM PUBLIC.EVENTS_TABLE, PUBLIC.USERS_TABLE WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT MID_LEVEL_QUERY.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, (SELECT "intermediate_result".MY_USERS, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MY_USERS INTEGER, RANDOM DOUBLE PRECISION)) FOO WHERE (FOO.MY_USERS OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)) MID_LEVEL_QUERY) BAR
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- same as the above query, but, one level deeper subquery
+ SELECT true AS valid FROM explain_json_2($$
+
+     SELECT
+         count(*)
+     FROM
+         (
+             SELECT *  FROM
+                 (SELECT DISTINCT users_table.user_id FROM users_table,
+                     (SELECT events_table.user_id as my_users FROM events_table,
+                     (SELECT events_table.user_id, random() FROM users_table, events_table WHERE users_table.user_id = events_table.user_id) as selected_users
+                     WHERE events_table.event_type = selected_users.user_id) as foo
+
+                 WHERE foo.my_users = users_table.user_id) as mid_level_query
+         ) as bar;
+ $$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENTS_TABLE.USER_ID, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT MID_LEVEL_QUERY.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, (SELECT EVENTS_TABLE.USER_ID AS MY_USERS FROM PUBLIC.EVENTS_TABLE, (SELECT "intermediate_result".USER_ID, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, RANDOM DOUBLE PRECISION)) SELECTED_USERS WHERE (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) SELECTED_USERS.USER_ID)) FOO WHERE (FOO.MY_USERS OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)) MID_LEVEL_QUERY) BAR
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- deeper query, subquery in WHERE clause
+-- this time successfull plan the query since the join on the relation and
+-- the subquery on the distribution key
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (
+            SELECT *  FROM
+                (SELECT DISTINCT users_table.user_id FROM users_table,
+
+
+                    (SELECT events_table.user_id as my_users FROM events_table,
+                    (SELECT events_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND
+
+                            users_table.user_id IN (SELECT value_2 FROM events_table)
+
+                        ) as selected_users
+                    WHERE events_table.user_id = selected_users.user_id) as foo
+
+                WHERE foo.my_users = users_table.user_id) as mid_level_query
+
+    ) as bar;
+
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT MID_LEVEL_QUERY.USER_ID FROM (SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, (SELECT EVENTS_TABLE.USER_ID AS MY_USERS FROM PUBLIC.EVENTS_TABLE, (SELECT EVENTS_TABLE_1.USER_ID FROM PUBLIC.USERS_TABLE USERS_TABLE_1, PUBLIC.EVENTS_TABLE EVENTS_TABLE_1 WHERE ((USERS_TABLE_1.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE_1.USER_ID) AND (USERS_TABLE_1.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER))))) SELECTED_USERS WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) SELECTED_USERS.USER_ID)) FOO WHERE (FOO.MY_USERS OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)) MID_LEVEL_QUERY) BAR
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- should recursively plan the subquery in WHERE clause
+SELECT true AS valid FROM explain_json_2($$SELECT
+	count(*)
+FROM
+	users_table
+WHERE
+	value_1
+		IN
+	(SELECT
+		users_table.user_id
+	 FROM
+	 	users_table, events_table
+	 WHERE
+	 	users_table.user_id = events_table.value_2 AND event_type IN (5,6));$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.USERS_TABLE WHERE (VALUE_1 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- leaf subquery repartitioning should work fine when used with CTEs
+SELECT true AS valid FROM explain_json_2($$
+	WITH q1 AS (SELECT user_id FROM users_table)
+SELECT count(*) FROM q1, (SELECT
+					users_table.user_id, random()
+				FROM
+					users_table, events_table
+				WHERE
+					users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) as bar WHERE bar.user_id = q1.user_id ;$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  CTE Q1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) Q1, (SELECT "intermediate_result".USER_ID, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, RANDOM DOUBLE PRECISION)) BAR WHERE (BAR.USER_ID OPERATOR(UX_CATALOG.=) Q1.USER_ID)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- subquery joins should work fine when used with CTEs
+SELECT true AS valid FROM explain_json_2($$
+    WITH q1 AS MATERIALIZED (SELECT user_id FROM users_table)
+ SELECT count(*) FROM q1, (SELECT
+                    users_table.user_id, random()
+                FROM
+                    users_table, events_table
+                WHERE
+                    users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as bar WHERE bar.user_id = q1.user_id ;$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for CTE Q1: SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) Q1, (SELECT USERS_TABLE.USER_ID, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) BAR WHERE (BAR.USER_ID OPERATOR(UX_CATALOG.=) Q1.USER_ID)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- should work fine within UNIONs
+SELECT true AS valid FROM explain_json_2($$
+    (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4)) UNION
+    (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8));$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- should work fine within leaf queries of deeper subqueries
+SELECT true AS valid FROM explain_json_2($$
+SELECT event, array_length(events_table, 1)
+FROM (
+  SELECT event, array_agg(t.user_id) AS events_table
+  FROM (
+    SELECT
+    	DISTINCT ON(e.event_type::text) e.event_type::text as event, e.time, e.user_id
+    FROM
+    	users_table AS u,
+        events_table AS e,
+        (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (5,6,7,8)) as bar
+    WHERE u.user_id = e.user_id AND
+    		u.user_id IN
+    		(
+    			SELECT
+    				user_id
+    			FROM
+    				users_table
+    			WHERE value_2 >= 5
+			    AND  EXISTS (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND event_type IN (1,2,3,4))
+				LIMIT 5
+    		)
+  ) t, users_table WHERE users_table.value_1 = t.event::int
+  GROUP BY event
+) q
+ORDER BY 2 DESC, 1;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))
+DEBUG:  push down of limit count: 5
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE WHERE ((VALUE_2 OPERATOR(UX_CATALOG.>=) 5) AND (EXISTS (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))) LIMIT 5
+DEBUG:  generating subplan XXX_3 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_4 for subquery SELECT DISTINCT ON ((E.EVENT_TYPE)::TEXT) (E.EVENT_TYPE)::TEXT AS EVENT, E."TIME", E.USER_ID FROM PUBLIC.USERS_TABLE U, PUBLIC.EVENTS_TABLE E, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE ((U.USER_ID OPERATOR(UX_CATALOG.=) E.USER_ID) AND (U.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER))))
+DEBUG:  generating subplan XXX_5 for subquery SELECT T.EVENT, ARRAY_AGG(T.USER_ID) AS EVENTS_TABLE FROM (SELECT "intermediate_result".EVENT, "intermediate_result"."TIME", "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT TEXT, "TIME" TIMESTAMP WITHOUT TIME ZONE, USER_ID INTEGER)) T, PUBLIC.USERS_TABLE WHERE (USERS_TABLE.VALUE_1 OPERATOR(UX_CATALOG.=) (T.EVENT)::INTEGER) GROUP BY T.EVENT
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT EVENT, ARRAY_LENGTH(EVENTS_TABLE, 1) AS ARRAY_LENGTH FROM (SELECT "intermediate_result".EVENT, "intermediate_result".EVENTS_TABLE FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT TEXT, EVENTS_TABLE INTEGER[])) Q ORDER BY (ARRAY_LENGTH(EVENTS_TABLE, 1)) DESC, EVENT
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- this is also supported since we can recursively plan relations as well
+-- the relations are joined under a join tree with an alias
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (users_table u1 JOIN users_table u2 using(value_1)) a JOIN (SELECT value_1, random() FROM users_table) as u3 USING (value_1);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_1, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((PUBLIC.USERS_TABLE U1 JOIN PUBLIC.USERS_TABLE U2 USING (VALUE_1)) A(VALUE_1, USER_ID, "TIME", VALUE_2, VALUE_3, VALUE_4, USER_ID_1, TIME_1, VALUE_2_1, VALUE_3_1, VALUE_4_1) JOIN (SELECT "intermediate_result".VALUE_1, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER, RANDOM DOUBLE PRECISION)) U3 USING (VALUE_1))
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- a very similar query to the above
+-- however, this time we users a subquery instead of join alias, and it works
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (SELECT * FROM users_table u1 JOIN users_table u2 using(value_1)) a JOIN (SELECT value_1, random() FROM users_table) as u3 USING (value_1);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT U1.VALUE_1, U1.USER_ID, U1."TIME", U1.VALUE_2, U1.VALUE_3, U1.VALUE_4, U2.USER_ID, U2."TIME", U2.VALUE_2, U2.VALUE_3, U2.VALUE_4 FROM (PUBLIC.USERS_TABLE U1 JOIN PUBLIC.USERS_TABLE U2 USING (VALUE_1))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT "intermediate_result".VALUE_1, "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4, "intermediate_result".USER_ID_1 AS USER_ID, "intermediate_result".TIME_1 AS "TIME", "intermediate_result".VALUE_2_1 AS VALUE_2, "intermediate_result".VALUE_3_1 AS VALUE_3, "intermediate_result".VALUE_4_1 AS VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER, USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT, USER_ID_1 INTEGER, TIME_1 TIMESTAMP WITHOUT TIME ZONE, VALUE_2_1 INTEGER, VALUE_3_1 DOUBLE PRECISION, VALUE_4_1 BIGINT)) A(VALUE_1, USER_ID, "TIME", VALUE_2, VALUE_3, VALUE_4, USER_ID_1, TIME_1, VALUE_2_1, VALUE_3_1, VALUE_4_1) JOIN (SELECT USERS_TABLE.VALUE_1, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE) U3 USING (VALUE_1))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- a similar query to the above, this time subquery is on the left
+-- and the relation is on the right of the join tree
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (SELECT value_2, random() FROM users_table) as u1
+            JOIN
+        events_table
+            using (value_2);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT "intermediate_result".VALUE_2, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER, RANDOM DOUBLE PRECISION)) U1 JOIN PUBLIC.EVENTS_TABLE USING (VALUE_2))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- recursive planning should kick in for outer joins as well
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (SELECT value_2, random() FROM users_table) as u1
+            LEFT JOIN
+        (SELECT value_2, random() FROM users_table) as u2
+            USING(value_2);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT USERS_TABLE.VALUE_2, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE) U1 LEFT JOIN (SELECT "intermediate_result".VALUE_2, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER, RANDOM DOUBLE PRECISION)) U2 USING (VALUE_2))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- recursive planning should kick in for outer joins as well
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+        (SELECT value_2, random() FROM users_table) as u1
+            RIGHT JOIN
+        (SELECT value_2, random() FROM users_table) as u2
+            USING(value_2);
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE
+DEBUG:  recursively planning left side of the right join since the outer side is a recurring rel
+DEBUG:  recursively planning the distributed subquery since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  generating subplan XXX_2 for subquery SELECT VALUE_2, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT "intermediate_result".VALUE_2, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER, RANDOM DOUBLE PRECISION)) U1 RIGHT JOIN (SELECT "intermediate_result".VALUE_2, "intermediate_result".RANDOM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER, RANDOM DOUBLE PRECISION)) U2 USING (VALUE_2))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- set operations may produce not very efficient plans
+-- although we could have picked a as our anchor subquery,
+-- we pick foo in this case and recursively plan a
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+        (
+         SELECT user_id FROM users_table
+            UNION
+         SELECT user_id FROM users_table
+        ) a
+            JOIN
+        (SELECT value_1 FROM users_table) as foo ON (a.user_id = foo.value_1)
+    );
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE UNION SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT A.USER_ID, FOO.VALUE_1 FROM ((SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) A JOIN (SELECT USERS_TABLE.VALUE_1 FROM PUBLIC.USERS_TABLE) FOO ON ((A.USER_ID OPERATOR(UX_CATALOG.=) FOO.VALUE_1)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- we could do the same with regular tables as well
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+        (
+         SELECT user_id FROM users_table
+            UNION
+         SELECT user_id FROM users_table
+        ) a
+            JOIN
+        users_table as foo ON (a.user_id = foo.value_1)
+    );
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE UNION SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT A.USER_ID, FOO.USER_ID, FOO."TIME", FOO.VALUE_1, FOO.VALUE_2, FOO.VALUE_3, FOO.VALUE_4 FROM ((SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) A JOIN PUBLIC.USERS_TABLE FOO ON ((A.USER_ID OPERATOR(UX_CATALOG.=) FOO.VALUE_1)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- this time the plan is optimial, we are
+-- able to keep the UNION query given that foo
+-- is the anchor
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT * FROM
+    (
+        (SELECT user_id FROM users_table) as foo
+            JOIN
+        (
+         SELECT user_id FROM users_table WHERE user_id IN (1,2,3,4)
+            UNION
+         SELECT user_id FROM users_table WHERE user_id IN (5,6,7,8)
+        ) a
+
+        ON (a.user_id = foo.user_id)
+        JOIN
+
+         (SELECT value_1 FROM users_table) as bar
+
+         ON(foo.user_id = bar.value_1)
+    );
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.USER_ID, A.USER_ID, BAR.VALUE_1 FROM (((SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) FOO JOIN (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])) UNION SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8]))) A ON ((A.USER_ID OPERATOR(UX_CATALOG.=) FOO.USER_ID))) JOIN (SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER)) BAR ON ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_1)))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- it should be safe to recursively plan non colocated subqueries
+-- inside a CTE
+SELECT true AS valid FROM explain_json_2($$
+
+    WITH non_colocated_subquery AS
+    (
+         SELECT
+            foo.value_2
+        FROM
+            (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+            (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+        WHERE
+            foo.value_2 = bar.value_2
+    ),
+    non_colocated_subquery_2 AS
+    (
+        SELECT
+            count(*) as cnt
+        FROM
+            events_table
+        WHERE
+            event_type
+        IN
+            (SELECT event_type FROM events_table WHERE user_id < 4)
+    )
+    SELECT
+        *
+    FROM
+        non_colocated_subquery, non_colocated_subquery_2
+    WHERE
+        non_colocated_subquery.value_2 != non_colocated_subquery_2.cnt
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  CTE NON_COLOCATED_SUBQUERY is going to be inlined via distributed planning
+DEBUG:  CTE NON_COLOCATED_SUBQUERY_2 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT EVENT_TYPE FROM PUBLIC.EVENTS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<) 4)
+DEBUG:  generating subplan XXX_3 for subquery SELECT COUNT(*) AS CNT FROM PUBLIC.EVENTS_TABLE WHERE (EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENT_TYPE INTEGER)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT NON_COLOCATED_SUBQUERY.VALUE_2, NON_COLOCATED_SUBQUERY_2.CNT FROM (SELECT FOO.VALUE_2 FROM (SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.VALUE_2)) NON_COLOCATED_SUBQUERY, (SELECT "intermediate_result".CNT FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(CNT BIGINT)) NON_COLOCATED_SUBQUERY_2 WHERE (NON_COLOCATED_SUBQUERY.VALUE_2 OPERATOR(UX_CATALOG.<>) NON_COLOCATED_SUBQUERY_2.CNT)
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- non colocated subquery joins should work fine along with local tables
+SELECT true AS valid FROM explain_json_2($$
+     SELECT
+        count(*)
+    FROM
+        (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4)) as foo,
+        (SELECT users_table_local.value_2 FROM users_table_local, events_table_local WHERE users_table_local.user_id = events_table_local.user_id AND event_type IN (5,6,7,8)) as bar,
+         (SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (9,10,11,12)) as baz
+    WHERE
+        foo.value_2 = bar.value_2
+        AND
+        foo.value_2 = baz.value_2
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE_LOCAL.VALUE_2 FROM NON_COLOCATED_SUBQUERY.USERS_TABLE_LOCAL, NON_COLOCATED_SUBQUERY.EVENTS_TABLE_LOCAL WHERE ((USERS_TABLE_LOCAL.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE_LOCAL.USER_ID) AND (EVENTS_TABLE_LOCAL.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[9, 10, 11, 12])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])))) FOO, (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAR, (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAZ WHERE ((FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.VALUE_2) AND (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAZ.VALUE_2))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- a combination of subqueries in FROM and WHERE clauses
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT
+        count(*)
+    FROM
+            (SELECT user_id FROM users_table) as foo
+                JOIN
+            (
+             SELECT user_id FROM users_table WHERE user_id IN (1,2,3,4)
+                UNION
+             SELECT user_id FROM users_table WHERE user_id IN (5,6,7,8)
+            ) a
+
+            ON (a.user_id = foo.user_id)
+            JOIN
+
+             (SELECT value_1, value_2 FROM users_table) as bar
+
+             ON(foo.user_id = bar.value_1)
+    WHERE
+        value_2 IN (SELECT value_1 FROM users_table WHERE value_2 < 1)
+            AND
+        value_1 IN (SELECT value_2 FROM users_table WHERE value_1 < 2)
+            AND
+        foo.user_id IN (SELECT users_table.user_id FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2))
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_1, VALUE_2 FROM PUBLIC.USERS_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE WHERE (VALUE_2 OPERATOR(UX_CATALOG.<) 1)
+DEBUG:  generating subplan XXX_3 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (VALUE_1 OPERATOR(UX_CATALOG.<) 2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (((SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) FOO JOIN (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4])) UNION SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8]))) A ON ((A.USER_ID OPERATOR(UX_CATALOG.=) FOO.USER_ID))) JOIN (SELECT "intermediate_result".VALUE_1, "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER, VALUE_2 INTEGER)) BAR ON ((FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_1))) WHERE ((BAR.VALUE_2 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER))) AND (BAR.VALUE_1 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER))) AND (FOO.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2]))))))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- make sure that we don't pick the refeence table as
+-- the anchor
+SELECT true AS valid FROM explain_json_2($$
+
+    SELECT count(*)
+    FROM
+      users_reference_table AS users_table_ref,
+      (SELECT user_id FROM users_Table) AS foo,
+      (SELECT user_id, value_2 FROM events_Table) AS bar
+    WHERE
+      users_table_ref.user_id = foo.user_id
+      AND foo.user_id = bar.value_2;
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.USERS_REFERENCE_TABLE USERS_TABLE_REF, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) FOO, (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_2 INTEGER)) BAR WHERE ((USERS_TABLE_REF.USER_ID OPERATOR(UX_CATALOG.=) FOO.USER_ID) AND (FOO.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_2))
+ VALID
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- make sure to skip calling recursive planning over and over again
+-- for already recursively planned subqueries
+SET client_min_messages TO DEBUG2;
+SELECT *
+FROM
+  (SELECT *
+   FROM users_table
+   OFFSET 0) AS users_table
+JOIN LATERAL
+  (SELECT *
+   FROM
+     (SELECT *
+      FROM events_table
+      WHERE user_id = users_table.user_id) AS bar
+   LEFT JOIN users_table u2 ON u2.user_id = bar.value_2) AS foo ON TRUE;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE OFFSET 0
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USERS_TABLE.USER_ID, USERS_TABLE."TIME", USERS_TABLE.VALUE_1, USERS_TABLE.VALUE_2, USERS_TABLE.VALUE_3, USERS_TABLE.VALUE_4, FOO.USER_ID, FOO."TIME", FOO.EVENT_TYPE, FOO.VALUE_2, FOO.VALUE_3, FOO.VALUE_4, FOO.USER_ID_1 AS USER_ID, FOO.TIME_1 AS "TIME", FOO.VALUE_1, FOO.VALUE_2_1 AS VALUE_2, FOO.VALUE_3_1 AS VALUE_3, FOO.VALUE_4_1 AS VALUE_4 FROM ((SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) USERS_TABLE JOIN LATERAL (SELECT BAR.USER_ID, BAR."TIME", BAR.EVENT_TYPE, BAR.VALUE_2, BAR.VALUE_3, BAR.VALUE_4, U2.USER_ID, U2."TIME", U2.VALUE_1, U2.VALUE_2, U2.VALUE_3, U2.VALUE_4 FROM ((SELECT EVENTS_TABLE.USER_ID, EVENTS_TABLE."TIME", EVENTS_TABLE.EVENT_TYPE, EVENTS_TABLE.VALUE_2, EVENTS_TABLE.VALUE_3, EVENTS_TABLE.VALUE_4 FROM PUBLIC.EVENTS_TABLE WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) USERS_TABLE.USER_ID)) BAR LEFT JOIN PUBLIC.USERS_TABLE U2 ON ((U2.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_2)))) FOO(USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4, USER_ID_1, TIME_1, VALUE_1, VALUE_2_1, VALUE_3_1, VALUE_4_1) ON (true))
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- similar to the above, make sure that we skip recursive planning when
+-- the subquery doesn't have any tables
+SELECT true AS valid FROM explain_json_2($$
+SELECT *
+FROM
+  (SELECT 1 AS user_id) AS users_table
+JOIN LATERAL
+  (SELECT *
+   FROM
+     (SELECT *
+      FROM events_table
+      WHERE user_id = users_table.user_id) AS bar
+   LEFT JOIN users_table u2 ON u2.user_id = bar.value_2) AS foo ON TRUE
+$$);
+DEBUG:  function does not have co-located tables
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- similar to the above, make sure that we skip recursive planning when
+-- the subquery contains only intermediate results
+SELECT COUNT(*) = 176
+FROM
+  (
+   SELECT * FROM(
+       SELECT *
+       FROM users_table
+       EXCEPT
+       SELECT *
+       FROM users_table
+       WHERE value_1 > 2
+       ) AS users_table_union
+   ) AS users_table_limited
+JOIN LATERAL
+  (SELECT *
+   FROM
+     (SELECT *
+      FROM
+          (SELECT *
+       FROM events_table WHERE value_3 > 4
+       INTERSECT
+       SELECT *
+       FROM events_table
+       WHERE value_2 > 2
+       ) AS events_table
+      WHERE user_id = users_table_limited.user_id) AS bar
+        LEFT JOIN users_table u2 ON u2.user_id = bar.value_2) AS foo ON TRUE;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE WHERE (VALUE_1 OPERATOR(UX_CATALOG.>) 2)
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT) EXCEPT SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_3 OPERATOR(UX_CATALOG.>) (4)::DOUBLE PRECISION)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_5 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_2 OPERATOR(UX_CATALOG.>) 2)
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_6 for subquery SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT) INTERSECT SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "USERS_TABLE" "U2" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "USERS_TABLE" "U2" to a subquery
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_7 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE U2 WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT (COUNT(*) OPERATOR(UX_CATALOG.=) 176) AS "?COLUMN?" FROM ((SELECT USERS_TABLE_UNION.USER_ID, USERS_TABLE_UNION."TIME", USERS_TABLE_UNION.VALUE_1, USERS_TABLE_UNION.VALUE_2, USERS_TABLE_UNION.VALUE_3, USERS_TABLE_UNION.VALUE_4 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) USERS_TABLE_UNION) USERS_TABLE_LIMITED JOIN LATERAL (SELECT BAR.USER_ID, BAR."TIME", BAR.EVENT_TYPE, BAR.VALUE_2, BAR.VALUE_3, BAR.VALUE_4, U2.USER_ID, U2."TIME", U2.VALUE_1, U2.VALUE_2, U2.VALUE_3, U2.VALUE_4 FROM ((SELECT EVENTS_TABLE.USER_ID, EVENTS_TABLE."TIME", EVENTS_TABLE.EVENT_TYPE, EVENTS_TABLE.VALUE_2, EVENTS_TABLE.VALUE_3, EVENTS_TABLE.VALUE_4 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_6'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) EVENTS_TABLE WHERE (EVENTS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) USERS_TABLE_LIMITED.USER_ID)) BAR LEFT JOIN (SELECT U2_1.USER_ID, NULL::TIMESTAMP WITHOUT TIME ZONE AS "TIME", NULL::INTEGER AS VALUE_1, NULL::INTEGER AS VALUE_2, NULL::DOUBLE PRECISION AS VALUE_3, NULL::BIGINT AS VALUE_4 FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_7'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) U2_1) U2 ON ((U2.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_2)))) FOO(USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4, USER_ID_1, TIME_1, VALUE_1, VALUE_2_1, VALUE_3_1, VALUE_4_1) ON (true))
+DEBUG:  Creating router plan
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- similar to the above, but this time there are multiple
+-- non-colocated subquery joins one of them contains lateral
+-- join
+SELECT count(*) FROM events_table WHERE user_id NOT IN
+(
+    SELECT users_table_limited.user_id
+    FROM
+      (SELECT *
+       FROM users_table
+       EXCEPT
+       SELECT *
+       FROM users_table
+       WHERE value_1 > 2
+       ) AS users_table_limited
+    JOIN LATERAL
+      (SELECT *
+       FROM
+         (SELECT *
+          FROM
+              (SELECT *
+           FROM events_table WHERE value_3 > 4
+           INTERSECT
+           SELECT *
+           FROM events_table
+           WHERE value_2 > 2
+           ) AS events_table
+          WHERE user_id = users_table_limited.user_id) AS bar
+            LEFT JOIN users_table u2 ON u2.user_id = bar.value_2) AS foo ON TRUE
+  );
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE WHERE (VALUE_1 OPERATOR(UX_CATALOG.>) 2)
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT) EXCEPT SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_3 OPERATOR(UX_CATALOG.>) (4)::DOUBLE PRECISION)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_5 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_2 OPERATOR(UX_CATALOG.>) 2)
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_6 for subquery SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT) INTERSECT SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "USERS_TABLE" "U2" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "USERS_TABLE" "U2" to a subquery
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_7 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE U2 WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.EVENTS_TABLE WHERE (NOT (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT USERS_TABLE_LIMITED.USER_ID FROM ((SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) USERS_TABLE_LIMITED JOIN LATERAL (SELECT BAR.USER_ID, BAR."TIME", BAR.EVENT_TYPE, BAR.VALUE_2, BAR.VALUE_3, BAR.VALUE_4, U2.USER_ID, U2."TIME", U2.VALUE_1, U2.VALUE_2, U2.VALUE_3, U2.VALUE_4 FROM ((SELECT EVENTS_TABLE_1.USER_ID, EVENTS_TABLE_1."TIME", EVENTS_TABLE_1.EVENT_TYPE, EVENTS_TABLE_1.VALUE_2, EVENTS_TABLE_1.VALUE_3, EVENTS_TABLE_1.VALUE_4 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_6'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) EVENTS_TABLE_1 WHERE (EVENTS_TABLE_1.USER_ID OPERATOR(UX_CATALOG.=) USERS_TABLE_LIMITED.USER_ID)) BAR LEFT JOIN (SELECT U2_1.USER_ID, NULL::TIMESTAMP WITHOUT TIME ZONE AS "TIME", NULL::INTEGER AS VALUE_1, NULL::INTEGER AS VALUE_2, NULL::DOUBLE PRECISION AS VALUE_3, NULL::BIGINT AS VALUE_4 FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_7'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) U2_1) U2 ON ((U2.USER_ID OPERATOR(UX_CATALOG.=) BAR.VALUE_2)))) FOO(USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4, USER_ID_1, TIME_1, VALUE_1, VALUE_2_1, VALUE_3_1, VALUE_4_1) ON (true)))))
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+    62
+(1 row)
+
+-- make sure that non-colocated subquery joins work fine in
+-- modifications
+CREATE TABLE table1 (id int, tenant_id int);
+CREATE TABLE table2 (id int, tenant_id int) partition by range(tenant_id);
+CREATE TABLE table2_p1 PARTITION OF table2 FOR VALUES FROM (1) TO (10);
+-- modifications on the partitons are only allowed with rep=1
+SET uxmpp.shard_replication_factor TO 1;
+SELECT create_distributed_table('TABLE2','TENANT_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('TABLE1','TENANT_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE VIEW table1_view AS SELECT * from table1 where id < 100;
+-- all of the above queries are non-colocated subquery joins
+-- because the views are replaced with subqueries
+UPDATE table2 SET id=20 FROM table1_view WHERE table1_view.id=table2.id;
+DEBUG:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT TABLE1.ID, TABLE1.TENANT_ID FROM NON_COLOCATED_SUBQUERY.TABLE1 WHERE (TABLE1.ID OPERATOR(UX_CATALOG.<) 100)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE NON_COLOCATED_SUBQUERY.TABLE2 SET ID = 20 FROM (SELECT "intermediate_result".ID, "intermediate_result".TENANT_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, TENANT_ID INTEGER)) TABLE1_VIEW WHERE (TABLE1_VIEW.ID OPERATOR(UX_CATALOG.=) TABLE2.ID)
+DEBUG:  Creating router plan
+UPDATE table2_p1 SET id=20 FROM table1_view WHERE table1_view.id=table2_p1.id;
+DEBUG:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT TABLE1.ID, TABLE1.TENANT_ID FROM NON_COLOCATED_SUBQUERY.TABLE1 WHERE (TABLE1.ID OPERATOR(UX_CATALOG.<) 100)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE NON_COLOCATED_SUBQUERY.TABLE2_P1 SET ID = 20 FROM (SELECT "intermediate_result".ID, "intermediate_result".TENANT_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, TENANT_ID INTEGER)) TABLE1_VIEW WHERE (TABLE1_VIEW.ID OPERATOR(UX_CATALOG.=) TABLE2_P1.ID)
+DEBUG:  Creating router plan
+RESET client_min_messages;
+DROP FUNCTION explain_json_2(text);
+SET search_path TO 'PUBLIC';
+DROP SCHEMA non_colocated_subquery CASCADE;
+NOTICE:  drop cascades to 5 other objects

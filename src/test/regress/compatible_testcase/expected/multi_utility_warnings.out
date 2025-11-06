@@ -1,0 +1,9 @@
+--
+-- MULTI_UTILITY_WARNINGS
+--
+-- Tests to check if we inform the user about potential caveats of creating new
+-- databases.
+CREATE DATABASE new_database;
+NOTICE:  UXmpp partially supports CREATE DATABASE for distributed databases
+DETAIL:  UXmpp does not propagate CREATE DATABASE command to workers
+HINT:  You can manually create a database and its extensions on workers.

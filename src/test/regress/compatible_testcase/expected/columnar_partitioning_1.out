@@ -1,0 +1,517 @@
+CREATE TABLE PARENT(TS TIMESTAMPTZ, I INT, N NUMERIC, S TEXT)
+  PARTITION BY RANGE (TS);
+-- ROW PARTITIONS
+CREATE TABLE P0 PARTITION OF PARENT
+  FOR VALUES FROM ('2020-01-01') TO ('2020-02-01');
+CREATE TABLE P1 PARTITION OF PARENT
+  FOR VALUES FROM ('2020-02-01') TO ('2020-03-01');
+CREATE TABLE P2 PARTITION OF PARENT
+  FOR VALUES FROM ('2020-03-01') TO ('2020-04-01');
+CREATE TABLE P3 PARTITION OF PARENT
+  FOR VALUES FROM ('2020-04-01') TO ('2020-05-01');
+INSERT INTO PARENT SELECT '2020-01-15', 10, 100, 'ONE THOUSAND'
+  FROM GENERATE_SERIES(1,100000);
+INSERT INTO PARENT SELECT '2020-02-15', 20, 200, 'TWO THOUSAND'
+  FROM GENERATE_SERIES(1,100000);
+INSERT INTO PARENT SELECT '2020-03-15', 30, 300, 'THREE THOUSAND'
+  FROM GENERATE_SERIES(1,100000);
+INSERT INTO PARENT SELECT '2020-04-15', 30, 300, 'THREE THOUSAND'
+  FROM GENERATE_SERIES(1,100000);
+-- RUN PARALLEL PLANS
+SET FORCE_PARALLEL_MODE = REGRESS;
+SET MIN_PARALLEL_TABLE_SCAN_SIZE = 1;
+SET PARALLEL_TUPLE_COST = 0;
+SET MAX_PARALLEL_WORKERS = 4;
+SET MAX_PARALLEL_WORKERS_PER_GATHER = 4;
+EXPLAIN (COSTS OFF) SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+                   QUERY PLAN
+---------------------------------------------------------------------
+ FINALIZE AGGREGATE
+   ->  GATHER
+         WORKERS PLANNED: 4
+         ->  PARTIAL AGGREGATE
+               ->  PARALLEL APPEND
+                     ->  PARALLEL SEQ SCAN ON P0
+                     ->  PARALLEL SEQ SCAN ON P1
+                     ->  PARALLEL SEQ SCAN ON P2
+                     ->  PARALLEL SEQ SCAN ON P3
+(9 rows)
+
+SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+ COUNT  |   SUM   | MIN | MAX
+---------------------------------------------------------------------
+ 400000 | 9000000 |  10 |  30
+(1 row)
+
+-- SET OLDER PARTITIONS AS COLUMNAR
+SELECT ALTER_TABLE_SET_ACCESS_METHOD('P0','COLUMNAR');
+NOTICE:  CREATING A NEW TABLE FOR PUBLIC.P0
+NOTICE:  MOVING THE DATA OF PUBLIC.P0
+NOTICE:  DROPPING THE OLD PUBLIC.P0
+NOTICE:  RENAMING THE NEW TABLE TO PUBLIC.P0
+ ALTER_TABLE_SET_ACCESS_METHOD
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT ALTER_TABLE_SET_ACCESS_METHOD('P1','COLUMNAR');
+NOTICE:  CREATING A NEW TABLE FOR PUBLIC.P1
+NOTICE:  MOVING THE DATA OF PUBLIC.P1
+NOTICE:  DROPPING THE OLD PUBLIC.P1
+NOTICE:  RENAMING THE NEW TABLE TO PUBLIC.P1
+ ALTER_TABLE_SET_ACCESS_METHOD
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT ALTER_TABLE_SET_ACCESS_METHOD('P3','COLUMNAR');
+NOTICE:  CREATING A NEW TABLE FOR PUBLIC.P3
+NOTICE:  MOVING THE DATA OF PUBLIC.P3
+NOTICE:  DROPPING THE OLD PUBLIC.P3
+NOTICE:  RENAMING THE NEW TABLE TO PUBLIC.P3
+ ALTER_TABLE_SET_ACCESS_METHOD
+---------------------------------------------------------------------
+
+(1 row)
+
+-- SHOULD ALSO BE PARALLEL PLAN
+EXPLAIN (COSTS OFF) SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+                        QUERY PLAN
+---------------------------------------------------------------------
+ FINALIZE AGGREGATE
+   ->  GATHER
+         WORKERS PLANNED: 4
+         ->  PARTIAL AGGREGATE
+               ->  PARALLEL APPEND
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON P3
+                           COLUMNAR PROJECTED COLUMNS: I
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON P0
+                           COLUMNAR PROJECTED COLUMNS: I
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON P1
+                           COLUMNAR PROJECTED COLUMNS: I
+                     ->  PARALLEL SEQ SCAN ON P2
+(12 rows)
+
+SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+ COUNT  |   SUM   | MIN | MAX
+---------------------------------------------------------------------
+ 400000 | 9000000 |  10 |  30
+(1 row)
+
+-- AND ALSO PARALLEL WITHOUT CUSTOM SCAN
+SET COLUMNAR.ENABLE_CUSTOM_SCAN = FALSE;
+EXPLAIN (COSTS OFF) SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+                   QUERY PLAN
+---------------------------------------------------------------------
+ FINALIZE AGGREGATE
+   ->  GATHER
+         WORKERS PLANNED: 4
+         ->  PARTIAL AGGREGATE
+               ->  PARALLEL APPEND
+                     ->  SEQ SCAN ON P3
+                     ->  SEQ SCAN ON P0
+                     ->  SEQ SCAN ON P1
+                     ->  PARALLEL SEQ SCAN ON P2
+(9 rows)
+
+SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT;
+ COUNT  |   SUM   | MIN | MAX
+---------------------------------------------------------------------
+ 400000 | 9000000 |  10 |  30
+(1 row)
+
+SET COLUMNAR.ENABLE_CUSTOM_SCAN TO DEFAULT;
+SET FORCE_PARALLEL_MODE TO DEFAULT;
+SET MIN_PARALLEL_TABLE_SCAN_SIZE TO DEFAULT;
+SET PARALLEL_TUPLE_COST TO DEFAULT;
+SET MAX_PARALLEL_WORKERS TO DEFAULT;
+SET MAX_PARALLEL_WORKERS_PER_GATHER TO DEFAULT;
+CREATE INDEX PARENT_BTREE ON PARENT (N);
+ANALYZE PARENT;
+-- WILL USE COLUMNAR CUSTOM SCAN ON COLUMNAR PARTITIONS BUT INDEX
+-- SCAN ON HEAP PARTITION
+EXPLAIN (COSTS OFF) SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT
+WHERE TS > '2020-02-20' AND N < 5;
+                                                              QUERY PLAN
+---------------------------------------------------------------------
+ AGGREGATE
+   ->  APPEND
+         ->  CUSTOM SCAN (COLUMNARSCAN) ON P1
+               FILTER: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+               COLUMNAR PROJECTED COLUMNS: TS, I, N
+               COLUMNAR CHUNK GROUP FILTERS: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+         ->  INDEX SCAN USING P2_N_IDX ON P2
+               INDEX COND: (N < '5'::NUMERIC)
+               FILTER: (TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE)
+         ->  CUSTOM SCAN (COLUMNARSCAN) ON P3
+               FILTER: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+               COLUMNAR PROJECTED COLUMNS: TS, I, N
+               COLUMNAR CHUNK GROUP FILTERS: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+(13 rows)
+
+BEGIN;
+  SET LOCAL COLUMNAR.ENABLE_CUSTOM_SCAN TO 'OFF';
+  -- NOW THAT WE DISABLED COLUMNAR CUSTOM SCAN, WILL USE SEQ SCAN ON COLUMNAR
+  -- PARTITIONS SINCE INDEX SCAN IS MORE EXPENSIVE THAN SEQ SCAN TOO
+  EXPLAIN (COSTS OFF) SELECT COUNT(*), SUM(I), MIN(I), MAX(I) FROM PARENT
+  WHERE TS > '2020-02-20' AND N < 5;
+                                                   QUERY PLAN
+---------------------------------------------------------------------
+ AGGREGATE
+   ->  APPEND
+         ->  SEQ SCAN ON P1
+               FILTER: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+         ->  INDEX SCAN USING P2_N_IDX ON P2
+               INDEX COND: (N < '5'::NUMERIC)
+               FILTER: (TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE)
+         ->  SEQ SCAN ON P3
+               FILTER: ((TS > 'THU FEB 20 00:00:00 2020 PST'::TIMESTAMP WITH TIME ZONE) AND (N < '5'::NUMERIC))
+(9 rows)
+
+ROLLBACK;
+DROP TABLE PARENT;
+--
+-- TEST INHERITANCE
+--
+CREATE TABLE I_ROW(I INT);
+INSERT INTO I_ROW VALUES(100);
+CREATE TABLE I_COL(I INT) USING COLUMNAR;
+INSERT INTO I_COL VALUES(200);
+CREATE TABLE IJ_ROW_ROW(J INT) INHERITS(I_ROW);
+INSERT INTO IJ_ROW_ROW VALUES(300, 1000);
+CREATE TABLE IJ_ROW_COL(J INT) INHERITS(I_ROW) USING COLUMNAR;
+INSERT INTO IJ_ROW_COL VALUES(400, 2000);
+CREATE TABLE IJ_COL_ROW(J INT) INHERITS(I_COL);
+INSERT INTO IJ_COL_ROW VALUES(500, 3000);
+CREATE TABLE IJ_COL_COL(J INT) INHERITS(I_COL) USING COLUMNAR;
+INSERT INTO IJ_COL_COL VALUES(600, 4000);
+EXPLAIN (COSTS OFF) SELECT * FROM I_ROW;
+                   QUERY PLAN
+---------------------------------------------------------------------
+ APPEND
+   ->  SEQ SCAN ON I_ROW
+   ->  SEQ SCAN ON IJ_ROW_ROW
+   ->  CUSTOM SCAN (COLUMNARSCAN) ON IJ_ROW_COL
+         COLUMNAR PROJECTED COLUMNS: I
+(5 rows)
+
+SELECT * FROM I_ROW;
+  I
+---------------------------------------------------------------------
+ 100
+ 300
+ 400
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM ONLY I_ROW;
+    QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON I_ROW
+(1 row)
+
+SELECT * FROM ONLY I_ROW;
+  I
+---------------------------------------------------------------------
+ 100
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM I_COL;
+                   QUERY PLAN
+---------------------------------------------------------------------
+ APPEND
+   ->  CUSTOM SCAN (COLUMNARSCAN) ON I_COL
+         COLUMNAR PROJECTED COLUMNS: I
+   ->  SEQ SCAN ON IJ_COL_ROW
+   ->  CUSTOM SCAN (COLUMNARSCAN) ON IJ_COL_COL
+         COLUMNAR PROJECTED COLUMNS: I
+(6 rows)
+
+SELECT * FROM I_COL;
+  I
+---------------------------------------------------------------------
+ 200
+ 500
+ 600
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM ONLY I_COL;
+             QUERY PLAN
+---------------------------------------------------------------------
+ CUSTOM SCAN (COLUMNARSCAN) ON I_COL
+   COLUMNAR PROJECTED COLUMNS: I
+(2 rows)
+
+SELECT * FROM ONLY I_COL;
+  I
+---------------------------------------------------------------------
+ 200
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_ROW_ROW;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_ROW_ROW
+(1 row)
+
+SELECT * FROM IJ_ROW_ROW;
+  I  |  J
+---------------------------------------------------------------------
+ 300 | 1000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_ROW_COL;
+                QUERY PLAN
+---------------------------------------------------------------------
+ CUSTOM SCAN (COLUMNARSCAN) ON IJ_ROW_COL
+   COLUMNAR PROJECTED COLUMNS: I, J
+(2 rows)
+
+SELECT * FROM IJ_ROW_COL;
+  I  |  J
+---------------------------------------------------------------------
+ 400 | 2000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_COL_ROW;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_COL_ROW
+(1 row)
+
+SELECT * FROM IJ_COL_ROW;
+  I  |  J
+---------------------------------------------------------------------
+ 500 | 3000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_COL_COL;
+                QUERY PLAN
+---------------------------------------------------------------------
+ CUSTOM SCAN (COLUMNARSCAN) ON IJ_COL_COL
+   COLUMNAR PROJECTED COLUMNS: I, J
+(2 rows)
+
+SELECT * FROM IJ_COL_COL;
+  I  |  J
+---------------------------------------------------------------------
+ 600 | 4000
+(1 row)
+
+SET COLUMNAR.ENABLE_CUSTOM_SCAN = FALSE;
+EXPLAIN (COSTS OFF) SELECT * FROM I_ROW;
+          QUERY PLAN
+---------------------------------------------------------------------
+ APPEND
+   ->  SEQ SCAN ON I_ROW
+   ->  SEQ SCAN ON IJ_ROW_ROW
+   ->  SEQ SCAN ON IJ_ROW_COL
+(4 rows)
+
+SELECT * FROM I_ROW;
+  I
+---------------------------------------------------------------------
+ 100
+ 300
+ 400
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM ONLY I_ROW;
+    QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON I_ROW
+(1 row)
+
+SELECT * FROM ONLY I_ROW;
+  I
+---------------------------------------------------------------------
+ 100
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM I_COL;
+          QUERY PLAN
+---------------------------------------------------------------------
+ APPEND
+   ->  SEQ SCAN ON I_COL
+   ->  SEQ SCAN ON IJ_COL_ROW
+   ->  SEQ SCAN ON IJ_COL_COL
+(4 rows)
+
+SELECT * FROM I_COL;
+  I
+---------------------------------------------------------------------
+ 200
+ 500
+ 600
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM ONLY I_COL;
+    QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON I_COL
+(1 row)
+
+SELECT * FROM ONLY I_COL;
+  I
+---------------------------------------------------------------------
+ 200
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_ROW_ROW;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_ROW_ROW
+(1 row)
+
+SELECT * FROM IJ_ROW_ROW;
+  I  |  J
+---------------------------------------------------------------------
+ 300 | 1000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_ROW_COL;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_ROW_COL
+(1 row)
+
+SELECT * FROM IJ_ROW_COL;
+  I  |  J
+---------------------------------------------------------------------
+ 400 | 2000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_COL_ROW;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_COL_ROW
+(1 row)
+
+SELECT * FROM IJ_COL_ROW;
+  I  |  J
+---------------------------------------------------------------------
+ 500 | 3000
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM IJ_COL_COL;
+       QUERY PLAN
+---------------------------------------------------------------------
+ SEQ SCAN ON IJ_COL_COL
+(1 row)
+
+SELECT * FROM IJ_COL_COL;
+  I  |  J
+---------------------------------------------------------------------
+ 600 | 4000
+(1 row)
+
+SET COLUMNAR.ENABLE_CUSTOM_SCAN TO DEFAULT;
+-- REMOVE THE CHILD TABLE FROM THE INHERITANCE HIERARCHY TABLE
+ALTER TABLE IJ_ROW_ROW NO INHERIT I_ROW;
+DROP TABLE IJ_ROW_ROW;
+DROP TABLE I_ROW CASCADE;
+NOTICE:  DROP CASCADES TO TABLE IJ_ROW_COL
+DROP TABLE I_COL CASCADE;
+NOTICE:  DROP CASCADES TO 2 OTHER OBJECTS
+DETAIL:  DROP CASCADES TO TABLE IJ_COL_ROW
+DROP CASCADES TO TABLE IJ_COL_COL
+--
+-- HTTPS://GITHUB.COM/UXMPPDATA/UXMPP/ISSUES/5257
+--
+SET DEFAULT_TABLE_ACCESS_METHOD TO COLUMNAR;
+CREATE TABLE PRT1 (A INT, B INT, C VARCHAR) PARTITION BY RANGE(A);
+CREATE TABLE PRT1_P1 PARTITION OF PRT1 FOR VALUES FROM (0) TO (250);
+CREATE TABLE PRT1_P3 PARTITION OF PRT1 FOR VALUES FROM (500) TO (600);
+CREATE TABLE PRT1_P2 PARTITION OF PRT1 FOR VALUES FROM (250) TO (500);
+INSERT INTO PRT1 SELECT I, I % 25, TO_CHAR(I, 'FM0000') FROM GENERATE_SERIES(0, 599) I WHERE I % 2 = 0;
+CREATE TABLE PRT2 (A INT, B INT, C VARCHAR) PARTITION BY RANGE(B);
+CREATE TABLE PRT2_P1 PARTITION OF PRT2 FOR VALUES FROM (0) TO (250);
+CREATE TABLE PRT2_P2 PARTITION OF PRT2 FOR VALUES FROM (250) TO (500);
+CREATE TABLE PRT2_P3 PARTITION OF PRT2 FOR VALUES FROM (500) TO (600);
+INSERT INTO PRT2 SELECT I % 25, I, TO_CHAR(I, 'FM0000') FROM GENERATE_SERIES(0, 599) I WHERE I % 3 = 0;
+SET ENABLE_PARTITIONWISE_JOIN TO TRUE;
+EXPLAIN (COSTS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM
+  PRT1 T1 LEFT JOIN LATERAL
+  (SELECT T2.A AS T2A, T3.A AS T3A, LEAST(T1.A,T2.A,T3.B)
+    FROM PRT1 T2
+    JOIN PRT2 T3 ON (T2.A = T3.B)
+  ) SS
+  ON T1.A = SS.T2A WHERE T1.B = 0
+  ORDER BY T1.A;
+                                QUERY PLAN
+---------------------------------------------------------------------
+ SORT
+   SORT KEY: T1.A
+   ->  APPEND
+         ->  NESTED LOOP LEFT JOIN
+               ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P1 T1
+                     FILTER: (B = 0)
+                     COLUMNAR PROJECTED COLUMNS: A, B, C
+                     COLUMNAR CHUNK GROUP FILTERS: (B = 0)
+               ->  HASH JOIN
+                     HASH COND: (T2.A = T3.B)
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P1 T2
+                           FILTER: (T1.A = A)
+                           COLUMNAR PROJECTED COLUMNS: A
+                           COLUMNAR CHUNK GROUP FILTERS: (T1.A = A)
+                     ->  HASH
+                           ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT2_P1 T3
+                                 COLUMNAR PROJECTED COLUMNS: A, B
+         ->  NESTED LOOP LEFT JOIN
+               ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P2 T1_1
+                     FILTER: (B = 0)
+                     COLUMNAR PROJECTED COLUMNS: A, B, C
+                     COLUMNAR CHUNK GROUP FILTERS: (B = 0)
+               ->  HASH JOIN
+                     HASH COND: (T2_1.A = T3_1.B)
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P2 T2_1
+                           FILTER: (T1_1.A = A)
+                           COLUMNAR PROJECTED COLUMNS: A
+                           COLUMNAR CHUNK GROUP FILTERS: (T1_1.A = A)
+                     ->  HASH
+                           ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT2_P2 T3_1
+                                 COLUMNAR PROJECTED COLUMNS: A, B
+         ->  NESTED LOOP LEFT JOIN
+               ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P3 T1_2
+                     FILTER: (B = 0)
+                     COLUMNAR PROJECTED COLUMNS: A, B, C
+                     COLUMNAR CHUNK GROUP FILTERS: (B = 0)
+               ->  HASH JOIN
+                     HASH COND: (T2_2.A = T3_2.B)
+                     ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT1_P3 T2_2
+                           FILTER: (T1_2.A = A)
+                           COLUMNAR PROJECTED COLUMNS: A
+                           COLUMNAR CHUNK GROUP FILTERS: (T1_2.A = A)
+                     ->  HASH
+                           ->  CUSTOM SCAN (COLUMNARSCAN) ON PRT2_P3 T3_2
+                                 COLUMNAR PROJECTED COLUMNS: A, B
+(45 rows)
+
+SELECT * FROM
+  PRT1 T1 LEFT JOIN LATERAL
+  (SELECT T2.A AS T2A, T3.A AS T3A, LEAST(T1.A,T2.A,T3.B)
+    FROM PRT1 T2
+    JOIN PRT2 T3 ON (T2.A = T3.B)
+  ) SS
+  ON T1.A = SS.T2A WHERE T1.B = 0
+  ORDER BY T1.A;
+  A  | B |  C   | T2A | T3A | LEAST
+---------------------------------------------------------------------
+   0 | 0 | 0000 |   0 |   0 |     0
+  50 | 0 | 0050 |     |     |
+ 100 | 0 | 0100 |     |     |
+ 150 | 0 | 0150 | 150 |   0 |   150
+ 200 | 0 | 0200 |     |     |
+ 250 | 0 | 0250 |     |     |
+ 300 | 0 | 0300 | 300 |   0 |   300
+ 350 | 0 | 0350 |     |     |
+ 400 | 0 | 0400 |     |     |
+ 450 | 0 | 0450 | 450 |   0 |   450
+ 500 | 0 | 0500 |     |     |
+ 550 | 0 | 0550 |     |     |
+(12 rows)
+
+SET DEFAULT_TABLE_ACCESS_METHOD TO DEFAULT;
+SET ENABLE_PARTITIONWISE_JOIN TO DEFAULT;
+DROP TABLE PRT1;
+DROP TABLE PRT2;

@@ -1,0 +1,1245 @@
+--
+-- AGGREGATE SUPPORT
+--
+-- TESTS SUPPORT FOR USER DEFINED AGGREGATES
+CREATE SCHEMA AGGREGATE_SUPPORT;
+SET SEARCH_PATH TO AGGREGATE_SUPPORT;
+SET UXMPP.COORDINATOR_AGGREGATION_STRATEGY TO 'DISABLED';
+-- WE TEST WITH & WITHOUT STRICT AS OUR CODE IS RESPONSIBLE FOR MANAGING THESE NULL CHECKS
+CREATE FUNCTION SUM2_SFUNC_STRICT(STATE INT, X INT)
+RETURNS INT IMMUTABLE STRICT LANGUAGE PLUXSQL AS $$
+BEGIN RETURN STATE + X;
+END;
+$$;
+CREATE FUNCTION SUM2_FINALFUNC_STRICT(STATE INT)
+RETURNS INT IMMUTABLE STRICT LANGUAGE PLUXSQL AS $$
+BEGIN RETURN STATE * 2;
+END;
+$$;
+CREATE FUNCTION SUM2_SFUNC(STATE INT, X INT)
+RETURNS INT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN STATE + X;
+END;
+$$;
+CREATE FUNCTION SUM2_FINALFUNC(STATE INT)
+RETURNS INT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN STATE * 2;
+END;
+$$;
+CREATE AGGREGATE SUM2 (INT) (
+    SFUNC = SUM2_SFUNC,
+    STYPE = INT,
+    FINALFUNC = SUM2_FINALFUNC,
+    COMBINEFUNC = SUM2_SFUNC,
+    INITCOND = '0'
+);
+CREATE AGGREGATE SUM2_STRICT (INT) (
+    SFUNC = SUM2_SFUNC_STRICT,
+    STYPE = INT,
+    FINALFUNC = SUM2_FINALFUNC_STRICT,
+    COMBINEFUNC = SUM2_SFUNC_STRICT
+);
+SELECT CREATE_DISTRIBUTED_FUNCTION('SUM2(INT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.SUM2 is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('SUM2_STRICT(INT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.SUM2_STRICT is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+-- USER-DEFINED AGGREGATES WITH MULTIPLE-PARAMETERS
+CREATE FUNCTION PSUM_SFUNC(S INT, X INT, Y INT)
+RETURNS INT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN COALESCE(S,0) + COALESCE(X*Y+3,1);
+END;
+$$;
+CREATE  FUNCTION PSUM_SFUNC_STRICT(S INT, X INT, Y INT)
+RETURNS INT IMMUTABLE STRICT LANGUAGE PLUXSQL AS $$
+BEGIN RETURN COALESCE(S,0) + COALESCE(X*Y+3,1);
+END;
+$$;
+CREATE FUNCTION PSUM_COMBINEFUNC(S1 INT, S2 INT)
+RETURNS INT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN COALESCE(S1,0) + COALESCE(S2,0);
+END;
+$$;
+CREATE FUNCTION PSUM_COMBINEFUNC_STRICT(S1 INT, S2 INT)
+RETURNS INT IMMUTABLE STRICT LANGUAGE PLUXSQL AS $$
+BEGIN RETURN COALESCE(S1,0) + COALESCE(S2,0);
+END;
+$$;
+CREATE FUNCTION PSUM_FINALFUNC(X INT)
+RETURNS INT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN X * 2;
+END;
+$$;
+CREATE FUNCTION PSUM_FINALFUNC_STRICT(X INT)
+RETURNS INT IMMUTABLE STRICT LANGUAGE PLUXSQL AS $$
+BEGIN RETURN X * 2;
+END;
+$$;
+CREATE AGGREGATE PSUM(INT, INT)(
+    SFUNC=PSUM_SFUNC,
+    COMBINEFUNC=PSUM_COMBINEFUNC,
+    FINALFUNC=PSUM_FINALFUNC,
+    STYPE=INT
+);
+CREATE AGGREGATE PSUM_STRICT(INT, INT)(
+    SFUNC=PSUM_SFUNC_STRICT,
+    COMBINEFUNC=PSUM_COMBINEFUNC_STRICT,
+    FINALFUNC=PSUM_FINALFUNC_STRICT,
+    STYPE=INT,
+    INITCOND=0
+);
+SELECT CREATE_DISTRIBUTED_FUNCTION('PSUM(INT,INT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.PSUM is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('PSUM_STRICT(INT,INT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.PSUM_STRICT is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+-- GENERATE TEST DATA
+CREATE TABLE AGGDATA (ID INT, KEY INT, VAL INT, VALF FLOAT8);
+SELECT CREATE_DISTRIBUTED_TABLE('AGGDATA', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO AGGDATA (ID, KEY, VAL, VALF) VALUES (1, 1, 2, 11.2), (2, 1, NULL, 2.1), (3, 2, 2, 3.22), (4, 2, 3, 4.23), (5, 2, 5, 5.25), (6, 3, 4, 63.4), (7, 5, NULL, 75), (8, 6, NULL, NULL), (9, 6, NULL, 96), (10, 7, 8, 1078), (11, 9, 0, 1.19);
+SELECT KEY, SUM2(VAL), SUM2_STRICT(VAL), STDDEV(VALF)::NUMERIC(10,5), PSUM(VAL, VALF::INT), PSUM_STRICT(VAL, VALF::INT) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ KEY | SUM2 | SUM2_STRICT | STDDEV  | PSUM  | PSUM_STRICT
+---------------------------------------------------------------------
+   1 |      |           4 | 6.43467 |    52 |          50
+   2 |   20 |          20 | 1.01500 |   104 |         104
+   3 |    8 |           8 |         |   510 |         510
+   5 |      |             |         |     2 |           0
+   6 |      |             |         |     4 |           0
+   7 |   16 |          16 |         | 17254 |       17254
+   9 |    0 |           0 |         |     6 |           6
+(7 rows)
+
+-- FILTER SUPPORTED
+SELECT KEY, SUM2(VAL) FILTER (WHERE VALF < 5), SUM2_STRICT(VAL) FILTER (WHERE VALF < 5) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ KEY | SUM2 | SUM2_STRICT
+---------------------------------------------------------------------
+   1 |      |
+   2 |   10 |          10
+   3 |    0 |
+   5 |    0 |
+   6 |    0 |
+   7 |    0 |
+   9 |    0 |           0
+(7 rows)
+
+-- DISTINCT UNSUPPORTED, UNLESS GROUPED BY PARTITION KEY
+SELECT KEY, SUM2(DISTINCT VAL), SUM2_STRICT(DISTINCT VAL), PSUM(DISTINCT VAL, VALF::INT), PSUM_STRICT(DISTINCT VAL, VALF::INT) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ERROR:  cannot compute aggregate (distinct)
+DETAIL:  table partitioning is unsuitable for aggregate (distinct)
+SELECT ID, SUM2(DISTINCT VAL), SUM2_STRICT(DISTINCT VAL), PSUM(DISTINCT VAL, VALF::INT), PSUM_STRICT(DISTINCT VAL, VALF::INT) FROM AGGDATA GROUP BY ID ORDER BY ID;
+ ID | SUM2 | SUM2_STRICT | PSUM  | PSUM_STRICT
+---------------------------------------------------------------------
+  1 |    4 |           4 |    50 |          50
+  2 |      |             |     2 |           0
+  3 |    4 |           4 |    18 |          18
+  4 |    6 |           6 |    30 |          30
+  5 |   10 |          10 |    56 |          56
+  6 |    8 |           8 |   510 |         510
+  7 |      |             |     2 |           0
+  8 |      |             |     2 |           0
+  9 |      |             |     2 |           0
+ 10 |   16 |          16 | 17254 |       17254
+ 11 |    0 |           0 |     6 |           6
+(11 rows)
+
+-- ORDER BY UNSUPPORTED
+SELECT KEY, SUM2(VAL ORDER BY VALF), SUM2_STRICT(VAL ORDER BY VALF), PSUM(VAL, VALF::INT ORDER BY VALF), PSUM_STRICT(VAL, VALF::INT ORDER BY VALF) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ERROR:  unsupported aggregate function SUM2
+-- TEST HANDLING A LACK OF INTERMEDIATE RESULTS
+SELECT SUM2(VAL), SUM2_STRICT(VAL), PSUM(VAL, VALF::INT), PSUM_STRICT(VAL, VALF::INT) FROM AGGDATA WHERE VALF = 0;
+ SUM2 | SUM2_STRICT | PSUM | PSUM_STRICT
+---------------------------------------------------------------------
+    0 |             |    0 |           0
+(1 row)
+
+-- TEST HAVING
+SELECT KEY, STDDEV(VALF)::NUMERIC(10,5) FROM AGGDATA GROUP BY KEY HAVING STDDEV(VALF) > 2 ORDER BY KEY;
+ KEY | STDDEV
+---------------------------------------------------------------------
+   1 | 6.43467
+(1 row)
+
+SELECT KEY, STDDEV(VALF)::NUMERIC(10,5) FROM AGGDATA GROUP BY KEY HAVING STDDEV(VAL::FLOAT8) > 1 ORDER BY KEY;
+ KEY | STDDEV
+---------------------------------------------------------------------
+   2 | 1.01500
+(1 row)
+
+SELECT KEY, CORR(VALF,VALF+VAL)::NUMERIC(10,5) FROM AGGDATA GROUP BY KEY HAVING CORR(VALF,VALF+VAL) < 1 ORDER BY KEY;
+ KEY |  CORR
+---------------------------------------------------------------------
+   2 | 0.99367
+(1 row)
+
+SELECT KEY, CORR(VALF,VALF+VAL)::NUMERIC(10,5) FROM AGGDATA GROUP BY KEY HAVING CORR(VALF::FLOAT8,VALF+VAL) < 1 ORDER BY KEY;
+ KEY |  CORR
+---------------------------------------------------------------------
+   2 | 0.99367
+(1 row)
+
+-- PREVIOUSLY AGGREGATED ON MASTER, PUSHED DOWN TO WORKERS WITH MULTI-PARAMETER SUPPORT
+SELECT FLOOR(VAL/2), CORR(VALF, VALF + VAL)::NUMERIC(10,5) FROM AGGDATA GROUP BY FLOOR(VAL/2) ORDER BY 1;
+ FLOOR |  CORR
+---------------------------------------------------------------------
+     0 |
+     1 | 0.99181
+     2 | 1.00000
+     4 |
+       |
+(5 rows)
+
+SELECT FLOOR(VAL/2), CORR(VALF, VALF + VAL)::NUMERIC(10,5) FROM AGGDATA GROUP BY FLOOR(VAL/2) HAVING CORR(VALF + VAL, VAL) < 1 ORDER BY 1;
+ FLOOR |  CORR
+---------------------------------------------------------------------
+     1 | 0.99181
+     2 | 1.00000
+(2 rows)
+
+-- BUILT-IN BINARY AGGREGATES FOR STATISTICS
+SELECT REGR_COUNT(VALF,VAL)::NUMERIC(10,5)FROM AGGDATA;
+ REGR_COUNT
+---------------------------------------------------------------------
+    7.00000
+(1 row)
+
+SELECT REGR_SXX(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+ REGR_SXX
+---------------------------------------------------------------------
+ 39.71429
+(1 row)
+
+SELECT REGR_SYY(VALF,VAL)::NUMERIC(10,3) FROM AGGDATA;
+  REGR_SYY
+---------------------------------------------------------------------
+ 971900.680
+(1 row)
+
+SELECT REGR_SXY(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+  REGR_SXY
+---------------------------------------------------------------------
+ 4945.98571
+(1 row)
+
+SELECT REGR_AVGX(VALF,VAL)::NUMERIC(10,5), REGR_AVGY(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+ REGR_AVGX | REGR_AVGY
+---------------------------------------------------------------------
+   3.42857 | 166.64143
+(1 row)
+
+SELECT REGR_R2(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+ REGR_R2
+---------------------------------------------------------------------
+ 0.63378
+(1 row)
+
+SELECT REGR_SLOPE(VALF,VAL)::NUMERIC(10,5), REGR_INTERCEPT(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+ REGR_SLOPE | REGR_INTERCEPT
+---------------------------------------------------------------------
+  124.53921 |     -260.35014
+(1 row)
+
+SELECT COVAR_POP(VALF,VAL)::NUMERIC(10,5), COVAR_SAMP(VALF,VAL)::NUMERIC(10,5) FROM AGGDATA;
+ COVAR_POP | COVAR_SAMP
+---------------------------------------------------------------------
+ 706.56939 |  824.33095
+(1 row)
+
+-- BINARY STRING AGGREGATION
+CREATE FUNCTION BINSTRAGG_SFUNC(S TEXT, E1 TEXT, E2 TEXT)
+RETURNS TEXT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN CASE WHEN COALESCE(E1,'') > COALESCE(S,'') AND COALESCE(E1,'') > COALESCE(E2,'') THEN RETURN E1;
+           WHEN COALESCE(E2,'') > COALESCE(S,'') AND COALESCE(E2,'') > COALESCE(E1,'') THEN RETURN E2;
+           ELSE RETURN S;
+      END CASE;
+END;
+$$;
+CREATE FUNCTION BINSTRAGG_COMBINEFUNC(S1 TEXT, S2 TEXT)
+RETURNS TEXT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN IF COALESCE(S1,'') > COALESCE(S2,'') THEN RETURN S1; ELSE RETURN S2; END IF;
+END;
+$$;
+CREATE AGGREGATE BINSTRAGG(TEXT, TEXT)(
+    SFUNC=BINSTRAGG_SFUNC,
+    COMBINEFUNC=BINSTRAGG_COMBINEFUNC,
+    STYPE=TEXT,
+    INITCOND = ' '
+);
+-- verify that the aggregate is added into ux_dist_object, on each worker
+SELECT run_command_on_workers($$SELECT count(*) from ux_catalog.ux_dist_object where objid = 'aggregate_support.binstragg'::regproc;$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,1)
+ (localhost,57638,t,1)
+(2 rows)
+
+SELECT run_command_on_workers($$select count(*) from ux_aggregate where aggfnoid::text like '%BINSTRAGG%';$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,1)
+ (localhost,57638,t,1)
+(2 rows)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('BINSTRAGG(TEXT,TEXT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.BINSTRAGG is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE TXTTBL(ID INT, COL1 TEXT, COL2 TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TXTTBL', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TXTTBL VALUES (1, 'AAAA', 'BBBB'), (2, 'CCCC', 'DDDD'), (3, 'EEEE', 'FFFF'), (4, 'GGGG', 'HHHH'), (5, 'IIII', 'JJJJ'), (6, 'KKKK', 'LLLL'), (7, 'MMMM', 'NNNN'), (8, 'OOOO', 'PPPP'), (9, 'QQQQ', 'RRRR'), (10, 'SSSS', 'TTTT'), (11, 'UUUU', 'VVVV'), (12, 'WWWW', 'XXXX'), (13, 'YYYY', 'ZZZZ');
+SELECT BINSTRAGG(COL1, COL2) FROM TXTTBL;
+ BINSTRAGG
+---------------------------------------------------------------------
+ ZZZZ
+(1 row)
+
+CREATE TABLE USERS_TABLE (USER_ID INT, TIME TIMESTAMP, VALUE_1 INT, VALUE_2 INT, VALUE_3 FLOAT, VALUE_4 BIGINT);
+SELECT CREATE_DISTRIBUTED_TABLE('USERS_TABLE', 'USER_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE EVENTS_TABLE (USER_ID INT, TIME TIMESTAMP, EVENT_TYPE INT, VALUE_2 INT, VALUE_3 FLOAT, VALUE_4 BIGINT);
+SELECT CREATE_DISTRIBUTED_TABLE('EVENTS_TABLE', 'USER_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO USERS_TABLE SELECT I % 10000, TIMESTAMP '2014-01-10 20:00:00' +
+       I * (TIMESTAMP '2014-01-20 20:00:00' -
+                   TIMESTAMP '2014-01-10 10:00:00'),I, I % 100, I % 5 FROM GENERATE_SERIES(0, 1000) I;
+INSERT INTO EVENTS_TABLE SELECT I % 10000, TIMESTAMP '2014-01-10 20:00:00' +
+       I * (TIMESTAMP '2014-01-20 20:00:00' -
+                   TIMESTAMP '2014-01-10 10:00:00'),I, I % 100, I % 5 FROM GENERATE_SERIES(0, 10000) I;
+-- QUERY WITH WINDOW FUNCTIONS, THE AGG. INSIDE THE WINDOW FUNCTIONS
+SELECT VALUE_3, TO_CHAR(DATE_TRUNC('DAY', TIME), 'YYYYMMDD') AS TIME, RANK() OVER MY_WIN AS MY_RANK
+FROM EVENTS_TABLE
+GROUP BY
+    VALUE_3, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (PARTITION BY REGR_SYY(EVENT_TYPE%10, VALUE_2)::INT ORDER BY COUNT(*) DESC)
+ORDER BY 1,2,3
+LIMIT 5;
+ VALUE_3 |   TIME   | MY_RANK
+---------------------------------------------------------------------
+       0 | 20140110 |       1
+       0 | 20140303 |       1
+       0 | 20140425 |       1
+       0 | 20140616 |       1
+       0 | 20140807 |       1
+(5 rows)
+
+-- QUERY WITH WINDOW FUNCTIONS, THE AGG. OUTSIDE THE WINDOW FUNCTIONS
+SELECT REGR_SYY(EVENT_TYPE%10, VALUE_2)::INT, VALUE_3, TO_CHAR(DATE_TRUNC('DAY', TIME), 'YYYYMMDD') AS TIME, RANK() OVER MY_WIN AS MY_RANK
+FROM EVENTS_TABLE
+GROUP BY
+    VALUE_3, DATE_TRUNC('DAY', TIME)
+    WINDOW MY_WIN AS (PARTITION BY VALUE_3 ORDER BY COUNT(*) DESC)
+ORDER BY 1,2,3
+LIMIT 5;
+ REGR_SYY | VALUE_3 |   TIME   | MY_RANK
+---------------------------------------------------------------------
+        0 |       0 | 20140110 |       1
+        0 |       0 | 20140303 |       1
+        0 |       0 | 20140425 |       1
+        0 |       0 | 20140616 |       1
+        0 |       0 | 20140807 |       1
+(5 rows)
+
+-- QUERY WITH ONLY ORDER BY
+SELECT REGR_SYY(EVENT_TYPE%10, VALUE_2)::INT
+FROM EVENTS_TABLE
+ORDER BY 1 DESC;
+ REGR_SYY
+---------------------------------------------------------------------
+    82520
+(1 row)
+
+-- QUERY WITH GROUP BY + TARGET LIST + ORDER BY
+SELECT COUNT(*), REGR_SYY(EVENT_TYPE%10, VALUE_2)::INT
+FROM EVENTS_TABLE
+GROUP BY VALUE_3
+ORDER BY 2 DESC;
+ COUNT | REGR_SYY
+---------------------------------------------------------------------
+  2001 |    12506
+  2000 |    12500
+  2000 |    12500
+  2000 |    12500
+  2000 |    12500
+(5 rows)
+
+-- QUERY WITH GROUP BY + ORDER BY
+SELECT COUNT(*)
+FROM EVENTS_TABLE
+GROUP BY VALUE_3
+ORDER BY REGR_SYY(EVENT_TYPE%10, VALUE_2)::INT DESC;
+ COUNT
+---------------------------------------------------------------------
+  2001
+  2000
+  2000
+  2000
+  2000
+(5 rows)
+
+-- QUERY WITH BASIC JOIN
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID)::INT
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE U1.USER_ID = U2.USER_ID;
+ REGR_SYY
+---------------------------------------------------------------------
+ 83833250
+(1 row)
+
+-- AGG. WITH FILTER WITH COLUMNS
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE U1.VALUE_1 < 5)::NUMERIC(10,3)
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE U1.USER_ID = U2.USER_ID;
+ REGR_SYY
+---------------------------------------------------------------------
+   13.333
+(1 row)
+
+-- AGG WITH FILTER AND GROUP BY
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE (U1.VALUE_1) < 5)::NUMERIC(10,3)
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE U1.USER_ID = U2.USER_ID
+GROUP BY U1.VALUE_3;
+ REGR_SYY
+---------------------------------------------------------------------
+    0.000
+    0.000
+    0.000
+    0.000
+    0.000
+(5 rows)
+
+-- AGG. WITH FILTER WITH CONSTS
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE '0300030' LIKE '%3%')::INT
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE U1.USER_ID = U2.USER_ID;
+ REGR_SYY
+---------------------------------------------------------------------
+ 83833250
+(1 row)
+
+-- MULTIPLE AGGS WITH FILTERS
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE U1.VALUE_1 < 5)::NUMERIC(10,3), REGR_SYY(U1.VALUE_1, U2.VALUE_2) FILTER (WHERE U1.USER_ID < 5)::NUMERIC(10,3)
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE U1.USER_ID = U2.USER_ID;
+ REGR_SYY | REGR_SYY
+---------------------------------------------------------------------
+   13.333 |   13.333
+(1 row)
+
+-- QUERY WITH WHERE FALSE
+SELECT REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE U1.VALUE_1 < 5)::NUMERIC(10,3), REGR_SYY(U1.VALUE_1, U2.VALUE_2) FILTER (WHERE U1.USER_ID < 5)::NUMERIC(10,3)
+FROM USERS_TABLE  U1, EVENTS_TABLE U2
+WHERE 1=0;
+ REGR_SYY | REGR_SYY
+---------------------------------------------------------------------
+          |
+(1 row)
+
+-- A CTE FORCED TO BE PLANNED RECURSIVELY (VIA OFFSET 0)
+WITH CTE_1 AS
+(
+    SELECT
+        REGR_SYY(U1.USER_ID, U2.USER_ID) FILTER (WHERE U1.VALUE_1 < 5)::NUMERIC(10,3), REGR_SYY(U1.VALUE_1, U2.VALUE_2) FILTER (WHERE U1.USER_ID < 5)::NUMERIC(10,3)
+    FROM USERS_TABLE  U1, EVENTS_TABLE U2
+    WHERE U1.USER_ID = U2.USER_ID
+    OFFSET 0
+)
+SELECT
+*
+FROM
+CTE_1;
+ REGR_SYY | REGR_SYY
+---------------------------------------------------------------------
+   13.333 |   13.333
+(1 row)
+
+-- TEST HTTPS://GITHUB.COM/UXMPPDATA/UXMPP/ISSUES/3446
+SET UXMPP.COORDINATOR_AGGREGATION_STRATEGY TO 'ROW-GATHER';
+SELECT ID, STDDEV(VAL) FROM AGGDATA GROUP BY ID ORDER BY 1;
+ ID | STDDEV
+---------------------------------------------------------------------
+  1 |
+  2 |
+  3 |
+  4 |
+  5 |
+  6 |
+  7 |
+  8 |
+  9 |
+ 10 |
+ 11 |
+(11 rows)
+
+SET UXMPP.COORDINATOR_AGGREGATION_STRATEGY TO 'DISABLED';
+-- TEST POLYMORPHIC AGGREGATES FROM HTTPS://GITHUB.COM/UXMPPDATA/UXMPP/ISSUES/2397
+-- WE DO NOT CURRENTLY SUPPORT PSEUDOTYPES FOR TRANSITION TYPES, SO THIS ERRORS FOR NOW
+CREATE OR REPLACE FUNCTION FIRST_AGG(ANYELEMENT, ANYELEMENT)
+RETURNS ANYELEMENT AS $$
+	SELECT CASE WHEN $1 IS NULL THEN $2 ELSE $1 END;
+$$ LANGUAGE SQL STABLE;
+CREATE AGGREGATE FIRSTAGG (
+	SFUNC    = FIRST_AGG,
+	BASETYPE = ANYELEMENT,
+	STYPE    = ANYELEMENT,
+	COMBINEFUNC = FIRST_AGG
+);
+CREATE OR REPLACE FUNCTION LAST_AGG(ANYELEMENT, ANYELEMENT)
+RETURNS ANYELEMENT AS $$
+	SELECT $2;
+$$ LANGUAGE SQL STABLE;
+CREATE AGGREGATE LAST (
+	SFUNC    = LAST_AGG,
+	BASETYPE = ANYELEMENT,
+	STYPE    = ANYELEMENT,
+	COMBINEFUNC = LAST_AGG
+);
+SELECT CREATE_DISTRIBUTED_FUNCTION('FIRSTAGG(ANYELEMENT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.FIRSTAGG is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('LAST(ANYELEMENT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.LAST is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT KEY, FIRSTAGG(VAL ORDER BY ID), LAST(VAL ORDER BY ID)
+FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ERROR:  unsupported aggregate function FIRSTAGG
+-- HOWEVER, GROUP BY ON DISTRIBUTION COLUMN GETS PUSHED DOWN
+SELECT ID, FIRSTAGG(VAL ORDER BY KEY), LAST(VAL ORDER BY KEY)
+FROM AGGDATA GROUP BY ID ORDER BY ID;
+ ID | FIRSTAGG | LAST
+---------------------------------------------------------------------
+  1 |        2 |    2
+  2 |          |
+  3 |        2 |    2
+  4 |        3 |    3
+  5 |        5 |    5
+  6 |        4 |    4
+  7 |          |
+  8 |          |
+  9 |          |
+ 10 |        8 |    8
+ 11 |        0 |    0
+(11 rows)
+
+-- TEST THAT EXPRESSIONS DON'T SLIP PAST. THIS FAILS
+SELECT ID%5, FIRSTAGG(VAL ORDER BY KEY), LAST(VAL ORDER BY KEY)
+FROM AGGDATA GROUP BY ID%5 ORDER BY ID%5;
+ERROR:  unsupported aggregate function FIRSTAGG
+-- TEST AGGREGATE WITH STYPE WHICH IS NOT A BY-VALUE DATUM
+-- ALSO TEST OUR HANDLING OF THE AGGREGATE NOT EXISTING ON WORKERS
+CREATE FUNCTION SUMSTRING_SFUNC(STATE TEXT, X TEXT)
+RETURNS TEXT IMMUTABLE LANGUAGE PLUXSQL AS $$
+BEGIN RETURN (STATE::FLOAT8 + X::FLOAT8)::TEXT;
+END;
+$$;
+CREATE AGGREGATE SUMSTRING(TEXT) (
+	SFUNC = SUMSTRING_SFUNC,
+	STYPE = TEXT,
+	COMBINEFUNC = SUMSTRING_SFUNC,
+	INITCOND = '0'
+);
+-- verify that the aggregate is propagated
+SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%SUMSTRING%';
+ AGGFNOID
+---------------------------------------------------------------------
+ SUMSTRING
+(1 row)
+
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%SUMSTRING%';$$);
+             RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.SUMSTRING)
+ (localhost,57638,t,AGGREGATE_SUPPORT.SUMSTRING)
+(2 rows)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('SUMSTRING(TEXT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.SUMSTRING is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT SUMSTRING(VALF::TEXT) FROM AGGDATA WHERE VALF IS NOT NULL;
+ SUMSTRING
+---------------------------------------------------------------------
+ 1339.59
+(1 row)
+
+-- TEST AGGREGATE WITH STYPE THAT HAS AN EXPANDED READ-WRITE FORM
+CREATE FUNCTION ARRAY_SORT (INT[])
+RETURNS INT[] LANGUAGE SQL AS $$
+    SELECT ARRAY(SELECT UNNEST($1) ORDER BY 1)
+$$;
+CREATE AGGREGATE ARRAY_COLLECT_SORT(EL INT) (
+	SFUNC = ARRAY_APPEND,
+	STYPE = INT[],
+	COMBINEFUNC = ARRAY_CAT,
+	FINALFUNC = ARRAY_SORT,
+	INITCOND = '{}'
+);
+SELECT CREATE_DISTRIBUTED_FUNCTION('ARRAY_COLLECT_SORT(INT)');
+NOTICE:  procedure AGGREGATE_SUPPORT.ARRAY_COLLECT_SORT is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT ARRAY_COLLECT_SORT(VAL) FROM AGGDATA;
+         ARRAY_COLLECT_SORT
+---------------------------------------------------------------------
+ {0,2,2,3,4,5,8,NULL,NULL,NULL,NULL}
+(1 row)
+
+-- TEST MULTIUSER SCENARIO
+CREATE USER NOTSUPER;
+GRANT ALL ON SCHEMA AGGREGATE_SUPPORT TO NOTSUPER;
+GRANT ALL ON ALL TABLES IN SCHEMA AGGREGATE_SUPPORT TO NOTSUPER;
+SELECT 1 FROM RUN_COMMAND_ON_WORKERS($$
+GRANT ALL ON SCHEMA AGGREGATE_SUPPORT TO NOTSUPER;
+GRANT ALL ON ALL TABLES IN SCHEMA AGGREGATE_SUPPORT TO NOTSUPER;
+$$);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+        1
+(2 rows)
+
+SET ROLE NOTSUPER;
+SELECT ARRAY_COLLECT_SORT(VAL) FROM AGGDATA;
+         ARRAY_COLLECT_SORT
+---------------------------------------------------------------------
+ {0,2,2,3,4,5,8,NULL,NULL,NULL,NULL}
+(1 row)
+
+RESET ROLE;
+-- TEST AGGREGATION ON COORDINATOR
+SET UXMPP.COORDINATOR_AGGREGATION_STRATEGY TO 'ROW-GATHER';
+SELECT KEY, FIRSTAGG(VAL ORDER BY ID), LAST(VAL ORDER BY ID)
+FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ KEY | FIRSTAGG | LAST
+---------------------------------------------------------------------
+   1 |        2 |
+   2 |        2 |    5
+   3 |        4 |    4
+   5 |          |
+   6 |          |
+   7 |        8 |    8
+   9 |        0 |    0
+(7 rows)
+
+SELECT KEY, SUM2(DISTINCT VAL), SUM2_STRICT(DISTINCT VAL) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ KEY | SUM2 | SUM2_STRICT
+---------------------------------------------------------------------
+   1 |      |           4
+   2 |   20 |          20
+   3 |    8 |           8
+   5 |      |
+   6 |      |
+   7 |   16 |          16
+   9 |    0 |           0
+(7 rows)
+
+SELECT KEY, SUM2(VAL ORDER BY VALF), SUM2_STRICT(VAL ORDER BY VALF) FROM AGGDATA GROUP BY KEY ORDER BY KEY;
+ KEY | SUM2 | SUM2_STRICT
+---------------------------------------------------------------------
+   1 |      |           4
+   2 |   20 |          20
+   3 |    8 |           8
+   5 |      |
+   6 |      |
+   7 |   16 |          16
+   9 |    0 |           0
+(7 rows)
+
+SELECT STRING_AGG(DISTINCT FLOOR(VAL/2)::TEXT, '|' ORDER BY FLOOR(VAL/2)::TEXT) FROM AGGDATA;
+ STRING_AGG
+---------------------------------------------------------------------
+ 0|1|2|4
+(1 row)
+
+SELECT STRING_AGG(DISTINCT FLOOR(VAL/2)::TEXT, '|' ORDER BY FLOOR(VAL/2)::TEXT) FILTER (WHERE VAL < 5) FROM AGGDATA;
+ STRING_AGG
+---------------------------------------------------------------------
+ 0|1|2
+(1 row)
+
+SELECT MODE() WITHIN GROUP (ORDER BY FLOOR(VAL/2)) FROM AGGDATA;
+ MODE
+---------------------------------------------------------------------
+    1
+(1 row)
+
+SELECT PERCENTILE_CONT(0.5) WITHIN GROUP(ORDER BY VALF) FROM AGGDATA;
+ PERCENTILE_CONT
+---------------------------------------------------------------------
+           8.225
+(1 row)
+
+SELECT KEY, PERCENTILE_CONT(KEY/10.0) WITHIN GROUP(ORDER BY VAL) FROM AGGDATA GROUP BY KEY;
+ KEY | PERCENTILE_CONT
+---------------------------------------------------------------------
+   1 |               2
+   2 |             2.4
+   3 |               4
+   5 |
+   6 |
+   7 |               8
+   9 |               0
+(7 rows)
+
+SELECT ARRAY_AGG(VAL ORDER BY VALF) FROM AGGDATA;
+              ARRAY_AGG
+---------------------------------------------------------------------
+ {0,NULL,2,3,5,2,4,NULL,NULL,8,NULL}
+(1 row)
+
+-- TEST BY USING SOME OTHER NODE TYPES AS ARGUMENTS TO AGG
+SELECT KEY, PERCENTILE_CONT((KEY - (KEY > 4)::INT) / 10.0) WITHIN GROUP(ORDER BY VAL) FROM AGGDATA GROUP BY KEY;
+ KEY | PERCENTILE_CONT
+---------------------------------------------------------------------
+   1 |               2
+   2 |             2.4
+   3 |               4
+   5 |
+   6 |
+   7 |               8
+   9 |               0
+(7 rows)
+
+-- TEST TRANSFORMSUBQUERYNODE
+SELECT * FROM (
+    SELECT KEY, MODE() WITHIN GROUP (ORDER BY FLOOR(AGG1.VAL/2)) M FROM AGGDATA AGG1
+    GROUP BY KEY
+) SUBQ ORDER BY 2, 1 LIMIT 5;
+ KEY | M
+---------------------------------------------------------------------
+   9 | 0
+   1 | 1
+   2 | 1
+   3 | 2
+   7 | 4
+(5 rows)
+
+SELECT * FROM (
+    SELECT KEY K, AVG(DISTINCT FLOOR(AGG1.VAL/2)) M FROM AGGDATA AGG1
+    GROUP BY KEY
+) SUBQ
+ORDER BY K,M;
+ K |  M
+---------------------------------------------------------------------
+ 1 |   1
+ 2 | 1.5
+ 3 |   2
+ 5 |
+ 6 |
+ 7 |   4
+ 9 |   0
+(7 rows)
+
+-- TEST TRANSFORMSSUBQUERYNODE WITH GROUP BY NOT IN FROM (FAILED IN PAST)
+SELECT COUNT(*) FROM (
+    SELECT AVG(DISTINCT FLOOR(AGG1.VAL/2)) M FROM AGGDATA AGG1
+    GROUP BY KEY
+) SUBQ;
+ COUNT
+---------------------------------------------------------------------
+     7
+(1 row)
+
+SELECT KEY, COUNT(DISTINCT AGGDATA)
+FROM AGGDATA GROUP BY KEY ORDER BY 1, 2;
+ KEY | COUNT
+---------------------------------------------------------------------
+   1 |     2
+   2 |     3
+   3 |     1
+   5 |     1
+   6 |     2
+   7 |     1
+   9 |     1
+(7 rows)
+
+-- GROUPING PARSES TO GROUPINGFUNC, DISTINCT FROM AGGREF
+-- THESE THREE QUERIES REPRESENT EDGE CASES IMPLEMENTATION WOULD HAVE TO CONSIDER
+-- FOR NOW WE ERROR OUT OF ALL THREE
+SELECT GROUPING(ID)
+FROM AGGDATA GROUP BY ID ORDER BY 1 LIMIT 3;
+ERROR:  could not run distributed query with GROUPING
+HINT:  Consider using an equality filter on the distributed table's partition column.
+SELECT KEY, GROUPING(VAL)
+FROM AGGDATA GROUP BY KEY, VAL ORDER BY 1, 2;
+ERROR:  could not run distributed query with GROUPING
+HINT:  Consider using an equality filter on the distributed table's partition column.
+SELECT KEY, GROUPING(VAL), SUM(DISTINCT VALF)
+FROM AGGDATA GROUP BY KEY, VAL ORDER BY 1, 2;
+ERROR:  could not run distributed query with GROUPING
+HINT:  Consider using an equality filter on the distributed table's partition column.
+-- TEST HTTPS://GITHUB.COM/UXMPPDATA/UXMPP/ISSUES/3328
+CREATE TABLE NULLTABLE(ID INT);
+INSERT INTO NULLTABLE VALUES (0);
+-- THESE CASES ARE NOT TYPE CORRECT
+SELECT UX_CATALOG.WORKER_PARTIAL_AGG('STRING_AGG(TEXT,TEXT)'::REGPROCEDURE, ID) FROM NULLTABLE;
+ERROR:  worker_partial_agg_sfunc could not confirm type correctness
+SELECT UX_CATALOG.WORKER_PARTIAL_AGG('SUM(INT8)'::REGPROCEDURE, ID) FROM NULLTABLE;
+ERROR:  worker_partial_agg_sfunc could not confirm type correctness
+SELECT UX_CATALOG.COORD_COMBINE_AGG('SUM(FLOAT8)'::REGPROCEDURE, ID::TEXT::CSTRING, NULL::TEXT) FROM NULLTABLE;
+ERROR:  coord_combine_agg_ffunc could not confirm type correctness
+SELECT UX_CATALOG.COORD_COMBINE_AGG('AVG(FLOAT8)'::REGPROCEDURE, ARRAY[ID,ID,ID]::TEXT::CSTRING, NULL::TEXT) FROM NULLTABLE;
+ERROR:  coord_combine_agg_ffunc could not confirm type correctness
+-- THESE CASES ARE TYPE CORRECT
+SELECT UX_CATALOG.WORKER_PARTIAL_AGG('SUM(INT)'::REGPROCEDURE, ID) FROM NULLTABLE;
+ WORKER_PARTIAL_AGG
+---------------------------------------------------------------------
+ 0
+(1 row)
+
+SELECT UX_CATALOG.COORD_COMBINE_AGG('SUM(FLOAT8)'::REGPROCEDURE, ID::TEXT::CSTRING, NULL::FLOAT8) FROM NULLTABLE;
+ COORD_COMBINE_AGG
+---------------------------------------------------------------------
+                 0
+(1 row)
+
+SELECT UX_CATALOG.COORD_COMBINE_AGG('AVG(FLOAT8)'::REGPROCEDURE, ARRAY[ID,ID,ID]::TEXT::CSTRING, NULL::FLOAT8) FROM NULLTABLE;
+ COORD_COMBINE_AGG
+---------------------------------------------------------------------
+
+(1 row)
+
+-- TEST THAT WE DON'T CRASH WITH EMPTY RESULTSET
+-- SEE HTTPS://GITHUB.COM/UXMPPDATA/UXMPP/ISSUES/3953
+CREATE TABLE T1 (A INT PRIMARY KEY, B INT);
+CREATE TABLE T2 (A INT PRIMARY KEY, B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('T1','A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT 'FOO' AS FOO, COUNT(DISTINCT B) FROM T1;
+ FOO | COUNT
+---------------------------------------------------------------------
+ FOO |     0
+(1 row)
+
+SELECT 'FOO' AS FOO, COUNT(DISTINCT B) FROM T2;
+ FOO | COUNT
+---------------------------------------------------------------------
+ FOO |     0
+(1 row)
+
+SELECT 'FOO' AS FOO, STRING_AGG(DISTINCT A::CHARACTER VARYING, ',') FROM T1;
+ FOO | STRING_AGG
+---------------------------------------------------------------------
+ FOO |
+(1 row)
+
+SELECT 'FOO' AS FOO, STRING_AGG(DISTINCT A::CHARACTER VARYING, ',') FROM T2;
+ FOO | STRING_AGG
+---------------------------------------------------------------------
+ FOO |
+(1 row)
+
+CREATE OR REPLACE FUNCTION CONST_FUNCTION(INT)
+RETURNS INT STABLE
+LANGUAGE PLUXSQL
+AS $FUNCTION$
+BEGIN
+RAISE NOTICE 'STABLE_FN CALLED';
+RETURN 1;
+END;
+$FUNCTION$;
+CREATE OR REPLACE FUNCTION SQUARE_FUNC_STABLE(INT)
+RETURNS INT STABLE
+LANGUAGE PLUXSQL
+AS $FUNCTION$
+BEGIN
+RETURN $1 * $1;
+END;
+$FUNCTION$;
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION SQUARE_FUNC(INT)
+RETURNS INT
+LANGUAGE PLUXSQL
+AS $FUNCTION$
+BEGIN
+RETURN $1 * $1;
+END;
+$FUNCTION$;
+RESET uxmpp.enable_metadata_sync;
+SELECT CONST_FUNCTION(1), STRING_AGG(A::CHARACTER, ',') FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ CONST_FUNCTION | STRING_AGG
+---------------------------------------------------------------------
+              1 |
+(1 row)
+
+SELECT CONST_FUNCTION(1), COUNT(B) FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ CONST_FUNCTION | COUNT
+---------------------------------------------------------------------
+              1 |     0
+(1 row)
+
+SELECT CONST_FUNCTION(1), COUNT(B), 10 FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ CONST_FUNCTION | COUNT | ?COLUMN?
+---------------------------------------------------------------------
+              1 |     0 |       10
+(1 row)
+
+SELECT CONST_FUNCTION(1), COUNT(B), CONST_FUNCTION(10) FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ CONST_FUNCTION | COUNT | CONST_FUNCTION
+---------------------------------------------------------------------
+              1 |     0 |              1
+(1 row)
+
+SELECT SQUARE_FUNC(5), STRING_AGG(A::CHARACTER, ','),CONST_FUNCTION(1) FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ SQUARE_FUNC | STRING_AGG | CONST_FUNCTION
+---------------------------------------------------------------------
+          25 |            |              1
+(1 row)
+
+SELECT SQUARE_FUNC_STABLE(5), STRING_AGG(A::CHARACTER, ','),CONST_FUNCTION(1) FROM T1;
+NOTICE:  STABLE_FN CALLED
+CONTEXT:  PL/uxSQL function CONST_FUNCTION(INTEGER) line XX at RAISE
+ SQUARE_FUNC_STABLE | STRING_AGG | CONST_FUNCTION
+---------------------------------------------------------------------
+                 25 |            |              1
+(1 row)
+
+-- THIS WILL ERROR SINCE THE EXPRESSION WILL BE
+-- PUSHED DOWN (GROUP BY) AND THE FUNCTION DOESN'T EXIST ON WORKERS
+SELECT SQUARE_FUNC(5), A FROM T1 GROUP BY A;
+ERROR:  function AGGREGATE_SUPPORT.SQUARE_FUNC(INTEGER) does not exist
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+CONTEXT:  while executing command on localhost:xxxxx
+-- THIS WILL ERROR SINCE IT HAS GROUP BY EVEN THOUGH THERE IS AN AGGREGATION
+-- THE EXPRESSION WILL BE PUSHED DOWN.
+SELECT SQUARE_FUNC(5), A, COUNT(A) FROM T1 GROUP BY A;
+ERROR:  function AGGREGATE_SUPPORT.SQUARE_FUNC(INTEGER) does not exist
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+CONTEXT:  while executing command on localhost:xxxxx
+-- TEST THE CASES WHERE THE WORKER AGG EXEC. RETURNS NO TUPLES.
+CREATE TABLE DIST_TABLE (DIST_COL INT, AGG_COL NUMERIC);
+SELECT CREATE_DISTRIBUTED_TABLE('DIST_TABLE', 'DIST_COL');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE REF_TABLE (INT_COL INT);
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT PERCENTILE_DISC(.25) WITHIN GROUP (ORDER BY AGG_COL)
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT PERCENTILE_DISC(.25) WITHIN GROUP (ORDER BY AGG_COL)
+FROM (SELECT *, RANDOM() FROM DIST_TABLE) A;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT PERCENTILE_DISC((2 > RANDOM())::INT::NUMERIC / 10) WITHIN GROUP (ORDER BY AGG_COL)
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT SUM(COALESCE(AGG_COL, 3))
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ SUM
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT AVG(COALESCE(AGG_COL, 10))
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ AVG
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO DIST_TABLE VALUES (2, 11.2), (3, NULL), (6, 3.22), (3, 4.23), (5, 5.25), (4, 63.4), (75, NULL), (80, NULL), (96, NULL), (8, 1078), (0, 1.19);
+-- RUN THE SAME QUERIES AFTER LOADING SOME DATA
+SELECT PERCENTILE_DISC(.25) WITHIN GROUP (ORDER BY AGG_COL)
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+            3.22
+(1 row)
+
+SELECT PERCENTILE_DISC(.25) WITHIN GROUP (ORDER BY AGG_COL)
+FROM (SELECT *, RANDOM() FROM DIST_TABLE) A;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+            3.22
+(1 row)
+
+SELECT PERCENTILE_DISC((2 > RANDOM())::INT::NUMERIC / 10) WITHIN GROUP (ORDER BY AGG_COL)
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ PERCENTILE_DISC
+---------------------------------------------------------------------
+            1.19
+(1 row)
+
+SELECT FLOOR(SUM(COALESCE(AGG_COL, 3)))
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ FLOOR
+---------------------------------------------------------------------
+  1178
+(1 row)
+
+SELECT FLOOR(AVG(COALESCE(AGG_COL, 10)))
+FROM DIST_TABLE
+LEFT JOIN REF_TABLE ON TRUE;
+ FLOOR
+---------------------------------------------------------------------
+   109
+(1 row)
+
+-- TRY CREATEING AGGREGATE HAVING NON-DISTRIBUTABLE DEPENDENCY TYPE
+CREATE TABLE DUMMY_TBL (A INT);
+CREATE FUNCTION DUMMY_FNC(A DUMMY_TBL, D DOUBLE PRECISION) RETURNS DUMMY_TBL
+    AS $$SELECT 1;$$ LANGUAGE SQL;
+WARNING:  "function DUMMY_FNC(DUMMY_TBL,DOUBLE PRECISION)" has dependency to "table DUMMY_TBL" that is not in UXmpp' metadata
+DETAIL:  "function DUMMY_FNC(DUMMY_TBL,DOUBLE PRECISION)" will be created only locally
+HINT:  Distribute "table DUMMY_TBL" first to distribute "function DUMMY_FNC(DUMMY_TBL,DOUBLE PRECISION)"
+-- SHOULD GIVE WARNING AND CREATE AGGREGATE LOCAL ONLY
+CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=DUMMY_TBL, SFUNC=DUMMY_FNC);
+WARNING:  "function DEPENDENT_AGG(DOUBLE PRECISION)" has dependency to "table DUMMY_TBL" that is not in UXmpp' metadata
+DETAIL:  "function DEPENDENT_AGG(DOUBLE PRECISION)" will be created only locally
+HINT:  Distribute "table DUMMY_TBL" first to distribute "function DEPENDENT_AGG(DOUBLE PRECISION)"
+-- CLEAR AND TRY AGAIN WITH DISTRIBUTED TABLE
+DROP TABLE DUMMY_TBL CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to function DUMMY_FNC(DUMMY_TBL,DOUBLE PRECISION)
+drop cascades to function DEPENDENT_AGG(DOUBLE PRECISION)
+CREATE TABLE DUMMY_TBL (A INT);
+SELECT CREATE_DISTRIBUTED_TABLE('DUMMY_TBL','A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION DUMMY_FNC(A DUMMY_TBL, D DOUBLE PRECISION) RETURNS DUMMY_TBL
+    AS $$SELECT 1;$$ LANGUAGE SQL;
+-- TEST IN TX BLOCK
+-- SHOULDN'T DISTRIBUTE, AS UXMPP.CREATE_OBJECT_PROPAGATION IS SET TO DEFERRED
+BEGIN;
+SET LOCAL UXMPP.CREATE_OBJECT_PROPAGATION TO DEFERRED;
+CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=DUMMY_TBL, SFUNC=DUMMY_FNC);
+COMMIT;
+-- VERIFY NOT DISTRIBUTED
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%DEPENDENT_AGG%';$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,"")
+ (localhost,57638,t,"")
+(2 rows)
+
+DROP AGGREGATE DEPENDENT_AGG ( DOUBLE PRECISION);
+-- NOW TRY WITH CREATE_OBJECT_PROPAGATION = IMMEDIATE
+SET UXMPP.CREATE_OBJECT_PROPAGATION TO IMMEDIATE;
+-- SHOULD DISTRIBUTE, AS UXMPP.CREATE_OBJECT_PROPAGATION IS SET TO IMMEDIATE
+-- WILL SWITCH TO SEQUENTIAL MODE
+BEGIN;
+CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=DUMMY_TBL, SFUNC=DUMMY_FNC);
+COMMIT;
+-- VERIFY DISTRIBUTED
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%DEPENDENT_AGG%';$$);
+               RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+ (localhost,57638,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+(2 rows)
+
+DROP AGGREGATE DEPENDENT_AGG ( DOUBLE PRECISION);
+-- NOW TRY WITH CREATE_OBJECT_PROPAGATION = AUTOMATIC
+SET UXMPP.CREATE_OBJECT_PROPAGATION TO AUTOMATIC;
+-- SHOULD DISTRIBUTE, AS UXMPP.CREATE_OBJECT_PROPAGATION IS SET TO AUTOMATIC
+-- WILL SWITCH TO SEQUENTIAL MODE
+BEGIN;
+CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=DUMMY_TBL, SFUNC=DUMMY_FNC);
+COMMIT;
+-- VERIFY DISTRIBUTED
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%DEPENDENT_AGG%';$$);
+               RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+ (localhost,57638,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+(2 rows)
+
+-- VERIFY THAT THE AGGREGATE IS ADDED INTO UX_DIST_OBJECT, ON EACH WORKER
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_DIST_OBJECT WHERE OBJID = 'AGGREGATE_SUPPORT.DEPENDENT_AGG'::REGPROC;$$);
+ RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,1)
+ (localhost,57638,t,1)
+(2 rows)
+
+RESET UXMPP.CREATE_OBJECT_PROPAGATION;
+-- DROP AND TEST OUTSIDE OF TX BLOCK
+DROP AGGREGATE DEPENDENT_AGG (FLOAT8);
+-- VERIFY THAT THE AGGREGATE IS REMOVED FROM UX_DIST_OBJECT, ON EACH WORKER
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT COUNT(*) FROM UX_CATALOG.UX_DIST_OBJECT WHERE OBJID = 'AGGREGATE_SUPPORT.DEPENDENT_AGG'::REGPROC;$$);
+                                  RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,f,"ERROR:  function ""AGGREGATE_SUPPORT.DEPENDENT_AGG"" does not exist")
+ (localhost,57638,f,"ERROR:  function ""AGGREGATE_SUPPORT.DEPENDENT_AGG"" does not exist")
+(2 rows)
+
+CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=DUMMY_TBL, SFUNC=DUMMY_FNC);
+--VERIFY
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%DEPENDENT_AGG%';$$);
+               RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+ (localhost,57638,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+(2 rows)
+
+DROP TABLE DUMMY_TBL CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to function DUMMY_FNC(DUMMY_TBL,DOUBLE PRECISION)
+drop cascades to function DEPENDENT_AGG(DOUBLE PRECISION)
+-- SHOW THAT POLYMORPHIC AGGREGATES WITH ZERO-ARGUMENT WORKS
+CREATE FUNCTION STFNP_ZERO_ARG(INT[]) RETURNS INT[] AS
+'SELECT $1' LANGUAGE SQL;
+CREATE FUNCTION FFP_ZERO_ARG(ANYARRAY) RETURNS ANYARRAY AS
+'SELECT $1' LANGUAGE SQL;
+CREATE AGGREGATE ZERO_ARG_AGG(*) (SFUNC = STFNP_ZERO_ARG, STYPE = INT4[],
+  FINALFUNC = FFP_ZERO_ARG, INITCOND = '{}');
+CREATE TABLE ZERO_ARG_AGG_TABLE(F1 INT, F2 INT[]);
+SELECT CREATE_DISTRIBUTED_TABLE('ZERO_ARG_AGG_TABLE','F1');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO ZERO_ARG_AGG_TABLE VALUES(1, ARRAY[1]);
+INSERT INTO ZERO_ARG_AGG_TABLE VALUES(1, ARRAY[11]);
+SELECT ZERO_ARG_AGG(*) FROM ZERO_ARG_AGG_TABLE;
+ ZERO_ARG_AGG
+---------------------------------------------------------------------
+ {}
+(1 row)
+
+-- SHOW THAT AFTER DROPPING A TABLE ON WHICH FUNCTIONS AND AGGREGATES DEPENDING ON
+-- UX_DIST_OBJECT IS CONSISTENT ON COORDINATOR AND WORKER NODE.
+SELECT UX_IDENTIFY_OBJECT_AS_ADDRESS(CLASSID, OBJID, OBJSUBID)::TEXT
+FROM UX_CATALOG.UX_DIST_OBJECT
+    EXCEPT
+SELECT UNNEST(RESULT::TEXT[]) AS UNNESTED_RESULT
+FROM RUN_COMMAND_ON_WORKERS($$SELECT ARRAY_AGG(UX_IDENTIFY_OBJECT_AS_ADDRESS(CLASSID, OBJID, OBJSUBID)) FROM UX_CATALOG.UX_DIST_OBJECT$$);
+ UX_IDENTIFY_OBJECT_AS_ADDRESS
+---------------------------------------------------------------------
+(0 rows)
+
+SET UXMPP.CREATE_OBJECT_PROPAGATION TO AUTOMATIC;
+BEGIN;
+    CREATE TYPE TYP1 AS (A INT);
+    CREATE OR REPLACE FUNCTION FNAGG(A TYP1, D DOUBLE PRECISION) RETURNS TYP1 AS $$SELECT 1;$$LANGUAGE SQL;
+    CREATE AGGREGATE DEPENDENT_AGG (FLOAT8) (STYPE=TYP1, SFUNC=FNAGG);
+COMMIT;
+RESET UXMPP.CREATE_OBJECT_PROPAGATION;
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%DEPENDENT_AGG%';$$);
+               RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+ (localhost,57638,t,AGGREGATE_SUPPORT.DEPENDENT_AGG)
+(2 rows)
+
+CREATE AGGREGATE NEWAVG (
+   SFUNC = INT4_AVG_ACCUM, BASETYPE = INT4, STYPE = _INT8,
+   FINALFUNC = INT8_AVG,
+   INITCOND1 = '{0,0}'
+);
+SELECT RUN_COMMAND_ON_WORKERS($$SELECT AGGFNOID FROM UX_AGGREGATE WHERE AGGFNOID::TEXT LIKE '%NEWAVG%';$$);
+            RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,AGGREGATE_SUPPORT.NEWAVG)
+ (localhost,57638,t,AGGREGATE_SUPPORT.NEWAVG)
+(2 rows)
+
+SET CLIENT_MIN_MESSAGES TO ERROR;
+DROP SCHEMA AGGREGATE_SUPPORT CASCADE;

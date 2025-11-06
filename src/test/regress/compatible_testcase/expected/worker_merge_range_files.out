@@ -1,0 +1,50 @@
+--
+-- WORKER_MERGE_RANGE_FILES
+--
+\set JOBID 201010
+\set TASKID 101101
+\set TASK_TABLE_NAME PUBLIC.TASK_101101
+\set SELECT_ALL 'SELECT *'
+-- TASKID DETERMINES OUR DEPENDENCY ON RANGE PARTITIONED FILES. WE TAKE THESE
+-- FILES, AND MERGE THEM IN A TASK TABLE. WE ALSO PASS THE COLUMN NAMES AND
+-- COLUMN TYPES THAT ARE USED TO CREATE THE TASK TABLE.
+SELECT WORKER_MERGE_FILES_INTO_TABLE(:JOBID, :TASKID,
+       ARRAY['ORDERKEY', 'PARTKEY', 'SUPPKEY', 'LINENUMBER', 'QUANTITY', 'EXTENDEDPRICE',
+             'DISCOUNT', 'TAX', 'RETURNFLAG', 'LINESTATUS', 'SHIPDATE', 'COMMITDATE',
+	     'RECEIPTDATE', 'SHIPINSTRUCT', 'SHIPMODE', 'COMMENT']::_TEXT,
+       ARRAY['BIGINT', 'INTEGER', 'INTEGER', 'INTEGER', 'DECIMAL(15, 2)', 'DECIMAL(15, 2)',
+             'DECIMAL(15, 2)', 'DECIMAL(15, 2)', 'CHAR(1)', 'CHAR(1)', 'DATE', 'DATE',
+	     'DATE', 'CHAR(25)', 'CHAR(10)', 'VARCHAR(44)']::_TEXT);
+ WORKER_MERGE_FILES_INTO_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- WE FIRST COUNT ELEMENTS FROM THE MERGED TABLE AND THE ORIGINAL TABLE WE RANGE
+-- PARTITIONED. WE THEN COMPUTE THE DIFFERENCE OF THESE TWO TABLES.
+SELECT COUNT(*) FROM :TASK_TABLE_NAME;
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM;
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+SELECT COUNT(*) AS DIFF_LHS FROM ( :SELECT_ALL FROM :TASK_TABLE_NAME EXCEPT ALL
+       		   	    	   :SELECT_ALL FROM LINEITEM ) DIFF;
+ DIFF_LHS
+---------------------------------------------------------------------
+        0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_RHS FROM ( :SELECT_ALL FROM LINEITEM EXCEPT ALL
+       		   	    	   :SELECT_ALL FROM :TASK_TABLE_NAME ) DIFF;
+ DIFF_RHS
+---------------------------------------------------------------------
+        0
+(1 row)
+

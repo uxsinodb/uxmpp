@@ -1,0 +1,13 @@
+-- run this test only when old uxmpp version is earlier than 10.0
+\set upgrade_test_old_uxmpp_version `echo "$UXMPP_OLD_VERSION"`
+SELECT substring(:'upgrade_test_old_uxmpp_version', 'v(\d+)\.\d+\.\d+')::int < 10
+AS upgrade_test_old_uxmpp_version_lt_10_0;
+ upgrade_test_old_uxmpp_version_lt_10_0
+---------------------------------------------------------------------
+ f
+(1 row)
+
+\gset
+\if :upgrade_test_old_uxmpp_version_lt_10_0
+\else
+\q

@@ -1,0 +1,407 @@
+--
+-- MULTI_ORDERBY_LIMIT_PUSHDOWN
+--
+-- ORDER BY PUSHDOWN WITH AGGREGATES
+-- TESTS ORDER BY WHEN PUSHING DOWN ORDER BY CLAUSES INCLUDING AGGREGATE
+-- AGGREGATE EXPRESSIONS.
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY AVG(VALUE_1) DESC
+LIMIT 5;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       1 | 3.2857142857142857
+       4 | 2.7391304347826087
+       5 | 2.6538461538461538
+       3 | 2.3529411764705882
+       2 | 2.3333333333333333
+(5 rows)
+
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY AVG(VALUE_1) DESC
+LIMIT 1;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       1 | 3.2857142857142857
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY AVG(VALUE_1) DESC
+LIMIT 1;
+                                      QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.AVG DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (AVG(VALUE_1)) DESC
+                                 ->  HashAggregate
+                                       Group Key: USER_ID
+                                       ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE
+(14 rows)
+
+SELECT USER_ID, AVG(VALUE_1) + 1
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY AVG(VALUE_1) + 1 DESC
+LIMIT 1;
+ USER_ID |      ?COLUMN?
+---------------------------------------------------------------------
+       1 | 4.2857142857142857
+(1 row)
+
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY AVG(VALUE_1) + 1 DESC
+LIMIT 1;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       1 | 3.2857142857142857
+(1 row)
+
+SELECT USER_ID, AVG(VALUE_1) + SUM(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC
+LIMIT 1;
+ USER_ID |      ?COLUMN?
+---------------------------------------------------------------------
+       5 | 65.6538461538461538
+(1 row)
+
+SELECT USER_ID, AVG(VALUE_1) + COUNT(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC;
+ USER_ID |      ?COLUMN?
+---------------------------------------------------------------------
+       5 | 28.6538461538461538
+       4 | 25.7391304347826087
+       2 | 20.3333333333333333
+       3 | 19.3529411764705882
+       6 | 12.1000000000000000
+       1 | 10.2857142857142857
+(6 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT USER_ID, AVG(VALUE_1) + COUNT(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC;
+                             QUERY PLAN
+---------------------------------------------------------------------
+ Sort
+   Sort Key: REMOTE_SCAN."?COLUMN?" DESC
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 4
+         Tasks Shown: One of 4
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  HashAggregate
+                     Group Key: USER_ID
+                     ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE
+(10 rows)
+
+SELECT USER_ID, AVG(VALUE_1) + COUNT(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC
+LIMIT 1;
+ USER_ID |      ?COLUMN?
+---------------------------------------------------------------------
+       5 | 28.6538461538461538
+(1 row)
+
+SELECT USER_ID, SUM(VALUE_1) + SUM(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC
+LIMIT 1;
+ USER_ID | ?COLUMN?
+---------------------------------------------------------------------
+       5 |      132
+(1 row)
+
+SELECT USER_ID, SUM(VALUE_1) + SUM(VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY SUM(VALUE_2)  DESC
+LIMIT 1;
+ USER_ID | ?COLUMN?
+---------------------------------------------------------------------
+       5 |      132
+(1 row)
+
+SELECT USER_ID, (100 / MAX(VALUE_1))
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC, 1 DESC
+LIMIT 2;
+ USER_ID | ?COLUMN?
+---------------------------------------------------------------------
+       2 |       25
+       6 |       20
+(2 rows)
+
+SELECT USER_ID, (100 / (1 + MIN(VALUE_1)))
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC, 1
+LIMIT 2;
+ USER_ID | ?COLUMN?
+---------------------------------------------------------------------
+       2 |      100
+       3 |      100
+(2 rows)
+
+SELECT USER_ID, SUM(VALUE_1 + VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC
+LIMIT 2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       5 | 132
+       4 | 113
+(2 rows)
+
+SELECT USER_ID, 10000 / (SUM(VALUE_1 + VALUE_2))
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY 2  DESC
+LIMIT 2;
+ USER_ID | ?COLUMN?
+---------------------------------------------------------------------
+       6 |      238
+       1 |      232
+(2 rows)
+
+SELECT USER_ID, SUM(VALUE_1 + VALUE_2)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY (10000 / (SUM(VALUE_1 + VALUE_2)))  DESC
+LIMIT 2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       6 |  42
+       1 |  43
+(2 rows)
+
+SELECT USER_ID
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY (10000 / (SUM(VALUE_1 + VALUE_2)))  DESC
+LIMIT 2;
+ USER_ID
+---------------------------------------------------------------------
+       6
+       1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT USER_ID
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY (10000 / (SUM(VALUE_1 + VALUE_2)))  DESC
+LIMIT 2;
+                                      QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.WORKER_COLUMN_2 DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: ((10000 / SUM((VALUE_1 + VALUE_2)))) DESC
+                                 ->  HashAggregate
+                                       Group Key: USER_ID
+                                       ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE
+(14 rows)
+
+SELECT 10000 / (SUM(VALUE_1 + VALUE_2))
+FROM USERS_TABLE
+ORDER BY 1 DESC
+LIMIT 2;
+ ?COLUMN?
+---------------------------------------------------------------------
+       19
+(1 row)
+
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY USER_ID * AVG(VALUE_1) DESC
+LIMIT 2;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       5 | 2.6538461538461538
+       6 | 2.1000000000000000
+(2 rows)
+
+SELECT USER_ID, AVG(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY USER_ID * AVG(VALUE_1 + VALUE_2) DESC
+LIMIT 2;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       5 | 2.6538461538461538
+       6 | 2.1000000000000000
+(2 rows)
+
+SELECT USER_ID
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY SUM(VALUE_1) DESC
+LIMIT 2;
+ USER_ID
+---------------------------------------------------------------------
+       5
+       4
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT USER_ID
+FROM USERS_TABLE
+GROUP BY USER_ID
+ORDER BY SUM(VALUE_1) DESC
+LIMIT 2;
+                                      QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.WORKER_COLUMN_2 DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM(VALUE_1)) DESC
+                                 ->  HashAggregate
+                                       Group Key: USER_ID
+                                       ->  Seq Scan on USERS_TABLE_1400256 USERS_TABLE
+(14 rows)
+
+SELECT UT.USER_ID, AVG(UT.VALUE_2)
+FROM USERS_TABLE UT, EVENTS_TABLE ET
+WHERE UT.USER_ID = ET.USER_ID AND ET.VALUE_2 < 5
+GROUP BY UT.USER_ID
+ORDER BY MAX(ET.TIME), AVG(UT.VALUE_1)
+LIMIT 5;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       6 | 2.1000000000000000
+       2 | 2.7777777777777778
+       5 | 2.4230769230769231
+       3 | 3.2352941176470588
+       4 | 2.1739130434782609
+(5 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT UT.USER_ID, AVG(UT.VALUE_2)
+FROM USERS_TABLE UT, EVENTS_TABLE ET
+WHERE UT.USER_ID = ET.USER_ID AND ET.VALUE_2 < 5
+GROUP BY UT.USER_ID
+ORDER BY MAX(ET.TIME), AVG(UT.VALUE_1)
+LIMIT 5;
+                                        QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.WORKER_COLUMN_3, REMOTE_SCAN.WORKER_COLUMN_4
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (MAX(ET."TIME")), (AVG(UT.VALUE_1))
+                                 ->  HashAggregate
+                                       Group Key: UT.USER_ID
+                                       ->  Hash Join
+                                             Hash Cond: (UT.USER_ID = ET.USER_ID)
+                                             ->  Seq Scan on USERS_TABLE_1400256 UT
+                                             ->  Hash
+                                                   ->  Seq Scan on EVENTS_TABLE_1400260 ET
+                                                         Filter: (VALUE_2 < 5)
+(19 rows)
+
+SELECT UT.USER_ID, AVG(ET.VALUE_2)
+FROM USERS_TABLE UT, EVENTS_TABLE ET
+WHERE UT.USER_ID = ET.USER_ID AND ET.VALUE_2 < 5
+GROUP BY UT.USER_ID
+ORDER BY AVG(UT.VALUE_2) DESC, AVG(ET.VALUE_2)
+LIMIT 5;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       3 | 1.8947368421052632
+       1 | 2.4615384615384615
+       2 | 2.0000000000000000
+       5 | 2.2142857142857143
+       4 | 2.0666666666666667
+(5 rows)
+
+SELECT UT.USER_ID, COUNT(DISTINCT UT.VALUE_2)
+FROM USERS_TABLE UT, EVENTS_TABLE ET
+WHERE UT.USER_ID = ET.USER_ID AND ET.VALUE_2 < 5
+GROUP BY UT.USER_ID
+ORDER BY 2, AVG(UT.VALUE_1), 1 DESC
+LIMIT 2;
+ USER_ID | COUNT
+---------------------------------------------------------------------
+       1 |     4
+       6 |     5
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT UT.USER_ID, COUNT(DISTINCT UT.VALUE_2)
+FROM USERS_TABLE UT, EVENTS_TABLE ET
+WHERE UT.USER_ID = ET.USER_ID AND ET.VALUE_2 < 5
+GROUP BY UT.USER_ID
+ORDER BY 2, AVG(UT.VALUE_1), 1 DESC
+LIMIT 5;
+                                                 QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.COUNT, REMOTE_SCAN.WORKER_COLUMN_3, REMOTE_SCAN.USER_ID DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (COUNT(DISTINCT UT.VALUE_2)), (AVG(UT.VALUE_1)), UT.USER_ID DESC
+                                 ->  GroupAggregate
+                                       Group Key: UT.USER_ID
+                                       ->  Sort
+                                             Sort Key: UT.USER_ID DESC
+                                             ->  Hash Join
+                                                   Hash Cond: (UT.USER_ID = ET.USER_ID)
+                                                   ->  Seq Scan on USERS_TABLE_1400256 UT
+                                                   ->  Hash
+                                                         ->  Seq Scan on EVENTS_TABLE_1400260 ET
+                                                               Filter: (VALUE_2 < 5)
+(21 rows)
+

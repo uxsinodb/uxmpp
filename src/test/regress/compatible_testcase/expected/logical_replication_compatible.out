@@ -1,0 +1,190 @@
+SET uxmpp.next_shard_id TO 6830000;
+CREATE SCHEMA logical_replication;
+SET search_path TO logical_replication;
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE TABLE dist (
+    id bigserial PRIMARY KEY
+);
+SELECT oid AS uxdb_oid FROM ux_roles where rolname = 'UXDB' \gset
+SELECT create_distributed_table('DIST', 'ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO dist SELECT generate_series(1, 100);
+SELECT 1 from uxmpp_add_node('localhost', :MASTER_PORT, groupId := 0);
+NOTICE:  localhost:57636 is the coordinator and already contains metadata, skipping syncing the metadata
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+-- Create a publiction and subscription (including replication slot) manually.
+-- This allows us to test the cleanup logic at the start of the shard move.
+\c - - - :WORKER_1_PORT
+SET search_path TO logical_replication;
+CREATE PUBLICATION uxmpp_shard_move_publication_:UXDB_OID FOR TABLE dist_6830000;
+\c - - - :MASTER_PORT
+SET search_path TO logical_replication;
+CREATE TABLE dist_6830000(
+    id bigserial PRIMARY KEY
+);
+\set connection_string '\'user=uxdb host=localhost port=' :WORKER_1_PORT ' dbname=regression\''
+CREATE SUBSCRIPTION UXMPP_SHARD_MOVE_SUBSCRIPTION_:UXDB_OID
+    CONNECTION :connection_string
+    PUBLICATION uxmpp_shard_move_publication_:UXDB_OID
+    WITH (enabled=false, slot_name=uxmpp_shard_move_slot_:UXDB_OID);
+NOTICE:  created replication slot "UXMPP_SHARD_MOVE_SLOT_10" on publisher
+SELECT count(*) from ux_subscription;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) from ux_publication;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_replication_slots;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM dist;
+ COUNT 
+-------
+   100
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO logical_replication;
+SELECT count(*) from ux_subscription;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_publication;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) from ux_replication_slots;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM dist;
+ COUNT 
+-------
+   100
+(1 row)
+
+\c - - - :MASTER_PORT
+SET search_path TO logical_replication;
+select uxmpp_move_shard_placement(6830002, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+SELECT uxmpp_remove_node('localhost', :MASTER_PORT);
+ UXMPP_REMOVE_NODE 
+-------------------
+ 
+(1 row)
+
+-- the subscription is still there, as there is no cleanup record for it
+-- we have created it manually
+SELECT count(*) from ux_subscription;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) from ux_publication;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_replication_slots;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from dist;
+ COUNT 
+-------
+   100
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO logical_replication;
+-- the publication and repslot are still there, as there are no cleanup records for them
+-- we have created them manually
+SELECT count(*) from ux_subscription;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_publication;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) from ux_replication_slots;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) from dist;
+ COUNT 
+-------
+   100
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SET search_path TO logical_replication;
+SELECT count(*) from ux_subscription;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_publication;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from ux_replication_slots;
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT count(*) from dist;
+ COUNT 
+-------
+   100
+(1 row)
+
+\c - - - :MASTER_PORT
+SET search_path TO logical_replication;
+SET client_min_messages TO WARNING;
+ALTER SUBSCRIPTION UXMPP_SHARD_MOVE_SUBSCRIPTION_:UXDB_OID DISABLE;
+ALTER SUBSCRIPTION UXMPP_SHARD_MOVE_SUBSCRIPTION_:UXDB_OID SET (slot_name = NONE);
+DROP SUBSCRIPTION UXMPP_SHARD_MOVE_SUBSCRIPTION_:UXDB_OID;
+DROP SCHEMA logical_replication CASCADE;

@@ -1,0 +1,368 @@
+SET UXMPP.NEXT_SHARD_ID TO 1640000;
+CREATE SCHEMA CH_BENCH_HAVING;
+SET SEARCH_PATH = CH_BENCH_HAVING, PUBLIC;
+CREATE TABLE STOCK (
+  S_W_ID INT NOT NULL,
+  S_I_ID INT NOT NULL,
+  S_ORDER_CNT INT NOT NULL
+);
+SELECT CREATE_DISTRIBUTED_TABLE('STOCK','S_W_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+EXPLAIN (COSTS FALSE, SUMMARY FALSE, TIMING FALSE)
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK)
+ORDER BY S_I_ID;
+                                          QUERY PLAN
+---------------------------------------------------------------------
+ Sort
+   Sort Key: REMOTE_SCAN.S_I_ID
+   InitPlan 1 (returns $0)
+     ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.S_I_ID
+         Filter: ((UX_CATALOG.SUM(REMOTE_SCAN.WORKER_COLUMN_3))::BIGINT > $0)
+         ->  Custom Scan (UXmpp Adaptive)
+               ->  Distributed Subplan XXX_1
+                     ->  Aggregate
+                           ->  Custom Scan (UXmpp Adaptive)
+                                 Task Count: 4
+                                 Tasks Shown: One of 4
+                                 ->  Task
+                                       Node: host=localhost port=xxxxx dbname=REGRESSION
+                                       ->  Aggregate
+                                             ->  Seq Scan on STOCK_1640000 STOCK
+               ->  Distributed Subplan XXX_2
+                     ->  Aggregate
+                           ->  Custom Scan (UXmpp Adaptive)
+                                 Task Count: 4
+                                 Tasks Shown: One of 4
+                                 ->  Task
+                                       Node: host=localhost port=xxxxx dbname=REGRESSION
+                                       ->  Aggregate
+                                             ->  Seq Scan on STOCK_1640000 STOCK
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  HashAggregate
+                           Group Key: STOCK.S_I_ID
+                           InitPlan 1 (returns $0)
+                             ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+                           ->  Seq Scan on STOCK_1640000 STOCK
+                                 Filter: ((S_ORDER_CNT)::NUMERIC > $0)
+(36 rows)
+
+EXPLAIN (COSTS FALSE, SUMMARY FALSE, TIMING FALSE)
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK)
+ORDER BY S_I_ID;
+                                       QUERY PLAN
+---------------------------------------------------------------------
+ Sort
+   Sort Key: REMOTE_SCAN.S_I_ID
+   InitPlan 1 (returns $0)
+     ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.S_I_ID
+         Filter: ((UX_CATALOG.SUM(REMOTE_SCAN.WORKER_COLUMN_3))::BIGINT > $0)
+         ->  Custom Scan (UXmpp Adaptive)
+               ->  Distributed Subplan XXX_1
+                     ->  Aggregate
+                           ->  Custom Scan (UXmpp Adaptive)
+                                 Task Count: 4
+                                 Tasks Shown: One of 4
+                                 ->  Task
+                                       Node: host=localhost port=xxxxx dbname=REGRESSION
+                                       ->  Aggregate
+                                             ->  Seq Scan on STOCK_1640000 STOCK
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  HashAggregate
+                           Group Key: STOCK.S_I_ID
+                           ->  Seq Scan on STOCK_1640000 STOCK
+(24 rows)
+
+EXPLAIN (COSTS FALSE, SUMMARY FALSE, TIMING FALSE)
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK);
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ HashAggregate
+   Group Key: REMOTE_SCAN.S_I_ID
+   Filter: ((UX_CATALOG.SUM(REMOTE_SCAN.WORKER_COLUMN_3))::BIGINT > $0)
+   InitPlan 1 (returns $0)
+     ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+   ->  Custom Scan (UXmpp Adaptive)
+         ->  Distributed Subplan XXX_1
+               ->  Aggregate
+                     ->  Custom Scan (UXmpp Adaptive)
+                           Task Count: 4
+                           Tasks Shown: One of 4
+                           ->  Task
+                                 Node: host=localhost port=xxxxx dbname=REGRESSION
+                                 ->  Aggregate
+                                       ->  Seq Scan on STOCK_1640000 STOCK
+         Task Count: 4
+         Tasks Shown: One of 4
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  HashAggregate
+                     Group Key: STOCK.S_I_ID
+                     ->  Seq Scan on STOCK_1640000 STOCK
+(22 rows)
+
+EXPLAIN (COSTS FALSE)
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT TRUE)
+ORDER BY S_I_ID;
+                                 QUERY PLAN
+---------------------------------------------------------------------
+ Sort
+   Sort Key: REMOTE_SCAN.S_I_ID
+   InitPlan 1 (returns $0)
+     ->  Result
+   ->  HashAggregate
+         Group Key: REMOTE_SCAN.S_I_ID
+         ->  Result
+               One-Time Filter: $0
+               ->  Custom Scan (UXmpp Adaptive)
+                     Filter: $0
+                     Task Count: 4
+                     Tasks Shown: One of 4
+                     ->  Task
+                           Node: host=localhost port=xxxxx dbname=REGRESSION
+                           ->  HashAggregate
+                                 Group Key: S.S_I_ID
+                                 ->  Seq Scan on STOCK_1640000 S
+(17 rows)
+
+EXPLAIN (COSTS FALSE)
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT TRUE);
+                              QUERY PLAN
+---------------------------------------------------------------------
+ HashAggregate
+   Group Key: REMOTE_SCAN.S_I_ID
+   InitPlan 1 (returns $0)
+     ->  Result
+   ->  Result
+         One-Time Filter: $0
+         ->  Custom Scan (UXmpp Adaptive)
+               Filter: $0
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  HashAggregate
+                           Group Key: S.S_I_ID
+                           ->  Seq Scan on STOCK_1640000 S
+(15 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+(0 rows)
+
+INSERT INTO STOCK SELECT C, C, C FROM GENERATE_SERIES(1, 5) AS C;
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      3 |          3
+      4 |          4
+      5 |          5
+(3 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK
+GROUP BY S_I_ID
+HAVING   SUM(S_ORDER_CNT) > (SELECT MAX(S_ORDER_CNT) - 3 AS HAVING_QUERY FROM STOCK)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      3 |          3
+      4 |          4
+      5 |          5
+(3 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   (SELECT TRUE)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      1 |          1
+      2 |          2
+      3 |          3
+      4 |          4
+      5 |          5
+(5 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   (SELECT FALSE)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT TRUE)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      1 |          1
+      2 |          2
+      3 |          3
+      4 |          4
+      5 |          5
+(5 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT FALSE)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT TRUE)
+ORDER BY S_I_ID;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      1 |          1
+      2 |          2
+      3 |          3
+      4 |          4
+      5 |          5
+(5 rows)
+
+-- WE DON'T SUPPORT CORRELATED SUBQUERIES IN HAVING
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+WHERE   S_ORDER_CNT > (SELECT SUM(S_ORDER_CNT) * .005 AS WHERE_QUERY FROM STOCK)
+GROUP BY S_I_ID
+HAVING   (SELECT MAX(S_ORDER_CNT) > 2 AS HAVING_QUERY FROM STOCK WHERE S_I_ID = S.S_I_ID)
+ORDER BY S_I_ID;
+ERROR:  Subqueries in HAVING cannot refer to outer query
+-- WE DON'T SUPPORT CORRELATED SUBQUERIES IN HAVING
+SELECT     S_I_ID, SUM(S_ORDER_CNT) AS ORDERCOUNT
+FROM     STOCK S
+GROUP BY S_I_ID
+HAVING   (SELECT MAX(S_ORDER_CNT) > 2 AS HAVING_QUERY FROM STOCK WHERE S_I_ID = S.S_I_ID)
+ORDER BY S_I_ID;
+ERROR:  Subqueries in HAVING cannot refer to outer query
+DROP TABLE STOCK;
+CREATE TABLE STOCK (
+  S_W_ID INT NOT NULL,
+  S_I_ID INT NOT NULL,
+  S_QUANTITY DECIMAL(4,0) NOT NULL,
+  S_YTD DECIMAL(8,2) NOT NULL,
+  S_ORDER_CNT INT NOT NULL,
+  S_REMOTE_CNT INT NOT NULL,
+  S_DATA VARCHAR(50),
+  S_DIST_01 CHAR(24),
+  S_DIST_02 CHAR(24),
+  S_DIST_03 CHAR(24),
+  S_DIST_04 CHAR(24),
+  S_DIST_05 CHAR(24),
+  S_DIST_06 CHAR(24),
+  S_DIST_07 CHAR(24),
+  S_DIST_08 CHAR(24),
+  S_DIST_09 CHAR(24),
+  S_DIST_10 CHAR(24),
+  PRIMARY KEY (S_W_ID,S_I_ID)
+);
+INSERT INTO STOCK VALUES
+(1, 33, 1, 1, 1, 1, '', '','','','','','','','','',''),
+(33, 1, 1, 1, 1, 1, '', '','','','','','','','','',''),
+(32, 1, 1, 1, 1, 1, '', '','','','','','','','','','');
+SELECT create_distributed_table('STOCK','S_W_ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$CH_BENCH_HAVING.STOCK$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+select     s_i_id, sum(s_order_cnt) as ordercount
+from     stock, supplier, nation
+where     mod((s_w_id * s_i_id),10000) = s_suppkey
+     and s_nationkey = n_nationkey
+     and n_name = 'GERMANY'
+group by s_i_id
+having   sum(s_order_cnt) >
+        (select sum(s_order_cnt) * .005
+        from stock, supplier, nation
+        where mod((s_w_id * s_i_id),10000) = s_suppkey
+        and s_nationkey = n_nationkey
+        and n_name = 'GERMANY')
+order by s_i_id, ordercount desc;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      1 |          1
+     33 |          1
+(2 rows)
+
+insert into stock VALUES
+(10033, 1, 1, 1, 100000, 1, '', '','','','','','','','','','');
+select     s_i_id, sum(s_order_cnt) as ordercount
+from     stock, supplier, nation
+where     mod((s_w_id * s_i_id),10000) = s_suppkey
+     and s_nationkey = n_nationkey
+     and n_name = 'GERMANY'
+group by s_i_id
+having   sum(s_order_cnt) >
+        (select sum(s_order_cnt) * .005
+        from stock, supplier, nation
+        where mod((s_w_id * s_i_id),10000) = s_suppkey
+        and s_nationkey = n_nationkey
+        and n_name = 'GERMANY')
+order by s_i_id, ordercount desc;
+ S_I_ID | ORDERCOUNT
+---------------------------------------------------------------------
+      1 |     100001
+(1 row)
+
+BEGIN;
+SET LOCAL CLIENT_MIN_MESSAGES TO WARNING;
+DROP SCHEMA CH_BENCH_HAVING CASCADE;
+COMMIT;

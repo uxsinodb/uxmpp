@@ -1,0 +1,2254 @@
+--
+-- MULTI SUBQUERY BEHAVIORAL ANALYTICS QUERIES AIMS TO EXPAND EXISTING SUBQUERY PUSHDOWN
+-- REGRESSION TESTS TO COVER MORE CASES
+-- THE TABLES THAT ARE USED DEPENDS TO MULTI_INSERT_SELECT_BEHAVIORAL_ANALYTICS_CREATE_TABLE.SQL
+--
+--- WE DON'T NEED SHARD ID SEQUENCE HERE GIVEN THAT WE'RE NOT CREATING ANY SHARDS, SO NOT WRITING IT AT ALL
+-- THE FOLLOWING LINE IS INTENDED TO FORCE UXMPP TO NOT USE ROUTER PLANNER FOR THE TESTS IN THIS
+-- FILE. THE MOTIVATION FOR DOING THIS IS TO MAKE SURE THAT SINGLE-TASK QUERIES CAN BE PLANNED
+-- BY NON-ROUTER CODE-PATHS. THUS, THIS FLAG SHOULD NOT BE USED IN PRODUCTION. OTHERWISE, THE ACTUAL
+-- ROUTER QUERIES WOULD FAIL.
+SET UXMPP.ENABLE_ROUTER_EXECUTION TO FALSE;
+---------------------------------------------------------------------
+-- VANILLA FUNNEL QUERY
+---------------------------------------------------------------------
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+    WHERE U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 3
+      AND E.EVENT_TYPE IN (1, 2)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1;
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       3 |          187
+       2 |          180
+       1 |           28
+(3 rows)
+
+---------------------------------------------------------------------
+--  FUNNEL GROUPED BY WHETHER OR NOT A USER HAS DONE AN EVENT
+--  THIS HAS MULTIPLE SUBQUERIES JOININ AT THE TOP LEVEL
+---------------------------------------------------------------------
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT), HASDONE_EVENT
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 3
+      AND E.EVENT_TYPE IN (1, 2)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 3
+      AND E.EVENT_TYPE IN (3, 4)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 1
+      AND E.USER_ID <= 3
+      AND E.EVENT_TYPE IN (5, 6)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT
+ORDER BY USER_ID;
+ USER_ID | SUM | LENGTH | HASDONE_EVENT
+---------------------------------------------------------------------
+       1 |  12 |     14 | HAS DONE EVENT
+       2 |  20 |     14 | HAS DONE EVENT
+       3 |  20 |     14 | HAS DONE EVENT
+(3 rows)
+
+-- SAME QUERY BUT MULTIPLE JOINS ARE ONE LEVEL BELOW, RETURNS COUNT OF ROW INSTEAD OF ACTUAL ROWS
+SELECT COUNT(*)
+FROM (
+	SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT), HASDONE_EVENT
+	FROM (
+	  SELECT
+	    T1.USER_ID,
+	    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+	    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+	  FROM (
+	    (
+	      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+	      FROM USERS_TABLE AS U,
+	          EVENTS_TABLE AS E
+	      WHERE  U.USER_ID = E.USER_ID
+	        AND U.USER_ID >= 1
+	        AND U.USER_ID <= 3
+	        AND E.EVENT_TYPE IN (1, 2)
+	    )
+	    UNION
+	    (
+	      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+	      FROM USERS_TABLE AS U,
+	         EVENTS_TABLE AS E
+	      WHERE  U.USER_ID = E.USER_ID
+	      AND U.USER_ID >= 1
+	      AND U.USER_ID <= 3
+	      AND E.EVENT_TYPE IN (3, 4)
+	    )
+	  ) T1 LEFT JOIN (
+	      SELECT DISTINCT USER_ID,
+	        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+	      FROM  EVENTS_TABLE AS E
+	      WHERE  E.USER_ID >= 1
+	      AND E.USER_ID <= 3
+	      AND E.EVENT_TYPE IN (5, 6)
+	  ) T2 ON (T1.USER_ID = T2.USER_ID)
+	  GROUP BY  T1.USER_ID, HASDONE_EVENT
+	) T GROUP BY USER_ID, HASDONE_EVENT
+	ORDER BY USER_ID) U;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- SAME QUERIES WRITTEN WITHOUT UNIONS
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT), HASDONE_EVENT
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+      SELECT
+      	U.USER_ID,
+      	CASE WHEN E.EVENT_TYPE IN (1, 2)  THEN 'STEP=>1'::TEXT ELSE 'STEP==>2'::TEXT END AS EVENT,
+      	E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 3
+      AND E.EVENT_TYPE IN (1, 2, 3, 4)
+      GROUP BY 1,2,3
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 1
+      AND E.USER_ID <= 3
+      AND E.EVENT_TYPE IN (5, 6)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT
+ORDER BY USER_ID;
+ USER_ID | SUM | LENGTH | HASDONE_EVENT
+---------------------------------------------------------------------
+       1 |  12 |     14 | HAS DONE EVENT
+       2 |  20 |     14 | HAS DONE EVENT
+       3 |  20 |     14 | HAS DONE EVENT
+(3 rows)
+
+-- SAME QUERY BUT MULTIPLE JOINS ARE ONE LEVEL BELOW, RETURNS COUNT OF ROW INSTEAD OF ACTUAL ROWS
+SELECT COUNT(*)
+FROM (
+	SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT), HASDONE_EVENT
+	FROM (
+	  SELECT
+	    T1.USER_ID,
+	    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+	    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+	  FROM (
+	      SELECT
+	      	U.USER_ID,
+	      	CASE WHEN E.EVENT_TYPE IN (1, 2)  THEN 'STEP=>1'::TEXT ELSE 'STEP==>2'::TEXT END AS EVENT,
+	      	E.TIME
+	      FROM USERS_TABLE AS U,
+	          EVENTS_TABLE AS E
+	      WHERE  U.USER_ID = E.USER_ID
+	      AND U.USER_ID >= 1
+	      AND U.USER_ID <= 3
+	      AND E.EVENT_TYPE IN (1, 2, 3, 4)
+	      GROUP BY 1,2,3
+	  ) T1 LEFT JOIN (
+	      SELECT DISTINCT USER_ID,
+	        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+	      FROM  EVENTS_TABLE AS E
+	      WHERE  E.USER_ID >= 1
+	      AND E.USER_ID <= 3
+	      AND E.EVENT_TYPE IN (5, 6)
+	  ) T2 ON (T1.USER_ID = T2.USER_ID)
+	  GROUP BY  T1.USER_ID, HASDONE_EVENT
+	) T GROUP BY USER_ID, HASDONE_EVENT
+    ORDER BY USER_ID) U;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+---------------------------------------------------------------------
+-- FUNNEL, GROUPED BY THE NUMBER OF TIMES A USER HAS DONE AN EVENT
+---------------------------------------------------------------------
+SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>1'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+      )
+    UNION
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>2'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 4
+    )
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 1 AND
+      USER_ID <= 3 AND
+      USERS_TABLE.VALUE_1 > 2 AND USERS_TABLE.VALUE_1 < 5
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID = SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+ORDER BY
+  EVENT_AVERAGE DESC, COUNT_PAY DESC, USER_ID DESC;
+ USER_ID |    EVENT_AVERAGE    | COUNT_PAY
+---------------------------------------------------------------------
+       3 | 19.0000000000000000 |         7
+       2 | 12.0000000000000000 |         9
+       1 |  7.0000000000000000 |         5
+(3 rows)
+
+SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>1'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+      )
+    UNION
+    (SELECT
+      USERS_TABLE.USER_ID,
+      'ACTION=>2'AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 4
+    )
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 1 AND
+      USER_ID <= 3 AND
+      USERS_TABLE.VALUE_1 > 2 AND USERS_TABLE.VALUE_1 < 4
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID = SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+HAVING
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) > 0
+ORDER BY
+  EVENT_AVERAGE DESC, COUNT_PAY DESC, USER_ID DESC;
+ USER_ID |    EVENT_AVERAGE    | COUNT_PAY
+---------------------------------------------------------------------
+       3 | 19.0000000000000000 |         3
+       2 | 12.0000000000000000 |         4
+       1 |  7.0000000000000000 |         3
+(3 rows)
+
+-- SAME QUERIES REWRITTEN WITHOUT USING UNIONS
+ SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+   SELECT
+      USERS_TABLE.USER_ID,
+      CASE
+        WHEN
+          EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+        THEN 'ACTION=>1'
+        ELSE 'ACTION=>2'
+      END AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      (EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+      	OR
+      EVENTS_TABLE.EVENT_TYPE > 2 AND EVENTS_TABLE.EVENT_TYPE < 4)
+      GROUP BY 1, 2, 3
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 1 AND
+      USER_ID <= 3 AND
+      USERS_TABLE.VALUE_1 > 3 AND USERS_TABLE.VALUE_1 < 5
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID = SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+ORDER BY
+  EVENT_AVERAGE DESC, COUNT_PAY DESC, USER_ID DESC;
+ USER_ID |    EVENT_AVERAGE    | COUNT_PAY
+---------------------------------------------------------------------
+       3 | 12.0000000000000000 |         4
+       2 |  9.0000000000000000 |         5
+       1 |  5.0000000000000000 |         2
+(3 rows)
+
+SELECT
+  USER_ID,
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) AS EVENT_AVERAGE,
+  COUNT_PAY
+  FROM (
+  SELECT
+  SUBQUERY_1.USER_ID,
+  ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+  COALESCE(COUNT_PAY, 0) AS COUNT_PAY
+  FROM
+  (
+   SELECT
+      USERS_TABLE.USER_ID,
+      CASE WHEN EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3 THEN 'ACTION=>1' ELSE 'ACTION=>2' END AS EVENT,
+      EVENTS_TABLE.TIME
+    FROM
+      USERS_TABLE,
+      EVENTS_TABLE
+    WHERE
+      USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID AND
+      USERS_TABLE.USER_ID >= 1 AND
+      USERS_TABLE.USER_ID <= 3 AND
+      (EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+      	OR
+      EVENTS_TABLE.EVENT_TYPE > 2 AND EVENTS_TABLE.EVENT_TYPE < 4)
+    GROUP BY 1, 2, 3
+  ) AS SUBQUERY_1
+  LEFT JOIN
+    (SELECT
+       USER_ID,
+      COUNT(*) AS COUNT_PAY
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID >= 1 AND
+      USER_ID <= 3 AND
+      USERS_TABLE.VALUE_1 > 3 AND USERS_TABLE.VALUE_1 < 5
+    GROUP BY
+      USER_ID
+    HAVING
+      COUNT(*) > 1) AS SUBQUERY_2
+  ON
+    SUBQUERY_1.USER_ID = SUBQUERY_2.USER_ID
+  GROUP BY
+    SUBQUERY_1.USER_ID,
+    COUNT_PAY) AS SUBQUERY_TOP
+WHERE
+  ARRAY_NDIMS(EVENTS_TABLE) > 0
+GROUP BY
+  COUNT_PAY, USER_ID
+HAVING
+  AVG(ARRAY_LENGTH(EVENTS_TABLE, 1)) > 0
+ORDER BY
+  EVENT_AVERAGE DESC, COUNT_PAY DESC, USER_ID DESC;
+ USER_ID |    EVENT_AVERAGE    | COUNT_PAY
+---------------------------------------------------------------------
+       3 | 12.0000000000000000 |         4
+       2 |  9.0000000000000000 |         5
+       1 |  5.0000000000000000 |         2
+(3 rows)
+
+---------------------------------------------------------------------
+-- MOST RECENTLY SEEN USERS_TABLE EVENTS_TABLE
+---------------------------------------------------------------------
+-- NOTE THAT WE DON'T USE ORDER BY/LIMIT YET
+---------------------------------------------------------------------
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 1 AND
+        USER_ID <= 3 AND
+        USERS_TABLE.VALUE_1 > 1 AND USERS_TABLE.VALUE_1 < 3
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE USER_ID = U.USER_ID AND
+          EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 3
+        ) T ON TRUE
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC, USER_ID;
+ USER_ID |          USER_LASTSEEN          | ARRAY_LENGTH
+---------------------------------------------------------------------
+       2 | Thu Nov 23 11:47:26.900284 2017 |           12
+       3 | Thu Nov 23 11:18:53.114408 2017 |           14
+(2 rows)
+
+---------------------------------------------------------------------
+-- COUNT THE NUMBER OF DISTINCT USERS_TABLE WHO ARE IN SEGMENT X AND Y AND Z
+---------------------------------------------------------------------
+SELECT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 1 AND VALUE_1 <= 2)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 3 AND VALUE_1 <= 4)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 5 AND VALUE_1 <= 6)
+GROUP BY
+  USER_ID
+ORDER BY
+  USER_ID DESC
+  LIMIT 5;
+ USER_ID
+---------------------------------------------------------------------
+       6
+       5
+       4
+       3
+       1
+(5 rows)
+
+---------------------------------------------------------------------
+-- FIND CUSTOMERS WHO HAVE DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 1 AND VALUE_1 < 3
+  AND VALUE_2 >= 1
+  AND EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 1 AND EVENT_TYPE < 3 AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | VALUE_2
+---------------------------------------------------------------------
+       6 |       4
+       6 |       4
+       2 |       4
+       6 |       3
+       4 |       3
+(5 rows)
+
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVEN'T DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 = 2
+  AND VALUE_2 >= 1
+  AND NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE=2 AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+ORDER BY 1 DESC, 2 DESC
+LIMIT 3;
+ USER_ID | VALUE_2
+---------------------------------------------------------------------
+       5 |       5
+       5 |       5
+       5 |       2
+(3 rows)
+
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+SELECT USER_ID, SUM(VALUE_2) AS CNT FROM USERS_TABLE WHERE
+  VALUE_1 > 1
+  AND VALUE_2 >= 1
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE != 1 AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE = 2 AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+GROUP BY
+  USER_ID
+ORDER BY CNT DESC, USER_ID DESC
+LIMIT 5;
+ USER_ID | CNT
+---------------------------------------------------------------------
+       4 |  43
+       2 |  37
+       3 |  34
+       1 |  17
+       6 |  15
+(5 rows)
+
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND HAVEN'T DONE Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_2 >= 1
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 1 AND EVENT_TYPE <= 3 AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+  AND  NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 3 AND EVENT_TYPE <= 4  AND VALUE_3 > 1 AND USER_ID = USERS_TABLE.USER_ID)
+ORDER BY 2 DESC, 1 DESC
+LIMIT 4;
+ USER_ID | VALUE_2
+---------------------------------------------------------------------
+       5 |       5
+       5 |       5
+       5 |       5
+       5 |       4
+(4 rows)
+
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X MORE THAN 2 TIMES, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA
+---------------------------------------------------------------------
+SELECT USER_ID,
+         AVG(VALUE_2)
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 1
+         AND VALUE_1 < 3
+         AND VALUE_2 >= 1
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE > 1
+                            AND EVENT_TYPE < 3
+                            AND VALUE_3 > 1
+                            AND USER_ID = USERS_TABLE.USER_ID
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2)
+GROUP BY
+  USER_ID
+ORDER BY
+  1 DESC, 2 DESC
+LIMIT 5;
+ USER_ID |        AVG
+---------------------------------------------------------------------
+       4 | 2.0000000000000000
+       3 | 2.0000000000000000
+(2 rows)
+
+---------------------------------------------------------------------
+-- FIND ME ALL USERS_TABLE WHO LOGGED IN MORE THAN ONCE
+---------------------------------------------------------------------
+SELECT USER_ID, VALUE_1 FROM
+(
+  SELECT
+    USER_ID, VALUE_1 FROM USERS_TABLE
+  WHERE
+    VALUE_2 > 1 AND USER_ID = 2
+  GROUP BY
+    VALUE_1, USER_ID
+  HAVING
+    COUNT(*) > 1
+) AS A
+ORDER BY
+  USER_ID ASC, VALUE_1 ASC;
+ USER_ID | VALUE_1
+---------------------------------------------------------------------
+       2 |       0
+       2 |       2
+       2 |       3
+       2 |       4
+(4 rows)
+
+-- SAME QUERY WITH ADDITIONAL FILTER TO MAKE IT NOT ROUTER PLANNABLE
+SELECT USER_ID, VALUE_1 FROM
+(
+  SELECT
+    USER_ID, VALUE_1 FROM USERS_TABLE
+  WHERE
+    VALUE_2 > 1 AND (USER_ID = 2 OR USER_ID = 3)
+  GROUP BY
+    VALUE_1, USER_ID
+  HAVING COUNT(*) > 1
+) AS A
+ORDER BY
+  USER_ID ASC, VALUE_1 ASC;
+ USER_ID | VALUE_1
+---------------------------------------------------------------------
+       2 |       0
+       2 |       2
+       2 |       3
+       2 |       4
+       3 |       1
+       3 |       2
+       3 |       3
+       3 |       4
+(8 rows)
+
+---------------------------------------------------------------------
+-- FIND ME ALL USERS_TABLE WHO HAS DONE SOME EVENT AND HAS FILTERS
+---------------------------------------------------------------------
+SELECT USER_ID
+FROM EVENTS_TABLE
+WHERE
+	EVENT_TYPE = 3 AND VALUE_2 > 2 AND
+  USER_ID IN
+            (SELECT
+                USER_ID
+             FROM
+              USERS_TABLE
+             WHERE
+   	          VALUE_1 = 1 AND VALUE_2 > 2
+            )
+ORDER BY 1;
+ USER_ID
+---------------------------------------------------------------------
+       1
+       2
+       2
+       3
+       5
+(5 rows)
+
+---------------------------------------------------------------------
+-- WHICH EVENTS_TABLE DID PEOPLE WHO HAS DONE SOME SPECIFIC EVENTS_TABLE
+---------------------------------------------------------------------
+SELECT
+  USER_ID, EVENT_TYPE FROM EVENTS_TABLE
+WHERE
+  USER_ID IN (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 3 AND EVENT_TYPE < 5)
+GROUP BY
+  USER_ID, EVENT_TYPE
+ORDER BY 2 DESC, 1
+LIMIT 3;
+ USER_ID | EVENT_TYPE
+---------------------------------------------------------------------
+       1 |          6
+       2 |          5
+       3 |          5
+(3 rows)
+
+---------------------------------------------------------------------
+-- FIND ME ALL THE USERS_TABLE WHO HAS DONE SOME EVENT MORE THAN THREE TIMES
+---------------------------------------------------------------------
+SELECT USER_ID FROM
+(
+  SELECT
+     USER_ID
+  FROM
+   	EVENTS_TABLE
+  WHERE
+    EVENT_TYPE = 2
+  GROUP BY
+    USER_ID
+  HAVING
+    COUNT(*) > 1
+) AS A
+ORDER BY
+  USER_ID;
+ USER_ID
+---------------------------------------------------------------------
+       1
+       2
+       3
+       4
+       6
+(5 rows)
+
+---------------------------------------------------------------------
+-- FIND MY ASSETS THAT HAVE THE HIGHEST PROBABILITY AND FETCH THEIR METADATA
+---------------------------------------------------------------------
+CREATE TEMP TABLE ASSETS AS
+SELECT
+    USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1, PROB
+FROM
+   USERS_TABLE
+        JOIN
+   (SELECT
+      MA.USER_ID, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+    	USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+    	SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 2 AND SHORT_LIST.EVENT_TYPE < 2
+    ) TEMP
+  ON USERS_TABLE.USER_ID = TEMP.USER_ID
+  WHERE
+    USERS_TABLE.VALUE_1 < 2;
+  -- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM ASSETS;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+   732 |     6 | 3.3934426229508197
+(1 row)
+
+DROP TABLE ASSETS;
+-- COUNT NUMBER OF DISTINCT USERS WHO HAVE VALUE_1 EQUAL TO 5 OR 13 BUT NOT 3
+-- IS RECUSRIVELY PLANNED
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+SELECT COUNT(*) FROM
+(
+  SELECT
+    USER_ID
+  FROM
+    USERS_TABLE
+  WHERE
+    (VALUE_1 = '1' OR VALUE_1 = '3') AND
+    USER_ID NOT IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 = '4')
+  GROUP BY
+    USER_ID
+  HAVING
+    COUNT(DISTINCT VALUE_1) = 2
+) AS FOO;
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE WHERE (VALUE_1 OPERATOR(UX_CATALOG.=) '4'::BIGINT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (((USERS_TABLE.VALUE_1 OPERATOR(UX_CATALOG.=) '1'::BIGINT) OR (USERS_TABLE.VALUE_1 OPERATOR(UX_CATALOG.=) '3'::BIGINT)) AND (NOT (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER))))) GROUP BY USERS_TABLE.USER_ID HAVING (COUNT(DISTINCT USERS_TABLE.VALUE_1) OPERATOR(UX_CATALOG.=) 2)) FOO
+ COUNT 
+-------
+     1
+(1 row)
+
+RESET CLIENT_MIN_MESSAGES;
+-- PREVIOUS PUSH DOWN QUERY
+SELECT SUBQUERY_COUNT FROM
+    (SELECT COUNT(*) AS SUBQUERY_COUNT FROM
+        (SELECT
+            USER_ID
+        FROM
+            USERS_TABLE
+        WHERE
+            (VALUE_1 = '1' OR VALUE_1 = '3')
+        GROUP BY
+          USER_ID
+        HAVING
+          COUNT(DISTINCT VALUE_1) = 2) AS A
+        LEFT JOIN
+        (SELECT
+            USER_ID
+        FROM
+            USERS_TABLE
+        WHERE
+            (VALUE_1 = '2')
+        GROUP BY
+          USER_ID) AS B
+        ON A.USER_ID = B.USER_ID
+        WHERE
+          B.USER_ID IS NULL
+    GROUP BY
+      A.USER_ID
+    ) AS INNER_SUBQUERY;
+ SUBQUERY_COUNT
+---------------------------------------------------------------------
+              1
+(1 row)
+
+-- NEW PUSHDOWN QUERY WITHOUT SINGLE RANGE TABLE ENTRY AT TOP REQUIREMENT
+SELECT COUNT(*) AS SUBQUERY_COUNT
+FROM (
+	SELECT
+    	USER_ID
+    FROM
+		USERS_TABLE
+	WHERE
+		(VALUE_1 = '1' OR VALUE_1 = '3')
+	GROUP BY
+    USER_ID
+	HAVING
+    COUNT(DISTINCT VALUE_1) = 2
+	) AS A
+	LEFT JOIN (
+	SELECT
+		USER_ID
+	FROM
+		USERS_TABLE
+	WHERE
+		(VALUE_1 = '2')
+	GROUP BY
+    USER_ID) AS B
+	ON A.USER_ID = B.USER_ID
+WHERE
+  B.USER_ID IS NULL
+GROUP BY
+  A.USER_ID;
+ SUBQUERY_COUNT
+---------------------------------------------------------------------
+              1
+(1 row)
+
+-- MOST QUERIES BELOW HAS LIMIT CLAUSE
+-- THEREFORE SETTING SUBQUERY_PUSHDOWN FLAG FOR ALL
+SET UXMPP.SUBQUERY_PUSHDOWN TO ON;
+NOTICE:  Setting uxmpp.subquery_pushdown flag is discouraged becuase it forces the planner to pushdown certain queries, skipping relevant correctness checks.
+DETAIL:  When enabled, the planner skips many correctness checks for subqueries and pushes down the queries to shards as-is. It means that the queries are likely to return wrong results unless the user is absolutely sure that pushing down the subquery is safe. This GUC is maintained only for backward compatibility, no new users are supposed to use it. The planner is capable of pushing down as much computation as possible to the shards depending on the query.
+-- MULTI-SUBQUERY-JOIN
+-- THE FIRST QUERY HAS FILTERS ON PARTITION COLUMN TO MAKE IT ROUTER PLANNABLE
+-- BUT IT IS PROCESSED BY LOGICAL PLANNER SINCE WE DISABLED ROUTER EXECUTION
+SELECT
+  E1.USER_ID,
+  SUM(VIEW_HOMEPAGE) AS VIEWED_HOMEPAGE,
+  SUM(USE_DEMO) AS USE_DEMO,
+  SUM(ENTER_CREDIT_CARD) AS ENTERED_CREDIT_CARD,
+  SUM(SUBMIT_CARD_INFO) AS SUBMIT_CARD_INFO,
+  SUM(SEE_BOUGHT_SCREEN) AS SEE_BOUGHT_SCREEN
+FROM (
+  -- GET THE FIRST TIME EACH USER VIEWED THE HOMEPAGE.
+  SELECT
+    USER_ID,
+    1 AS VIEW_HOMEPAGE,
+    MIN(TIME) AS VIEW_HOMEPAGE_TIME
+  FROM EVENTS_TABLE
+     WHERE USER_ID = 1 AND
+     EVENT_TYPE IN (1, 2)
+  GROUP BY USER_ID
+) E1 LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS USE_DEMO,
+    TIME AS USE_DEMO_TIME
+  FROM EVENTS_TABLE
+  WHERE
+    USER_ID = E1.USER_ID AND USER_ID = 1 AND
+       EVENT_TYPE IN (2, 3)
+  ORDER BY TIME
+  LIMIT 1
+) E2 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS ENTER_CREDIT_CARD,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E2.USER_ID AND USER_ID = 1 AND
+    EVENT_TYPE IN (3, 4)
+  ORDER BY TIME
+  LIMIT 1
+) E3 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SUBMIT_CARD_INFO,
+    USER_ID,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E3.USER_ID AND USER_ID = 1 AND
+    EVENT_TYPE IN (4, 5)
+  ORDER BY TIME
+  LIMIT 1
+) E4 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SEE_BOUGHT_SCREEN
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E4.USER_ID AND USER_ID = 1 AND
+    EVENT_TYPE IN (5, 6)
+  ORDER BY TIME
+  LIMIT 1
+) E5 ON TRUE
+WHERE
+  E1.USER_ID = 1
+GROUP BY
+  E1.USER_ID
+LIMIT 1;
+ USER_ID | VIEWED_HOMEPAGE | USE_DEMO | ENTERED_CREDIT_CARD | SUBMIT_CARD_INFO | SEE_BOUGHT_SCREEN
+---------------------------------------------------------------------
+       1 |               1 |        1 |                   1 |                1 |                 1
+(1 row)
+
+-- SAME QUERY WITHOUT ALL LIMITATIONS
+SELECT
+  E1.USER_ID,
+  SUM(VIEW_HOMEPAGE) AS VIEWED_HOMEPAGE,
+  SUM(USE_DEMO) AS USE_DEMO,
+  SUM(ENTER_CREDIT_CARD) AS ENTERED_CREDIT_CARD,
+  SUM(SUBMIT_CARD_INFO) AS SUBMIT_CARD_INFO,
+  SUM(SEE_BOUGHT_SCREEN) AS SEE_BOUGHT_SCREEN
+FROM (
+  -- GET THE FIRST TIME EACH USER VIEWED THE HOMEPAGE.
+  SELECT
+    USER_ID,
+    1 AS VIEW_HOMEPAGE,
+    MIN(TIME) AS VIEW_HOMEPAGE_TIME
+  FROM EVENTS_TABLE
+     WHERE
+     EVENT_TYPE IN (1, 2)
+  GROUP BY USER_ID
+) E1 LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS USE_DEMO,
+    TIME AS USE_DEMO_TIME
+  FROM EVENTS_TABLE
+  WHERE
+    USER_ID = E1.USER_ID AND
+       EVENT_TYPE IN (2, 3)
+  ORDER BY TIME
+) E2 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS ENTER_CREDIT_CARD,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E2.USER_ID AND
+    EVENT_TYPE IN (3, 4)
+  ORDER BY TIME
+) E3 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SUBMIT_CARD_INFO,
+    USER_ID,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E3.USER_ID AND
+    EVENT_TYPE IN (4, 5)
+  ORDER BY TIME
+) E4 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SEE_BOUGHT_SCREEN
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E4.USER_ID AND
+    EVENT_TYPE IN (5, 6)
+  ORDER BY TIME
+) E5 ON TRUE
+GROUP BY E1.USER_ID
+ORDER BY 6 DESC  NULLS LAST, 5 DESC  NULLS LAST, 4 DESC  NULLS LAST, 3 DESC  NULLS LAST, 2 DESC  NULLS LAST, 1
+LIMIT 15;
+ USER_ID | VIEWED_HOMEPAGE | USE_DEMO | ENTERED_CREDIT_CARD | SUBMIT_CARD_INFO | SEE_BOUGHT_SCREEN
+---------------------------------------------------------------------
+       2 |            1080 |     1080 |                1080 |             1080 |              1080
+       3 |             540 |      540 |                 540 |              540 |               540
+       4 |             252 |      252 |                 252 |              252 |               252
+       1 |             200 |      200 |                 200 |              200 |               200
+       6 |             128 |      128 |                 128 |              128 |               128
+       5 |              72 |       72 |                  72 |               72 |                72
+(6 rows)
+
+-- SAME QUERY WITHOUT ALL LIMITATIONS BUT USES HAVING() TO SHOW ONLY THOSE SUBMITTED THEIR CREDIT CARD INFO
+SELECT
+  E1.USER_ID,
+  SUM(VIEW_HOMEPAGE) AS VIEWED_HOMEPAGE,
+  SUM(USE_DEMO) AS USE_DEMO,
+  SUM(ENTER_CREDIT_CARD) AS ENTERED_CREDIT_CARD,
+  SUM(SUBMIT_CARD_INFO) AS SUBMIT_CARD_INFO,
+  SUM(SEE_BOUGHT_SCREEN) AS SEE_BOUGHT_SCREEN
+FROM (
+  -- GET THE FIRST TIME EACH USER VIEWED THE HOMEPAGE.
+  SELECT
+    USER_ID,
+    1 AS VIEW_HOMEPAGE,
+    MIN(TIME) AS VIEW_HOMEPAGE_TIME
+  FROM EVENTS_TABLE
+     WHERE
+     EVENT_TYPE IN (1, 2)
+  GROUP BY USER_ID
+) E1 LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS USE_DEMO,
+    TIME AS USE_DEMO_TIME
+  FROM EVENTS_TABLE
+  WHERE
+    USER_ID = E1.USER_ID AND
+       EVENT_TYPE IN (2, 3)
+  ORDER BY TIME
+) E2 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    USER_ID,
+    1 AS ENTER_CREDIT_CARD,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E2.USER_ID AND
+    EVENT_TYPE IN (3, 4)
+  ORDER BY TIME
+) E3 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SUBMIT_CARD_INFO,
+    USER_ID,
+    TIME AS ENTER_CREDIT_CARD_TIME
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E3.USER_ID AND
+    EVENT_TYPE IN (4, 5)
+  ORDER BY TIME
+) E4 ON TRUE LEFT JOIN LATERAL (
+  SELECT
+    1 AS SEE_BOUGHT_SCREEN
+  FROM  EVENTS_TABLE
+  WHERE
+    USER_ID = E4.USER_ID AND
+    EVENT_TYPE IN (5, 6)
+  ORDER BY TIME
+) E5 ON TRUE
+GROUP BY E1.USER_ID
+HAVING SUM(SUBMIT_CARD_INFO) > 0
+ORDER BY 6 DESC  NULLS LAST, 5 DESC  NULLS LAST, 4 DESC  NULLS LAST, 3 DESC  NULLS LAST, 2 DESC  NULLS LAST, 1
+LIMIT 15;
+ USER_ID | VIEWED_HOMEPAGE | USE_DEMO | ENTERED_CREDIT_CARD | SUBMIT_CARD_INFO | SEE_BOUGHT_SCREEN
+---------------------------------------------------------------------
+       2 |            1080 |     1080 |                1080 |             1080 |              1080
+       3 |             540 |      540 |                 540 |              540 |               540
+       4 |             252 |      252 |                 252 |              252 |               252
+       1 |             200 |      200 |                 200 |              200 |               200
+       6 |             128 |      128 |                 128 |              128 |               128
+       5 |              72 |       72 |                  72 |               72 |                72
+(6 rows)
+
+-- EXPLAIN ANALYZE ON THIS QUERY FAILS DUE TO #756
+-- AVG EXPRESSION USED ON ORDER BY
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG
+FROM (
+	 SELECT
+    	USER_ID
+    FROM
+		  USERS_TABLE
+	   WHERE
+		  (VALUE_1 > 2)
+	   GROUP BY
+      USER_ID
+	   HAVING
+      COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN (
+	SELECT
+		USER_ID, VALUE_2, VALUE_3
+	FROM
+		USERS_TABLE
+	WHERE
+		(VALUE_1 > 3)) AS B
+ON A.USER_ID = B.USER_ID
+WHERE
+  B.USER_ID IS NOT NULL
+GROUP BY
+  A.USER_ID
+ORDER BY
+  AVG(B.VALUE_3), 2, 1
+LIMIT 5;
+ USER_ID |    SUBQUERY_AVG
+---------------------------------------------------------------------
+       3 | 3.6000000000000000
+       5 | 2.1666666666666667
+       4 | 2.6666666666666667
+       1 | 2.3333333333333333
+(4 rows)
+
+-- ADD HAVING TO THE SAME QUERY
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG
+FROM (
+	SELECT
+    	USER_ID
+    FROM
+		  USERS_TABLE
+	   WHERE
+		(VALUE_1 > 2)
+	GROUP BY USER_ID
+	HAVING COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN (
+	SELECT
+		USER_ID, VALUE_2, VALUE_3
+	FROM
+		USERS_TABLE
+	WHERE
+		(VALUE_1 > 3)) AS B
+ON A.USER_ID = B.USER_ID
+WHERE
+  B.USER_ID IS NOT NULL
+GROUP BY
+  A.USER_ID
+HAVING
+  SUM(B.VALUE_3) > 5
+ORDER BY
+  AVG(B.VALUE_3), 2, 1
+LIMIT 5;
+ USER_ID |    SUBQUERY_AVG
+---------------------------------------------------------------------
+       3 | 3.6000000000000000
+       5 | 2.1666666666666667
+       4 | 2.6666666666666667
+       1 | 2.3333333333333333
+(4 rows)
+
+-- AVG ON THE VALUE_3 IS NOT A RESJUNK
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG, AVG(B.VALUE_3)
+FROM
+	(SELECT
+      USER_ID
+    FROM
+      USERS_TABLE
+	  WHERE
+      (VALUE_1 > 2)
+	  GROUP BY
+      USER_ID
+	 HAVING
+    COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN
+	(
+      SELECT
+        USER_ID, VALUE_2, VALUE_3
+	    FROM
+        USERS_TABLE
+	    WHERE
+        (VALUE_1 > 3)
+	) AS B
+	ON A.USER_ID = B.USER_ID
+WHERE
+  B.USER_ID IS NOT NULL
+GROUP BY
+  A.USER_ID
+ORDER BY
+  AVG(B.VALUE_3) DESC, 2, 1
+LIMIT 5;
+ USER_ID |    SUBQUERY_AVG    |       AVG
+---------------------------------------------------------------------
+       1 | 2.3333333333333333 | 3.33333333333333
+       4 | 2.6666666666666667 | 2.55555555555556
+       5 | 2.1666666666666667 | 2.16666666666667
+       3 | 3.6000000000000000 |              1.6
+(4 rows)
+
+-- A POWERFUL QUERY STRUCTURE THAT ANALYZES USERS/EVENTS
+-- USING (RELATION JOIN SUBQUERY JOIN RELATION)
+SELECT  U.USER_ID, SUB.VALUE_2, SUB.VALUE_3, COUNT(E2.USER_ID) COUNTS
+FROM
+	USERS_TABLE U
+	LEFT OUTER JOIN LATERAL
+	(SELECT
+      *
+   FROM
+      EVENTS_TABLE E1
+   WHERE
+      E1.USER_ID = U.USER_ID
+    ORDER BY
+      E1.VALUE_3 DESC
+    LIMIT 1
+    ) SUB
+	ON TRUE
+	LEFT OUTER JOIN EVENTS_TABLE E2
+	ON E2.USER_ID = SUB.USER_ID
+WHERE
+  E2.VALUE_2 > 1 AND E2.VALUE_2 < 5 AND U.VALUE_2 > 1 AND U.VALUE_2 < 5
+GROUP BY
+  U.USER_ID, SUB.VALUE_2, SUB.VALUE_3
+ORDER BY
+  4 DESC, 1 DESC, 2 ASC, 3 ASC
+LIMIT 10;
+ USER_ID | VALUE_2 | VALUE_3 | COUNTS
+---------------------------------------------------------------------
+       5 |       3 |       4 |    160
+       2 |       3 |       5 |    156
+       3 |       2 |       5 |    108
+       4 |       2 |       4 |     90
+       1 |       2 |       5 |     60
+       6 |       2 |       5 |     48
+(6 rows)
+
+-- DISTINCT USERS JOINED WITH EVENTS
+SELECT
+  AVG(EVENTS_TABLE.EVENT_TYPE) AS AVG_TYPE,
+  COUNT(*) AS USERS_COUNT
+FROM EVENTS_TABLE
+	JOIN
+	(SELECT
+      DISTINCT USER_ID
+   FROM
+    USERS_TABLE
+  ) AS DISTINCT_USERS
+  ON DISTINCT_USERS.USER_ID = EVENTS_TABLE.USER_ID
+GROUP BY
+  DISTINCT_USERS.USER_ID
+ORDER BY
+  USERS_COUNT DESC, AVG_TYPE DESC
+LIMIT 5;
+      AVG_TYPE      | USERS_COUNT
+---------------------------------------------------------------------
+ 2.3750000000000000 |          24
+ 2.5714285714285714 |          21
+ 2.5294117647058824 |          17
+ 2.7333333333333333 |          15
+ 2.2142857142857143 |          14
+(5 rows)
+
+-- REDUCE THE DATA SET, AGGREGATE AND JOIN
+SELECT
+  EVENTS_TABLE.EVENT_TYPE,
+  USERS_COUNT.CT
+FROM EVENTS_TABLE
+	JOIN
+	(SELECT DISTINCT_USERS.USER_ID, COUNT(1) AS CT
+     FROM
+     	(SELECT
+          USER_ID
+    	 FROM
+          USERS_TABLE
+  		) AS DISTINCT_USERS
+  	 GROUP BY
+        DISTINCT_USERS.USER_ID
+    ) AS USERS_COUNT
+    ON USERS_COUNT.USER_ID = EVENTS_TABLE.USER_ID
+ORDER BY
+  USERS_COUNT.CT DESC, EVENT_TYPE DESC
+LIMIT 5;
+ EVENT_TYPE | CT
+---------------------------------------------------------------------
+          5 | 26
+          4 | 26
+          3 | 26
+          3 | 26
+          3 | 26
+(5 rows)
+
+--- NOW, TEST (SUBQUERY JOIN SUBQUERY)
+SELECT N1.USER_ID, COUNT_1, TOTAL_COUNT
+FROM
+	(SELECT
+      USER_ID, COUNT(1) AS COUNT_1
+   FROM
+      USERS_TABLE
+   GROUP BY
+      USER_ID
+    ) N1
+ 	INNER JOIN
+  	(
+        SELECT
+          USER_ID, COUNT(1) AS TOTAL_COUNT
+        FROM
+         EVENTS_TABLE
+     GROUP BY
+        USER_ID, EVENT_TYPE
+    ) N2
+    ON (N2.USER_ID = N1.USER_ID)
+ORDER BY
+  TOTAL_COUNT DESC, COUNT_1 DESC, 1 DESC
+LIMIT 10;
+ USER_ID | COUNT_1 | TOTAL_COUNT
+---------------------------------------------------------------------
+       2 |      18 |           7
+       3 |      17 |           7
+       2 |      18 |           6
+       5 |      26 |           5
+       5 |      26 |           5
+       4 |      23 |           5
+       3 |      17 |           5
+       1 |       7 |           5
+       4 |      23 |           4
+       4 |      23 |           4
+(10 rows)
+
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG
+FROM
+	(SELECT
+      USER_ID
+   FROM
+    USERS_TABLE
+	 WHERE
+    (VALUE_1 > 2)
+	 GROUP BY
+    USER_ID
+	 HAVING
+    COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN
+	(SELECT
+      DISTINCT ON (USER_ID) USER_ID, VALUE_2, VALUE_3
+   FROM
+        USERS_TABLE
+   WHERE
+        (VALUE_1 > 3)
+   ORDER BY
+        1,2,3
+    ) AS B
+    ON A.USER_ID = B.USER_ID
+WHERE B.USER_ID IS NOT NULL
+GROUP BY A.USER_ID
+ORDER BY AVG(B.VALUE_3), 2, 1
+LIMIT 5;
+ USER_ID |      SUBQUERY_AVG
+---------------------------------------------------------------------
+       5 | 0.00000000000000000000
+       3 |     2.0000000000000000
+       4 | 1.00000000000000000000
+       1 | 0.00000000000000000000
+(4 rows)
+
+-- DISTINCT CLAUSE MUST INCLUDE PARTITION COLUMN
+-- WHEN USED IN TARGET LIST
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG
+FROM
+	(SELECT
+      USER_ID
+   FROM
+      USERS_TABLE
+	 WHERE
+      (VALUE_1 > 2)
+	 GROUP BY
+      USER_ID
+	 HAVING
+      COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN
+	(SELECT
+      DISTINCT ON (VALUE_2) VALUE_2 , USER_ID, VALUE_3
+	 FROM
+      USERS_TABLE
+	 WHERE
+      (VALUE_1 > 3)
+	 ORDER BY
+      1,2,3
+	) AS B
+	USING (USER_ID)
+GROUP BY USER_ID;
+ERROR:  cannot push down this subquery
+DETAIL:  Distinct on columns without partition column is currently unsupported
+SELECT A.USER_ID, AVG(B.VALUE_2) AS SUBQUERY_AVG
+FROM
+	(SELECT
+      USER_ID
+   FROM
+      USERS_TABLE
+	 WHERE
+      (VALUE_1 > 2)
+	 GROUP BY
+      USER_ID
+	 HAVING
+      COUNT(DISTINCT VALUE_1) > 2
+	) AS A
+	LEFT JOIN
+	(SELECT
+      DISTINCT ON (VALUE_2, USER_ID) VALUE_2 , USER_ID, VALUE_3
+	 FROM
+      USERS_TABLE
+	 WHERE
+      (VALUE_1 > 3)
+	 ORDER BY
+      1,2,3
+	) AS B
+	ON A.USER_ID = B.USER_ID
+WHERE
+  B.USER_ID IS NOT NULL
+GROUP BY
+  A.USER_ID
+ORDER BY
+  AVG(B.VALUE_3), 2, 1
+LIMIT 5;
+ USER_ID |    SUBQUERY_AVG
+---------------------------------------------------------------------
+       3 | 3.3333333333333333
+       5 | 2.2000000000000000
+       4 | 3.2500000000000000
+       1 | 2.3333333333333333
+(4 rows)
+
+SELECT USER_ID, EVENT_TYPE
+FROM
+	(SELECT *
+	 FROM
+	 	(
+	 		(SELECT
+          EVENT_TYPE, USER_ID AS A_USER_ID
+        FROM
+          EVENTS_TABLE) AS A
+      JOIN
+      (SELECT
+          MA.USER_ID AS USER_ID, MA.VALUE_2 AS VALUE_2,
+          (GREATEST(COALESCE((MA.VALUE_3 * MA.VALUE_2) / 20, 0.0) + GREATEST(1.0))) / 2 AS PROB
+       FROM
+          USERS_TABLE AS MA
+       WHERE
+          (MA.VALUE_2 > 1)
+       ORDER BY
+          PROB DESC, VALUE_2 DESC, USER_ID DESC
+        LIMIT 10
+        ) AS MA
+        ON (A.A_USER_ID = MA.USER_ID)
+      ) AS INNER_SUB
+  	ORDER BY
+      PROB DESC, VALUE_2 DESC, USER_ID DESC, EVENT_TYPE DESC
+   	LIMIT 10
+   	) AS OUTER_SUB
+ORDER BY
+  PROB DESC, VALUE_2 DESC, USER_ID DESC, EVENT_TYPE DESC
+LIMIT 10;
+ USER_ID | EVENT_TYPE
+---------------------------------------------------------------------
+       3 |          5
+       3 |          4
+       3 |          4
+       3 |          4
+       3 |          4
+       3 |          3
+       3 |          3
+       3 |          3
+       3 |          3
+       3 |          3
+(10 rows)
+
+-- VERY SIMILAR QUERY BUT PRODUCES DIFFERENT RESULT DUE TO
+-- ORDERING DIFFERENCE IN THE PREVIOUS ONE'S INNER QUERY
+SELECT USER_ID, EVENT_TYPE
+FROM
+	 (SELECT
+      EVENT_TYPE, USER_ID AS A_USER_ID
+    FROM
+      EVENTS_TABLE) AS A
+    JOIN
+   (SELECT
+     	 MA.USER_ID AS USER_ID, MA.VALUE_2 AS VALUE_2,
+       (GREATEST(COALESCE((MA.VALUE_3 * MA.VALUE_2) / 20, 0.0) + GREATEST(1.0))) / 2 AS PROB
+      FROM
+        USERS_TABLE AS MA
+      WHERE
+        (MA.VALUE_2 > 1)
+      ORDER BY
+        PROB DESC, USER_ID DESC
+      LIMIT 10
+     ) AS MA
+     ON (A.A_USER_ID = MA.USER_ID)
+ORDER BY
+  PROB DESC, EVENT_TYPE DESC, USER_ID DESC
+LIMIT 10;
+ USER_ID | EVENT_TYPE
+---------------------------------------------------------------------
+       3 |          5
+       2 |          5
+       2 |          5
+       3 |          4
+       3 |          4
+       3 |          4
+       3 |          4
+       2 |          4
+       2 |          4
+       2 |          4
+(10 rows)
+
+-- NOW THEY PRODUCE THE SAME RESULT WHEN ORDERING FIXED IN 'OUTER_SUB'
+SELECT USER_ID, EVENT_TYPE
+FROM
+	(SELECT *
+	 FROM
+	 	(
+	 		(SELECT
+          EVENT_TYPE, USER_ID AS A_USER_ID
+       FROM
+        EVENTS_TABLE
+      ) AS A
+      JOIN
+      (SELECT
+          MA.USER_ID AS USER_ID, MA.VALUE_2 AS VALUE_2,
+          (GREATEST(COALESCE((MA.VALUE_3 * MA.VALUE_2) / 20, 0.0) + GREATEST(1.0))) / 2 AS PROB
+       FROM
+        USERS_TABLE AS MA
+       WHERE
+          (MA.VALUE_2 > 1)
+        ORDER BY
+          PROB DESC, USER_ID DESC
+        LIMIT 10
+        ) AS MA
+         ON (A.A_USER_ID = MA.USER_ID)
+      ) AS INNER_SUB
+  	ORDER BY
+      PROB DESC, EVENT_TYPE DESC, USER_ID DESC
+   	LIMIT 10
+   	) AS OUTER_SUB
+ORDER BY
+  PROB DESC, EVENT_TYPE DESC, USER_ID DESC
+LIMIT 10;
+ USER_ID | EVENT_TYPE
+---------------------------------------------------------------------
+       3 |          5
+       2 |          5
+       2 |          5
+       3 |          4
+       3 |          4
+       3 |          4
+       3 |          4
+       2 |          4
+       2 |          4
+       2 |          4
+(10 rows)
+
+-- THIS IS ONE COMPLEX JOIN QUERY DERIVED FROM A USER'S PRODUCTION QUERY
+-- DECLARE THE FUNCTION ON WORKERS AND MASTER
+-- WITH ARRAY_INDEX:
+CREATE OR REPLACE FUNCTION ARRAY_INDEX(ANYARRAY, ANYELEMENT)
+      RETURNS INT AS $$
+        SELECT I
+        FROM (SELECT GENERATE_SERIES(ARRAY_LOWER($1, 1), ARRAY_UPPER($1, 1))) G(I)
+        WHERE $1 [I] = $2
+        LIMIT 1;
+    $$ LANGUAGE SQL;
+SELECT *
+FROM
+  (SELECT *
+   FROM (
+           (SELECT USER_ID AS USER_ID_E,
+                   EVENT_TYPE AS EVENT_TYPE_E
+            FROM EVENTS_TABLE ) AS MA_E
+         JOIN
+           (SELECT VALUE_2,
+                   VALUE_3,
+                   USER_ID
+            FROM
+              (SELECT *
+               FROM (
+                       (SELECT USER_ID_P AS USER_ID
+                        FROM
+                          (SELECT *
+                           FROM (
+                                   (SELECT
+                                      USER_ID AS USER_ID_P
+                                    FROM
+                                      EVENTS_TABLE
+                                    WHERE
+                                      (EVENT_TYPE IN (1,2,3,4,5)) ) AS MA_P
+                                 JOIN
+                                   (SELECT
+                                      USER_ID AS USER_ID_A
+                                    FROM
+                                      USERS_TABLE
+                                    WHERE
+                                      (VALUE_2 % 5 = 1) ) AS A
+                                  ON (A.USER_ID_A = MA_P.USER_ID_P) ) ) AS A_MA_P ) AS INNER_FILTER_Q
+                     JOIN
+                       (SELECT
+                          VALUE_2, VALUE_3, USER_ID AS USER_ID_CK
+                        FROM
+                          EVENTS_TABLE
+                        WHERE
+                          EVENT_TYPE = ANY(ARRAY [4, 5, 6])
+                        ORDER BY
+                          VALUE_3 ASC, USER_ID_CK DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+                        LIMIT 10 )
+                       AS MA_CK ON (MA_CK.USER_ID_CK = INNER_FILTER_Q.USER_ID) )
+                    AS INNER_SUB_Q
+                    ORDER BY
+                        VALUE_3 ASC, USER_ID_CK DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+                    LIMIT 10 )
+                AS OUTER_SUB_Q
+                ORDER BY
+                  VALUE_3 ASC, USER_ID DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+                LIMIT 10)
+            AS INNER_SEARCH_Q
+          ON (MA_E.USER_ID_E = INNER_SEARCH_Q.USER_ID) )
+        AS OUTER_INNER_SUB_Q
+        ORDER BY
+          VALUE_3 ASC, USER_ID DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC, EVENT_TYPE_E DESC
+        LIMIT 10)
+AS OUTER_OUTER_SUB_Q
+ORDER BY
+  VALUE_3 ASC, USER_ID DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC, EVENT_TYPE_E DESC
+LIMIT 10;
+ USER_ID_E | EVENT_TYPE_E | VALUE_2 | VALUE_3 | USER_ID
+---------------------------------------------------------------------
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+(10 rows)
+
+-- TOP LEVEL SELECT * IS REMOVED NOW THERE IS
+-- A JOIN AT TOP LEVEL.
+SELECT *
+FROM
+	(
+		(SELECT
+		 	USER_ID AS USER_ID_E, EVENT_TYPE AS EVENT_TYPE_E
+     FROM
+      EVENTS_TABLE
+    ) AS MA_E
+    JOIN
+      (SELECT
+          VALUE_2, VALUE_3, USER_ID
+       FROM
+       (SELECT
+          *
+        FROM
+         	(
+         		(SELECT
+                USER_ID_P AS USER_ID
+             FROM
+               	(SELECT
+                    *
+                 FROM
+                  	(
+                    		(SELECT
+                            USER_ID AS USER_ID_P
+                         FROM
+                          EVENTS_TABLE
+                         WHERE
+                          (EVENT_TYPE IN (1, 2, 3, 4, 5))
+                       	 ) AS MA_P
+                        JOIN
+                         (SELECT
+                            USER_ID AS USER_ID_A
+                         	 FROM
+                            USERS_TABLE
+                         	 WHERE
+                            (VALUE_2 % 5 = 1)
+                         	) AS A
+                         	ON (A.USER_ID_A = MA_P.USER_ID_P)
+                     	)
+                       ) AS A_MA_P
+                   ) AS INNER_FILTER_Q
+                   JOIN
+                   (SELECT
+                        VALUE_2, VALUE_3, USER_ID AS USER_ID_CK
+                    FROM
+                      EVENTS_TABLE
+                    WHERE
+                      EVENT_TYPE = ANY(ARRAY [4, 5, 6])
+                    ORDER BY
+                     		VALUE_3 ASC, USER_ID_CK DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+                    LIMIT 10
+                   ) AS MA_CK
+                   ON (MA_CK.USER_ID_CK = INNER_FILTER_Q.USER_ID)
+                ) AS INNER_SUB_Q
+            ORDER BY
+               	VALUE_3 ASC, USER_ID_CK DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+                LIMIT 10
+            ) AS OUTER_SUB_Q
+        ORDER BY
+       	  VALUE_3 ASC, USER_ID DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC
+        LIMIT 10) AS INNER_SEARCH_Q
+       ON (MA_E.USER_ID_E = INNER_SEARCH_Q.USER_ID)
+     ) AS OUTER_INNER_SUB_Q
+ORDER BY
+	VALUE_3 ASC, USER_ID DESC, ARRAY_INDEX(ARRAY [1, 2, 3], (VALUE_2 % 3)) ASC, EVENT_TYPE_E DESC
+LIMIT 10;
+ USER_ID_E | EVENT_TYPE_E | VALUE_2 | VALUE_3 | USER_ID
+---------------------------------------------------------------------
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+         5 |            5 |       2 |       0 |       5
+(10 rows)
+
+-- DROP CREATED FUNCTIONS
+DROP FUNCTION ARRAY_INDEX(ANYARRAY, ANYELEMENT);
+-- A QUERY WITH A CONSTANT SUBQUERY
+SELECT COUNT(*) AS SUBQUERY_COUNT
+FROM (
+  SELECT
+    USER_ID
+  FROM
+    USERS_TABLE
+  WHERE
+    (VALUE_1 = '1' OR VALUE_1 = '3')
+  GROUP BY USER_ID
+  HAVING COUNT(DISTINCT VALUE_1) = 2
+  ) AS A
+  LEFT JOIN (
+  SELECT
+    1 AS USER_ID
+  ) AS B
+  ON A.USER_ID = B.USER_ID
+WHERE B.USER_ID IS NULL
+GROUP BY A.USER_ID;
+ SUBQUERY_COUNT
+---------------------------------------------------------------------
+              1
+              1
+              1
+              1
+              1
+(5 rows)
+
+-- VOLATILE FUNCTION IN THE SUBQUERY
+SELECT COUNT(*) AS SUBQUERY_COUNT
+FROM (
+  SELECT
+      USER_ID
+    FROM
+    USERS_TABLE
+  WHERE
+    (VALUE_1 = '1' OR VALUE_1 = '3')
+  GROUP BY USER_ID
+  HAVING COUNT(DISTINCT VALUE_1) = 2
+  ) AS A
+  INNER JOIN (
+  SELECT
+    RANDOM()::INT AS USER_ID
+  ) AS B
+  ON A.USER_ID = B.USER_ID
+WHERE B.USER_ID IS NULL
+GROUP BY A.USER_ID;
+ERROR:  cannot push down this subquery
+DETAIL:  Subqueries without a FROM clause can only contain immutable functions
+-- THIS IS SLIGHTLY DIFFERENT, WE USE RTE_VALUES HERE
+SELECT COUNT(*) AS SUBQUERY_COUNT
+FROM (SELECT
+        USER_ID
+      FROM
+        USERS_TABLE
+      WHERE
+        (VALUE_1 = '1' OR VALUE_1 = '3' )
+      GROUP BY
+        USER_ID
+      HAVING
+        COUNT(DISTINCT VALUE_1) = 2) AS A
+    INNER JOIN
+     (SELECT
+        *
+      FROM
+        (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T (USER_ID, LETTER)) AS B
+    ON A.USER_ID = B.USER_ID
+WHERE B.USER_ID IS NULL
+GROUP BY A.USER_ID;
+ SUBQUERY_COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+-- SAME QUERY WITHOUT LIMIT/OFFSET RETURNS 30 ROWS
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+-- NOW, LETS USE A SIMPLE EXPRESSION ON THE LIMIT AND EXPLICIT COERCION ON THE OFFSET
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT
+      U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM
+      USERS_TABLE AS U,
+      EVENTS_TABLE AS E
+    WHERE
+      U.USER_ID = E.USER_ID AND E.EVENT_TYPE IN (1, 2)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1
+LIMIT 1+1 OFFSET 1::SMALLINT;
+DEBUG:  push down of limit count: 3
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       4 |          184
+       2 |          180
+(2 rows)
+
+-- NOW, LETS USE IMPLICIT COERSION IN LIMIT AND A SIMPLE EXPRESSIONS ON OFFSET
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT
+      U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM
+      USERS_TABLE AS U,
+      EVENTS_TABLE AS E
+    WHERE
+      U.USER_ID = E.USER_ID AND E.EVENT_TYPE IN (1, 2)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1
+LIMIT '3' OFFSET 2+1;
+DEBUG:  push down of limit count: 6
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       5 |          156
+       6 |           40
+       1 |           28
+(3 rows)
+
+-- CREATE A TEST FUNCTION WHICH IS MARKED AS VOLATILE
+CREATE OR REPLACE FUNCTION VOLATILE_FUNC_TEST()
+      RETURNS INT AS $$
+        SELECT 1;
+    $$ LANGUAGE SQL VOLATILE;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+-- UXMPP SHOULD BE ABLE TO EVALUTE FUNCTIONS/ROW COMPARISONS ON THE LIMIT/OFFSET
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT
+      U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM
+      USERS_TABLE AS U,
+      EVENTS_TABLE AS E
+    WHERE
+      U.USER_ID = E.USER_ID AND E.EVENT_TYPE IN (1, 2, 3, 4)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1
+LIMIT VOLATILE_FUNC_TEST() + (ROW(1,2,NULL) < ROW(1,3,0))::INT OFFSET VOLATILE_FUNC_TEST() + VOLATILE_FUNC_TEST();
+DEBUG:  push down of limit count: 4
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       3 |          340
+       5 |          312
+(2 rows)
+
+-- NOW, LETS USE EXPRESSIONS ON BOTH THE LIMIT AND OFFSET
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT
+      U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM
+      USERS_TABLE AS U,
+      EVENTS_TABLE AS E
+    WHERE
+      U.USER_ID = E.USER_ID AND E.EVENT_TYPE IN (1, 2)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1
+LIMIT (5 > 4)::INT OFFSET
+                    CASE
+                      WHEN 5 != 5 THEN 27
+                      WHEN 1 > 5 THEN 28
+                      ELSE 2
+                  END;
+DEBUG:  push down of limit count: 3
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       2 |          180
+(1 row)
+
+-- WE DON'T ALLOW PARAMETERS ON THE LIMIT/OFFSET CLAUSES
+PREPARE PARAMETRIZED_LIMIT AS
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+   SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+   FROM (
+     SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+     FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+     WHERE U.USER_ID = E.USER_ID
+       AND E.EVENT_TYPE IN (1, 2)
+   ) T
+   GROUP BY USER_ID
+ ) Q
+ ORDER BY 2 DESC, 1
+ LIMIT $1 OFFSET $2;
+ EXECUTE PARAMETRIZED_LIMIT(1,1);
+DEBUG:  push down of limit count: 2
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       4 |          184
+(1 row)
+
+PREPARE PARAMETRIZED_OFFSET AS
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+   SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+   FROM (
+     SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+     FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+     WHERE U.USER_ID = E.USER_ID
+       AND E.EVENT_TYPE IN (1, 2)
+   ) T
+   GROUP BY USER_ID
+ ) Q
+ ORDER BY 2 DESC, 1
+ LIMIT 1 OFFSET $1;
+ EXECUTE PARAMETRIZED_OFFSET(1);
+DEBUG:  push down of limit count: 2
+ USER_ID | ARRAY_LENGTH
+---------------------------------------------------------------------
+       4 |          184
+(1 row)
+
+SET CLIENT_MIN_MESSAGES TO DEFAULT;
+DROP FUNCTION VOLATILE_FUNC_TEST();
+CREATE FUNCTION TEST_JOIN_FUNCTION_2(INTEGER, INTEGER) RETURNS BOOL
+    AS 'SELECT $1 > $2;'
+    LANGUAGE SQL
+    IMMUTABLE
+    RETURNS NULL ON NULL INPUT;
+-- WE DON'T SUPPORT JOINS VIA FUNCTIONS
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+    WHERE TEST_JOIN_FUNCTION_2(U.USER_ID, E.USER_ID)
+  ) T
+  GROUP BY USER_ID
+) Q
+ORDER BY 2 DESC, 1;
+ERROR:   complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- NOTE THAT THE FOLLOWING QUERY HAS BOTH EQUI-JOINS ON THE PARTITION KEYS
+-- AND NON-EQUI-JOINS ON OTHER COLUMNS. WE NOW SUPPORT QUERY FILTERS
+-- HAVING NON-EQUI-JOINS AS LONG AS THEY HAVE EQUI-JOINS ON PARTITION KEYS.
+SELECT
+    USERS_TABLE.USER_ID, USERS_TABLE.VALUE_1, PROB
+FROM
+   USERS_TABLE
+        JOIN
+   (SELECT
+      MA.USER_ID, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 3 AND SHORT_LIST.EVENT_TYPE < 3
+    ) TEMP
+  ON USERS_TABLE.USER_ID = TEMP.USER_ID
+  WHERE
+    USERS_TABLE.VALUE_1 < 3 AND TEST_JOIN_FUNCTION_2(USERS_TABLE.USER_ID, TEMP.USER_ID);
+ USER_ID | VALUE_1 | PROB
+---------------------------------------------------------------------
+(0 rows)
+
+-- WE DO SUPPORT THE FOLLOWING SINCE THERE IS ALREADY AN EQUALITY ON THE PARTITION
+-- KEY AND WE HAVE AN ADDITIONAL JOIN VIA A FUNCTION
+SELECT
+    TEMP.USER_ID, USERS_TABLE.VALUE_1, PROB
+FROM
+   USERS_TABLE
+        JOIN
+   (SELECT
+      MA.USER_ID, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB, RANDOM()
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 3 AND SHORT_LIST.EVENT_TYPE < 4 AND
+       TEST_JOIN_FUNCTION_2(MA.VALUE_1, SHORT_LIST.VALUE_2)
+    ) TEMP
+  ON USERS_TABLE.USER_ID = TEMP.USER_ID
+  WHERE
+    USERS_TABLE.VALUE_1 < 3
+  ORDER BY 2 DESC, 1 DESC
+  LIMIT 10;
+ USER_ID | VALUE_1 |          PROB
+---------------------------------------------------------------------
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       6 |       2 | 0.50000000000000000000
+       5 |       2 | 0.50000000000000000000
+(10 rows)
+
+-- SIMILARLY WE DO SUPPORT NON EQUI JOINS ON COLUMNS IF THERE IS AREADY
+-- AN EQUALITY JOIN
+SELECT
+  COUNT(*)
+FROM
+  (SELECT
+    EVENT_TYPE, RANDOM()
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.TIME > USERS_TABLE.TIME AND
+    EVENTS_TABLE.VALUE_2 IN (0, 4)
+  ) AS FOO;
+ COUNT
+---------------------------------------------------------------------
+   180
+(1 row)
+
+-- THE OTHER WAY AROUND IS NOT SUPPORTED
+SELECT
+  COUNT(*)
+FROM
+  (SELECT
+    EVENT_TYPE, RANDOM()
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID > USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.TIME = USERS_TABLE.TIME AND
+    EVENTS_TABLE.VALUE_2 IN (0, 4)
+  ) AS FOO;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- WE CAN EVEN ALLOW THAT ON TOP LEVEL JOINS
+SELECT
+  COUNT(*)
+FROM
+  (SELECT
+    EVENT_TYPE, RANDOM(), EVENTS_TABLE.USER_ID
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.VALUE_2 IN (0, 4)
+  ) AS FOO,
+(SELECT
+    EVENT_TYPE, RANDOM(), EVENTS_TABLE.USER_ID
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.VALUE_2 IN (1, 5)
+  ) AS BAR
+WHERE FOO.EVENT_TYPE > BAR.EVENT_TYPE
+AND FOO.USER_ID = BAR.USER_ID;
+ COUNT
+---------------------------------------------------------------------
+ 11971
+(1 row)
+
+-- NOTE THAT THE FOLLOWING IS NOT SUPPORTED
+-- SINCE THE TOP LEVEL JOIN IS NOT ON THE DISTRIBUTION KEY
+SELECT
+  COUNT(*)
+FROM
+  (SELECT
+    EVENT_TYPE, RANDOM()
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.VALUE_2 IN (0, 4)
+  ) AS FOO,
+(SELECT
+    EVENT_TYPE, RANDOM()
+  FROM
+    EVENTS_TABLE, USERS_TABLE
+  WHERE
+    EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID AND
+    EVENTS_TABLE.VALUE_2 IN (1, 5)
+  ) AS BAR
+WHERE FOO.EVENT_TYPE = BAR.EVENT_TYPE;
+ERROR:   complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- DISTINCT IN THE OUTER QUERY AND DISTINCT IN THE SUBQUERY
+SELECT
+    DISTINCT USERS_IDS.USER_ID
+FROM
+   (SELECT DISTINCT USER_ID FROM USERS_TABLE) AS USERS_IDS
+        JOIN
+   (SELECT
+      MA.USER_ID, MA.VALUE_1, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 3 AND SHORT_LIST.EVENT_TYPE < 3
+    ) TEMP
+  ON USERS_IDS.USER_ID = TEMP.USER_ID
+  WHERE TEMP.VALUE_1 < 3
+  ORDER BY 1
+  LIMIT 5;
+ USER_ID
+---------------------------------------------------------------------
+       1
+       2
+       3
+       4
+       5
+(5 rows)
+
+-- DISTINCT ON IN THE OUTER QUERY AND DISTINCT IN THE SUBQUERY
+SELECT
+    DISTINCT ON (USERS_IDS.USER_ID) USERS_IDS.USER_ID, TEMP.VALUE_1, PROB
+FROM
+   (SELECT DISTINCT USER_ID FROM USERS_TABLE) AS USERS_IDS
+        JOIN
+   (SELECT
+      MA.USER_ID, MA.VALUE_1, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 3 AND SHORT_LIST.EVENT_TYPE < 2
+    ) TEMP
+  ON USERS_IDS.USER_ID = TEMP.USER_ID
+  WHERE TEMP.VALUE_1 < 3
+  ORDER BY 1, 2
+  LIMIT 5;
+ USER_ID | VALUE_1 |          PROB
+---------------------------------------------------------------------
+       1 |       1 | 0.50000000000000000000
+       2 |       0 | 0.50000000000000000000
+       3 |       0 | 0.50000000000000000000
+       4 |       0 | 0.50000000000000000000
+       5 |       0 | 0.50000000000000000000
+(5 rows)
+
+-- DISTINCT ON IN THE OUTER QUERY AND DISTINCT ON IN THE SUBQUERY
+SELECT
+    DISTINCT ON (USERS_IDS.USER_ID) USERS_IDS.USER_ID, TEMP.VALUE_1, PROB
+FROM
+   (SELECT DISTINCT ON (USER_ID) USER_ID, VALUE_1 FROM USERS_TABLE ORDER BY 1,2) AS USERS_IDS
+        JOIN
+   (SELECT
+      MA.USER_ID, MA.VALUE_1, (GREATEST(COALESCE(MA.VALUE_4 / 250, 0.0) + GREATEST(1.0))) / 2 AS PROB
+    FROM
+      USERS_TABLE AS MA, EVENTS_TABLE AS SHORT_LIST
+    WHERE
+      SHORT_LIST.USER_ID = MA.USER_ID AND MA.VALUE_1 < 2 AND SHORT_LIST.EVENT_TYPE < 3
+    ) TEMP
+  ON USERS_IDS.USER_ID = TEMP.USER_ID
+  ORDER BY 1,2
+  LIMIT 5;
+ USER_ID | VALUE_1 |          PROB
+---------------------------------------------------------------------
+       1 |       1 | 0.50000000000000000000
+       2 |       0 | 0.50000000000000000000
+       3 |       0 | 0.50000000000000000000
+       4 |       0 | 0.50000000000000000000
+       5 |       0 | 0.50000000000000000000
+(5 rows)
+
+-- GETTING AGGREGATION OF VALUE WHICH IS CREATED BY AGGREGATION IN SUBQUERY
+SELECT
+  COUNT(1),
+  AVG(AGG_VALUE)
+FROM
+  (SELECT
+    USERS_TABLE.USER_ID,
+    AVG(USERS_TABLE.VALUE_1 / EVENTS_TABLE.VALUE_4) AS AGG_VALUE
+  FROM
+    USERS_TABLE,
+    EVENTS_TABLE
+  WHERE
+    USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+  GROUP BY
+    1
+  ) AS TEMP;
+ COUNT | AVG
+---------------------------------------------------------------------
+     6 |
+(1 row)
+
+-- TEST THE CASE WHEN A SUBQUERY HAS A LATERAL REFERENCE TO TWO LEVELS UPPER
+SELECT
+ B.USER_ID, B.VALUE_2, B.CNT
+FROM (
+ SELECT
+   USER_ID,
+   VALUE_2
+ FROM EVENTS_TABLE
+ WHERE EVENTS_TABLE.USER_ID BETWEEN 2 AND 5
+) A,
+LATERAL (
+ SELECT
+   USER_ID, VALUE_2, COUNT(*) AS CNT
+ FROM (
+   SELECT
+     VALUE_2, TIME, USER_ID
+   FROM EVENTS_TABLE
+   WHERE USER_ID BETWEEN 2 AND 5
+     AND EVENTS_TABLE.USER_ID = A.USER_ID
+     AND EVENTS_TABLE.VALUE_2 = A.VALUE_2
+   ORDER BY TIME DESC
+ ) EVENTS
+ GROUP BY USER_ID, VALUE_2
+) B
+ORDER BY USER_ID, VALUE_2, CNT
+LIMIT 1;
+ USER_ID | VALUE_2 | CNT
+---------------------------------------------------------------------
+       2 |       0 |   1
+(1 row)
+
+DROP FUNCTION TEST_JOIN_FUNCTION_2(INTEGER, INTEGER);
+SET UXMPP.ENABLE_ROUTER_EXECUTION TO TRUE;
+SET UXMPP.SUBQUERY_PUSHDOWN TO OFF;

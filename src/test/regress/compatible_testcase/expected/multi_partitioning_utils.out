@@ -1,0 +1,434 @@
+-- ===================================================================
+-- CREATE TEST FUNCTIONS
+-- ===================================================================
+CREATE FUNCTION GENERATE_ALTER_TABLE_DETACH_PARTITION_COMMAND(REGCLASS)
+    RETURNS TEXT
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE FUNCTION GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND(REGCLASS)
+    RETURNS TEXT
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE FUNCTION GENERATE_PARTITION_INFORMATION(REGCLASS)
+    RETURNS TEXT
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE FUNCTION PRINT_PARTITIONS(REGCLASS)
+    RETURNS TEXT
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE FUNCTION TABLE_INHERITS(REGCLASS)
+    RETURNS BOOL
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE FUNCTION TABLE_INHERITED(REGCLASS)
+    RETURNS BOOL
+    AS 'uxmpp'
+    LANGUAGE C STRICT;
+CREATE OR REPLACE FUNCTION DETACH_AND_ATTACH_PARTITION(PARTITION_NAME REGCLASS, PARENT_TABLE_NAME REGCLASS)
+RETURNS VOID LANGUAGE PLUXSQL VOLATILE
+AS $FUNCTION$
+DECLARE
+  DETACH_PARTITION_COMMAND TEXT := '';
+	ATTACH_PARTITION_COMMAND TEXT := '';
+	COMMAND_RESULT TEXT := '';
+
+BEGIN
+   -- FIRST GENERATE THE COMMAND
+   SELECT PUBLIC.GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND(PARTITION_NAME) INTO ATTACH_PARTITION_COMMAND;
+
+   -- NOW GENEREATE THE DETACH COMMAND
+   SELECT PUBLIC.GENERATE_ALTER_TABLE_DETACH_PARTITION_COMMAND(PARTITION_NAME) INTO DETACH_PARTITION_COMMAND;
+
+   -- LATER DETACH THE SAME PARTITION
+   EXECUTE DETACH_PARTITION_COMMAND;
+
+   -- NOT ATTACH IT AGAIN
+   EXECUTE ATTACH_PARTITION_COMMAND;
+END;
+$FUNCTION$;
+CREATE OR REPLACE FUNCTION DROP_AND_RECREATE_PARTITIONED_TABLE(PARENT_TABLE_NAME REGCLASS)
+RETURNS VOID LANGUAGE PLUXSQL VOLATILE
+AS $FUNCTION$
+DECLARE
+	COMMAND TEXT := '';
+
+BEGIN
+   -- FIRST GENERATE THE COMMAND
+   CREATE TABLE PARTITIONED_TABLE_CREATE_COMMANDS AS SELECT MASTER_GET_TABLE_DDL_EVENTS(PARENT_TABLE_NAME::TEXT);
+
+   -- LATER DETACH THE SAME PARTITION
+   EXECUTE 'DROP TABLE ' || PARENT_TABLE_NAME::TEXT || ';';
+
+   FOR COMMAND IN SELECT * FROM PARTITIONED_TABLE_CREATE_COMMANDS
+   LOOP
+        -- CAN DO SOME PROCESSING HERE
+   		EXECUTE COMMAND;
+    END LOOP;
+
+    DROP TABLE PARTITIONED_TABLE_CREATE_COMMANDS;
+
+END;
+$FUNCTION$;
+-- CREATE A PARTITIONED TABLE
+CREATE TABLE DATE_PARTITIONED_TABLE(ID INT, TIME DATE) PARTITION BY RANGE (TIME);
+-- WE SHOULD BE ABLE TO GET THE PARTITIONING INFORMATION EVEN IF THERE ARE NO PARTITIONS
+SELECT GENERATE_PARTITION_INFORMATION('DATE_PARTITIONED_TABLE');
+ GENERATE_PARTITION_INFORMATION 
+--------------------------------
+ RANGE ("TIME")
+(1 row)
+
+-- WE SHOULD BE ABLE TO DROP AND RE-CREATE THE PARTITIONED TABLE USING THE COMMAND THAT UXMPP GENERATE
+SELECT DROP_AND_RECREATE_PARTITIONED_TABLE('DATE_PARTITIONED_TABLE');
+ DROP_AND_RECREATE_PARTITIONED_TABLE 
+-------------------------------------
+ 
+(1 row)
+
+-- WE SHOULD ALSO BE ABLE TO SEE THE PARTITION BY ... FOR THE PARENT TABLE
+SELECT MASTER_GET_TABLE_DDL_EVENTS('DATE_PARTITIONED_TABLE');
+                                    MASTER_GET_TABLE_DDL_EVENTS                                    
+---------------------------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.DATE_PARTITIONED_TABLE (ID INTEGER, "TIME" DATE) PARTITION BY RANGE ("TIME") 
+ ALTER TABLE PUBLIC.DATE_PARTITIONED_TABLE OWNER TO UXDB
+(2 rows)
+
+-- NOW CREATE THE PARTITIONS
+CREATE TABLE DATE_PARTITION_2006 PARTITION OF DATE_PARTITIONED_TABLE FOR VALUES FROM ('2006-01-01') TO ('2007-01-01');
+CREATE TABLE DATE_PARTITION_2007 PARTITION OF DATE_PARTITIONED_TABLE FOR VALUES FROM ('2007-01-01') TO ('2008-01-01');
+-- WE SHOULD BE ABLE TO GET THE PARTITIONING INFORMATION AFTER THE PARTITIONS ARE CREATED
+SELECT GENERATE_PARTITION_INFORMATION('DATE_PARTITIONED_TABLE');
+ GENERATE_PARTITION_INFORMATION 
+--------------------------------
+ RANGE ("TIME")
+(1 row)
+
+-- LETS GET THE ATTACH PARTITION COMMANDS
+SELECT GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('DATE_PARTITION_2006');
+                                                            GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PUBLIC.DATE_PARTITIONED_TABLE ATTACH PARTITION PUBLIC.DATE_PARTITION_2006 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007');
+(1 row)
+
+SELECT GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('DATE_PARTITION_2007');
+                                                            GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PUBLIC.DATE_PARTITIONED_TABLE ATTACH PARTITION PUBLIC.DATE_PARTITION_2007 FOR VALUES FROM ('Mon Jan 01 00:00:00 2007') TO ('Tue Jan 01 00:00:00 2008');
+(1 row)
+
+-- DETACH AND ATTACH THE PARTITION BY THE COMMAND GENERATED BY US
+\d+ DATE_PARTITIONED_TABLE
+                                   Partitioned table "PUBLIC.DATE_PARTITIONED_TABLE"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           |          |         | plain   |                             |              | 
+ TIME   | DATE    |           |          |         | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Partitions: DATE_PARTITION_2006 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007'),
+            DATE_PARTITION_2007 FOR VALUES FROM ('Mon Jan 01 00:00:00 2007') TO ('Tue Jan 01 00:00:00 2008')
+
+SELECT DETACH_AND_ATTACH_PARTITION('DATE_PARTITION_2007', 'DATE_PARTITIONED_TABLE');
+ DETACH_AND_ATTACH_PARTITION 
+-----------------------------
+ 
+(1 row)
+
+-- CHECK THAT BOTH PARTITIONS ARE VISIABLE
+\d+ DATE_PARTITIONED_TABLE
+                                   Partitioned table "PUBLIC.DATE_PARTITIONED_TABLE"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           |          |         | plain   |                             |              | 
+ TIME   | DATE    |           |          |         | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Partitions: DATE_PARTITION_2006 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007'),
+            DATE_PARTITION_2007 FOR VALUES FROM ('Mon Jan 01 00:00:00 2007') TO ('Tue Jan 01 00:00:00 2008')
+
+-- MAKE SURE THAT INTER SHARD COMMANDS WORK AS EXPECTED
+-- ASSUME THAT THE SHARDID IS 100
+CREATE TABLE DATE_PARTITIONED_TABLE_100 (ID INT, TIME DATE) PARTITION BY RANGE (TIME);
+CREATE TABLE DATE_PARTITION_2007_100 (ID INT, TIME DATE );
+-- NOW CREATE THE PARTITIONING HIERARCY
+SELECT WORKER_APPLY_INTER_SHARD_DDL_COMMAND(REFERENCING_SHARD:=100, REFERENCING_SCHEMA_NAME:='PUBLIC',
+											REFERENCED_SHARD:=100, REFERENCED_SCHEMA_NAME:='PUBLIC',
+											COMMAND:='ALTER TABLE DATE_PARTITIONED_TABLE ATTACH PARTITION DATE_PARTITION_2007 FOR VALUES FROM (''2007-01-01'') TO (''2008-01-02'')' );
+ WORKER_APPLY_INTER_SHARD_DDL_COMMAND 
+--------------------------------------
+ 
+(1 row)
+
+-- THE HIERARCY IS SUCCESSFULLY CREATED
+\d+ DATE_PARTITIONED_TABLE_100
+                                 Partitioned table "PUBLIC.DATE_PARTITIONED_TABLE_100"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           |          |         | plain   |                             |              | 
+ TIME   | DATE    |           |          |         | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Partitions: DATE_PARTITION_2007_100 FOR VALUES FROM ('Mon Jan 01 00:00:00 2007') TO ('Wed Jan 02 00:00:00 2008')
+
+-- UXMPP CAN ALSO GET THE DDL EVENTS FOR THE PARTITIONS AS REGULAR TABLES
+SELECT MASTER_GET_TABLE_DDL_EVENTS('DATE_PARTITION_2007_100');
+                           MASTER_GET_TABLE_DDL_EVENTS                            
+----------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.DATE_PARTITION_2007_100 (ID INTEGER, "TIME" DATE) USING HEAP
+ ALTER TABLE PUBLIC.DATE_PARTITION_2007_100 OWNER TO UXDB
+(2 rows)
+
+-- NOW BREAK THE PARTITIONING HIERARCY
+SELECT WORKER_APPLY_INTER_SHARD_DDL_COMMAND(REFERENCING_SHARD:=100, REFERENCING_SCHEMA_NAME:='PUBLIC',
+                      REFERENCED_SHARD:=100, REFERENCED_SCHEMA_NAME:='PUBLIC',
+                      COMMAND:='ALTER TABLE DATE_PARTITIONED_TABLE DETACH PARTITION DATE_PARTITION_2007' );
+ WORKER_APPLY_INTER_SHARD_DDL_COMMAND 
+--------------------------------------
+ 
+(1 row)
+
+-- THE HIERARCY IS SUCCESSFULLY BROKEN
+\d+ DATE_PARTITIONED_TABLE_100
+                                 Partitioned table "PUBLIC.DATE_PARTITIONED_TABLE_100"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           |          |         | plain   |                             |              | 
+ TIME   | DATE    |           |          |         | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Number of partitions: 0
+
+-- NOW LETS HAVE SOME MORE COMPLEX PARTITIONING HIERARCIES WITH
+-- TABLES ON DIFFERENT SCHEMAS AND CONSTRAINTS ON THE TABLES
+CREATE SCHEMA PARTITION_PARENT_SCHEMA;
+CREATE TABLE PARTITION_PARENT_SCHEMA.PARENT_TABLE (ID INT NOT NULL, TIME DATE DEFAULT NOW()) PARTITION BY RANGE (TIME);
+CREATE SCHEMA PARTITION_CHILD_1_SCHEMA;
+CREATE TABLE PARTITION_CHILD_1_SCHEMA.CHILD_1 (ID INT NOT NULL, TIME DATE );
+CREATE SCHEMA PARTITION_CHILD_2_SCHEMA;
+CREATE TABLE PARTITION_CHILD_2_SCHEMA.CHILD_2 (ID INT NOT NULL, TIME DATE );
+-- WE SHOULD BE ABLE TO GET THE PARTITIONING INFORMATION EVEN IF THERE ARE NO PARTITIONS
+SELECT GENERATE_PARTITION_INFORMATION('PARTITION_PARENT_SCHEMA.PARENT_TABLE');
+ GENERATE_PARTITION_INFORMATION 
+--------------------------------
+ RANGE ("TIME")
+(1 row)
+
+-- WE SHOULD BE ABLE TO DROP AND RE-CREATE THE PARTITIONED TABLE USING THE COMMAND THAT UXMPP GENERATE
+SELECT DROP_AND_RECREATE_PARTITIONED_TABLE('PARTITION_PARENT_SCHEMA.PARENT_TABLE');
+ DROP_AND_RECREATE_PARTITIONED_TABLE 
+-------------------------------------
+ 
+(1 row)
+
+ALTER TABLE PARTITION_PARENT_SCHEMA.PARENT_TABLE ATTACH PARTITION PARTITION_CHILD_1_SCHEMA.CHILD_1 FOR VALUES FROM ('2009-01-01') TO ('2010-01-02');
+SET SEARCH_PATH = 'PARTITION_PARENT_SCHEMA';
+ALTER TABLE PARENT_TABLE ATTACH PARTITION  PARTITION_CHILD_2_SCHEMA.CHILD_2 FOR VALUES FROM  ('2006-01-01') TO ('2007-01-01');
+SELECT PUBLIC.GENERATE_PARTITION_INFORMATION('PARENT_TABLE');
+ GENERATE_PARTITION_INFORMATION 
+--------------------------------
+ RANGE ("TIME")
+(1 row)
+
+-- LETS GET THE ATTACH PARTITION COMMANDS
+SELECT PUBLIC.GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('PARTITION_CHILD_1_SCHEMA.CHILD_1');
+                                                                  GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PARTITION_PARENT_SCHEMA.PARENT_TABLE ATTACH PARTITION PARTITION_CHILD_1_SCHEMA.CHILD_1 FOR VALUES FROM ('Thu Jan 01 00:00:00 2009') TO ('Sat Jan 02 00:00:00 2010');
+(1 row)
+
+SET SEARCH_PATH = 'PARTITION_CHILD_2_SCHEMA';
+SELECT PUBLIC.GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('CHILD_2');
+                                                                  GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PARTITION_PARENT_SCHEMA.PARENT_TABLE ATTACH PARTITION PARTITION_CHILD_2_SCHEMA.CHILD_2 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007');
+(1 row)
+
+SET SEARCH_PATH = 'PARTITION_PARENT_SCHEMA';
+-- DETACH AND ATTACH THE PARTITION BY THE COMMAND GENERATED BY US
+\d+ PARENT_TABLE
+                                Partitioned table "PARTITION_PARENT_SCHEMA.PARENT_TABLE"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           | not null |         | plain   |                             |              | 
+ TIME   | DATE    |           |          | NOW()   | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Partitions: PARTITION_CHILD_1_SCHEMA.CHILD_1 FOR VALUES FROM ('Thu Jan 01 00:00:00 2009') TO ('Sat Jan 02 00:00:00 2010'),
+            PARTITION_CHILD_2_SCHEMA.CHILD_2 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007')
+
+SELECT PUBLIC.DETACH_AND_ATTACH_PARTITION('PARTITION_CHILD_1_SCHEMA.CHILD_1', 'PARENT_TABLE');
+ DETACH_AND_ATTACH_PARTITION 
+-----------------------------
+ 
+(1 row)
+
+-- CHECK THAT BOTH PARTITIONS ARE VISIABLE
+\d+ PARENT_TABLE
+                                Partitioned table "PARTITION_PARENT_SCHEMA.PARENT_TABLE"
+ Column |  Type   | Collation | Nullable | Default | Storage | On Update Current_timestamp | Stats target | Description 
+--------+---------+-----------+----------+---------+---------+-----------------------------+--------------+-------------
+ ID     | INTEGER |           | not null |         | plain   |                             |              | 
+ TIME   | DATE    |           |          | NOW()   | plain   |                             |              | 
+Partition key: RANGE ("TIME")
+Partitions: PARTITION_CHILD_1_SCHEMA.CHILD_1 FOR VALUES FROM ('Thu Jan 01 00:00:00 2009') TO ('Sat Jan 02 00:00:00 2010'),
+            PARTITION_CHILD_2_SCHEMA.CHILD_2 FOR VALUES FROM ('Sun Jan 01 00:00:00 2006') TO ('Mon Jan 01 00:00:00 2007')
+
+-- SOME VERY SIMPLE CHECKS THAT SHOULD ERROR OUT
+SELECT PUBLIC.GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('PARENT_TABLE');
+ERROR:  "PARENT_TABLE" is not a partition
+SELECT PUBLIC.GENERATE_PARTITION_INFORMATION('PARTITION_CHILD_1_SCHEMA.CHILD_1');
+ERROR:  "CHILD_1" is not a parent table
+SELECT PUBLIC.PRINT_PARTITIONS('PARTITION_CHILD_1_SCHEMA.CHILD_1');
+ERROR:  "CHILD_1" is not a parent table
+-- NOW PRINT THE PARTITIONS
+SELECT PUBLIC.PRINT_PARTITIONS('PARENT_TABLE');
+ PRINT_PARTITIONS 
+------------------
+ CHILD_1,CHILD_2
+(1 row)
+
+SET SEARCH_PATH = 'PUBLIC';
+-- TEST MULTI COLUMN / EXPRESSION PARTITIONING WITH UNBOUNDED RANGES
+CREATE OR REPLACE FUNCTION SOME_FUNCTION(INPUT_VAL TEXT)
+RETURNS TEXT LANGUAGE PLUXSQL IMMUTABLE
+AS $FUNCTION$
+BEGIN
+		RETURN REVERSE(INPUT_VAL);
+END;
+$FUNCTION$;
+CREATE TABLE MULTI_COLUMN_PARTITIONED (
+   A INT,
+   B INT,
+   C TEXT
+ ) PARTITION BY RANGE (A, (A+B+1), SOME_FUNCTION(UPPER(C)));
+CREATE TABLE MULTI_COLUMN_PARTITION_1(
+   A INT,
+   B INT,
+   C TEXT
+);
+CREATE TABLE MULTI_COLUMN_PARTITION_2(
+   A INT,
+   B INT,
+   C TEXT
+);
+-- PARTITIONING INFORMATION
+SELECT GENERATE_PARTITION_INFORMATION('MULTI_COLUMN_PARTITIONED');
+           GENERATE_PARTITION_INFORMATION            
+-----------------------------------------------------
+ RANGE (A, (((A + B) + 1)), SOME_FUNCTION(UPPER(C)))
+(1 row)
+
+SELECT MASTER_GET_TABLE_DDL_EVENTS('MULTI_COLUMN_PARTITIONED');
+                                                             MASTER_GET_TABLE_DDL_EVENTS                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.MULTI_COLUMN_PARTITIONED (A INTEGER, B INTEGER, C TEXT) PARTITION BY RANGE (A, (((A + B) + 1)), PUBLIC.SOME_FUNCTION(UPPER(C))) 
+ ALTER TABLE PUBLIC.MULTI_COLUMN_PARTITIONED OWNER TO UXDB
+(2 rows)
+
+SELECT DROP_AND_RECREATE_PARTITIONED_TABLE('MULTI_COLUMN_PARTITIONED');
+ DROP_AND_RECREATE_PARTITIONED_TABLE 
+-------------------------------------
+ 
+(1 row)
+
+-- PARTITIONS AND THEIR RANGES
+ALTER TABLE MULTI_COLUMN_PARTITIONED ATTACH PARTITION MULTI_COLUMN_PARTITION_1 FOR VALUES FROM (1, 10, '250') TO (1, 20, '250');
+SELECT GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('MULTI_COLUMN_PARTITION_1');
+                                                 GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PUBLIC.MULTI_COLUMN_PARTITIONED ATTACH PARTITION PUBLIC.MULTI_COLUMN_PARTITION_1 FOR VALUES FROM (1, 10, '250') TO (1, 20, '250');
+(1 row)
+
+ALTER TABLE MULTI_COLUMN_PARTITIONED ATTACH PARTITION MULTI_COLUMN_PARTITION_2 FOR VALUES FROM (10, 1000, '2500') TO (MAXVALUE, MAXVALUE, MAXVALUE);
+SELECT GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('MULTI_COLUMN_PARTITION_2');
+                                                           GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PUBLIC.MULTI_COLUMN_PARTITIONED ATTACH PARTITION PUBLIC.MULTI_COLUMN_PARTITION_2 FOR VALUES FROM (10, 1000, '2500') TO (MAXVALUE, MAXVALUE, MAXVALUE);
+(1 row)
+
+SELECT GENERATE_ALTER_TABLE_DETACH_PARTITION_COMMAND('MULTI_COLUMN_PARTITION_2');
+                              GENERATE_ALTER_TABLE_DETACH_PARTITION_COMMAND                              
+---------------------------------------------------------------------------------------------------------
+ ALTER TABLE IF EXISTS PUBLIC.MULTI_COLUMN_PARTITIONED DETACH PARTITION PUBLIC.MULTI_COLUMN_PARTITION_2;
+(1 row)
+
+-- FINALLY A TEST WITH LIST PARTITIONING
+CREATE TABLE LIST_PARTITIONED (COL1 NUMERIC, COL2 NUMERIC, COL3 VARCHAR(10)) PARTITION BY LIST (COL1) ;
+SELECT GENERATE_PARTITION_INFORMATION('LIST_PARTITIONED');
+ GENERATE_PARTITION_INFORMATION 
+--------------------------------
+ LIST (COL1)
+(1 row)
+
+SELECT MASTER_GET_TABLE_DDL_EVENTS('LIST_PARTITIONED');
+                                               MASTER_GET_TABLE_DDL_EVENTS                                               
+-------------------------------------------------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.LIST_PARTITIONED (COL1 NUMERIC, COL2 NUMERIC, COL3 CHARACTER VARYING(10)) PARTITION BY LIST (COL1) 
+ ALTER TABLE PUBLIC.LIST_PARTITIONED OWNER TO UXDB
+(2 rows)
+
+SELECT DROP_AND_RECREATE_PARTITIONED_TABLE('LIST_PARTITIONED');
+ DROP_AND_RECREATE_PARTITIONED_TABLE 
+-------------------------------------
+ 
+(1 row)
+
+CREATE TABLE LIST_PARTITIONED_1 PARTITION OF LIST_PARTITIONED FOR VALUES IN (100, 101, 102, 103, 104);
+SELECT GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND('LIST_PARTITIONED_1');
+                                           GENERATE_ALTER_TABLE_ATTACH_PARTITION_COMMAND                                           
+-----------------------------------------------------------------------------------------------------------------------------------
+ ALTER TABLE PUBLIC.LIST_PARTITIONED ATTACH PARTITION PUBLIC.LIST_PARTITIONED_1 FOR VALUES IN ('100', '101', '102', '103', '104');
+(1 row)
+
+-- ALSO DIFFERENTIATE PARTITIONS AND INHERETED TABLES
+CREATE TABLE CITIES (
+    NAME            TEXT,
+    POPULATION      FLOAT,
+    ALTITUDE        INT     -- IN FEET
+);
+CREATE TABLE CAPITALS (
+    STATE           CHAR(2)
+) INHERITS (CITIES);
+-- RETURNS TRUE SINCE CAPITALS INHERITS FROM CITIES
+SELECT TABLE_INHERITS('CAPITALS');
+ TABLE_INHERITS 
+----------------
+ t
+(1 row)
+
+-- ALTHOUGH DATE_PARTITION_2006 INHERITS FROM ITS PARENT
+-- RETURNS FALSE SINCE THE HIERARCY IS FORMED VIA PARTITIONING
+SELECT TABLE_INHERITS('DATE_PARTITION_2006');
+ TABLE_INHERITS 
+----------------
+ f
+(1 row)
+
+-- RETURNS TRUE SINCE CITIES INHERITED BY CAPITALS
+SELECT TABLE_INHERITED('CITIES');
+ TABLE_INHERITED 
+-----------------
+ t
+(1 row)
+
+-- ALTHOUGH DATE_PARTITIONED_TABLE INHERITED BY ITS PARTITIONS
+-- RETURNS FALSE SINCE THE HIERARCY IS FORMED VIA PARTITIONING
+SELECT TABLE_INHERITED('DATE_PARTITIONED_TABLE');
+ TABLE_INHERITED 
+-----------------
+ f
+(1 row)
+
+-- ALSO THESE ARE NOT SUPPORTED
+SELECT MASTER_GET_TABLE_DDL_EVENTS('CAPITALS');
+                                              MASTER_GET_TABLE_DDL_EVENTS                                               
+------------------------------------------------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.CAPITALS (NAME TEXT, POPULATION DOUBLE PRECISION, ALTITUDE INTEGER, STATE CHARACTER(2)) USING HEAP
+ ALTER TABLE PUBLIC.CAPITALS OWNER TO UXDB
+(2 rows)
+
+SELECT MASTER_GET_TABLE_DDL_EVENTS('CITIES');
+                                   MASTER_GET_TABLE_DDL_EVENTS                                    
+--------------------------------------------------------------------------------------------------
+ CREATE TABLE PUBLIC.CITIES (NAME TEXT, POPULATION DOUBLE PRECISION, ALTITUDE INTEGER) USING HEAP
+ ALTER TABLE PUBLIC.CITIES OWNER TO UXDB
+(2 rows)
+
+-- DROPPING PARENTS FROP THE PARTITIONS
+DROP TABLE DATE_PARTITIONED_TABLE, MULTI_COLUMN_PARTITIONED, LIST_PARTITIONED, PARTITION_PARENT_SCHEMA.PARENT_TABLE, CITIES, CAPITALS;

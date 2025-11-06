@@ -1,0 +1,262 @@
+SET UXMPP.NEXT_SHARD_ID TO 1680000;
+CREATE SCHEMA CH_BENCH_SUBQUERY_REPARTITION;
+SET SEARCH_PATH = CH_BENCH_SUBQUERY_REPARTITION, PUBLIC;
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+CREATE TABLE ORDER_LINE (
+  OL_W_ID INT NOT NULL,
+  OL_D_ID INT NOT NULL,
+  OL_O_ID INT NOT NULL,
+  OL_NUMBER INT NOT NULL,
+  OL_I_ID INT NOT NULL,
+  OL_DELIVERY_D TIMESTAMP NULL DEFAULT NULL,
+  OL_AMOUNT DECIMAL(6,2) NOT NULL,
+  OL_SUPPLY_W_ID INT NOT NULL,
+  OL_QUANTITY DECIMAL(2,0) NOT NULL,
+  OL_DIST_INFO CHAR(24) NOT NULL,
+  PRIMARY KEY (OL_W_ID,OL_D_ID,OL_O_ID,OL_NUMBER)
+);
+CREATE TABLE STOCK (
+  S_W_ID INT NOT NULL,
+  S_I_ID INT NOT NULL,
+  S_QUANTITY DECIMAL(4,0) NOT NULL,
+  S_YTD DECIMAL(8,2) NOT NULL,
+  S_ORDER_CNT INT NOT NULL,
+  S_REMOTE_CNT INT NOT NULL,
+  S_DATA VARCHAR(50),
+  S_DIST_01 CHAR(24),
+  S_DIST_02 CHAR(24),
+  S_DIST_03 CHAR(24),
+  S_DIST_04 CHAR(24),
+  S_DIST_05 CHAR(24),
+  S_DIST_06 CHAR(24),
+  S_DIST_07 CHAR(24),
+  S_DIST_08 CHAR(24),
+  S_DIST_09 CHAR(24),
+  S_DIST_10 CHAR(24),
+  PRIMARY KEY (S_W_ID,S_I_ID)
+);
+CREATE TABLE ITEM (
+  I_ID INT NOT NULL,
+  I_NAME VARCHAR(24) NOT NULL,
+  I_PRICE DECIMAL(5,2) NOT NULL,
+  I_DATA VARCHAR(50) NOT NULL,
+  I_IM_ID INT NOT NULL,
+  PRIMARY KEY (I_ID)
+);
+CREATE TABLE NATION (
+   N_NATIONKEY INT NOT NULL,
+   N_NAME CHAR(25) NOT NULL,
+   N_REGIONKEY INT NOT NULL,
+   N_COMMENT CHAR(152) NOT NULL,
+   PRIMARY KEY ( N_NATIONKEY )
+);
+CREATE TABLE SUPPLIER (
+   SU_SUPPKEY INT NOT NULL,
+   SU_NAME CHAR(25) NOT NULL,
+   SU_ADDRESS VARCHAR(40) NOT NULL,
+   SU_NATIONKEY INT NOT NULL,
+   SU_PHONE CHAR(15) NOT NULL,
+   SU_ACCTBAL NUMERIC(12,2) NOT NULL,
+   SU_COMMENT CHAR(101) NOT NULL,
+   PRIMARY KEY ( SU_SUPPKEY )
+);
+SELECT CREATE_DISTRIBUTED_TABLE('ORDER_LINE','OL_W_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('STOCK','S_W_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_REFERENCE_TABLE('ITEM');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_REFERENCE_TABLE('NATION');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_REFERENCE_TABLE('SUPPLIER');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO ORDER_LINE SELECT C, C, C, C, C, NULL, C, C, C, 'ABC' FROM GENERATE_SERIES(1, 10) AS C;
+INSERT INTO STOCK SELECT C, C, C, C, C, C, 'ABC', C, C, C, C, C, C, C, C, C, C FROM GENERATE_SERIES(1, 5) AS C;
+INSERT INTO ITEM SELECT C, 'ABC', C, 'ABC', C FROM GENERATE_SERIES(1, 3) AS C;
+INSERT INTO ITEM SELECT 10+C, 'ABC', C, 'ABC', C FROM GENERATE_SERIES(1, 3) AS C;
+-- SUBQUERY + REPARTION IS SUPPORTED WHEN IT IS AN IN QUERY WHERE THE SUBQUERY
+-- RETURNS UNIQUE RESULTS (BECAUSE IT'S CONVERTED TO AN INNER JOIN)
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID
+    ORDER BY S_I_ID;
+ S_I_ID
+---------------------------------------------------------------------
+      1
+      2
+      3
+(3 rows)
+
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT IS AN IN QUERY WHERE THE
+-- SUBQUERY DOESN'T RETURN UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- SUBQUERY + REPARTION IS SUPPORTED WHEN IT IS A NOT IN QUERY WHERE THE SUBQUERY
+-- RETURNS UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID NOT IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT IS A NOT IN WHERE THE SUBQUERY
+-- DOESN'T RETURN UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID NOT IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- MULTIPLE SUBQUERIES ARE SUPPORTED IN AND A NOT IN WHEN NO REPARTITION JOIN
+-- IS NECESSARY AND THE IN SUBQUERY RETURNS UNIQUE RESULTS
+SELECT S_I_ID
+    FROM STOCK
+    WHERE
+        S_I_ID IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID NOT IN (SELECT I_IM_ID FROM ITEM);
+ S_I_ID
+---------------------------------------------------------------------
+(0 rows)
+
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT CONTAINS BOTH AN IN AND A NOT IN
+-- WHERE BOTH SUBQUERIES RETURN UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID NOT IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT CONTAINS BOTH AN IN AND A NOT IN
+-- WHERE THE IN SUBQUERY RETURNS UNIQUE RESULTS AND THE NOT IN RETURNS NON UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID NOT IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT CONTAINS BOTH AN IN AND A NOT IN
+-- WHERE THE IN SUBQUERY RETURNS NON UNIQUE RESULTS AND THE NOT IN RETURNS UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID NOT IN (SELECT I_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- SUBQUERY + REPARTION IS NOT SUPPORTED WHEN IT CONTAINS BOTH AN IN AND A NOT IN
+-- WHERE BOTH SUBQUERIES RETURN NON UNIQUE RESULTS
+SELECT  S_I_ID
+    FROM STOCK, ORDER_LINE
+    WHERE
+        S_I_ID IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID NOT IN (SELECT I_IM_ID FROM ITEM)
+        AND S_I_ID = OL_I_ID;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- ACTUAL CHBENCHMARK QUERY IS SUPPORTED
+SELECT   SU_NAME, SU_ADDRESS
+FROM     SUPPLIER, NATION
+WHERE    SU_SUPPKEY IN
+        (SELECT  MOD(S_I_ID * S_W_ID, 10000)
+        FROM     STOCK, ORDER_LINE
+        WHERE    S_I_ID IN
+                (SELECT I_ID
+                 FROM ITEM
+                 WHERE I_DATA LIKE 'CO%')
+             AND OL_I_ID=S_I_ID
+             AND OL_DELIVERY_D > '2010-05-23 12:00:00'
+        GROUP BY S_I_ID, S_W_ID, S_QUANTITY
+        HAVING   2*S_QUANTITY > SUM(OL_QUANTITY))
+     AND SU_NATIONKEY = N_NATIONKEY
+     AND N_NAME = 'GERMANY'
+ORDER BY SU_NAME;
+ SU_NAME | SU_ADDRESS
+---------------------------------------------------------------------
+(0 rows)
+
+-- FALLBACK TO PUBLIC TABLES WITH PREFILLED DATA
+DROP TABLE CH_BENCH_SUBQUERY_REPARTITION.SUPPLIER, CH_BENCH_SUBQUERY_REPARTITION.NATION;
+TRUNCATE ORDER_LINE, STOCK, ITEM;
+SET SEARCH_PATH = CH_BENCH_SUBQUERY_REPARTITION, PUBLIC;
+INSERT INTO STOCK VALUES
+(1, 33, 1000, 1, 1, 1, '', '','','','','','','','','',''),
+(1, 44, 1000, 1, 1, 1, '', '','','','','','','','','',''),
+(33, 1, 1000, 1, 1, 1, '', '','','','','','','','','',''),
+(32, 1, 1000, 1, 1, 1, '', '','','','','','','','','','');
+INSERT INTO ORDER_LINE SELECT C, C, C, C, 33, '2011-01-01', C, C, C, 'ABC' FROM GENERATE_SERIES(1, 3) AS C;
+INSERT INTO ORDER_LINE SELECT C, C, C, C, 44, '2011-01-01', C, C, C, 'ABC' FROM GENERATE_SERIES(4, 6) AS C;
+INSERT INTO ITEM SELECT C, 'ABC', C, 'NOCO_ABC', C FROM GENERATE_SERIES(40, 45) AS C;
+INSERT INTO ITEM SELECT C, 'ABC', C, 'CO_ABC', C FROM GENERATE_SERIES(30, 33) AS C;
+-- Actual CHbenCHmark query is supported with data
+select   s_name, s_address
+from     supplier, nation
+where    s_suppkey in
+        (select  mod(s_i_id * s_w_id, 10000)
+        from     stock, order_line
+        where    s_i_id in
+                (select i_id
+                 from item
+                 where i_data like 'CO%')
+             and ol_i_id=s_i_id
+             and ol_delivery_d > '2010-05-23 12:00:00'
+        group by s_i_id, s_w_id, s_quantity
+        having   2*s_quantity > sum(ol_quantity))
+     and s_nationkey = n_nationkey
+     and n_name = 'GERMANY'
+order by s_name;
+          S_NAME           |              S_ADDRESS
+---------------------------------------------------------------------
+ Supplier#000000033        | gfeKpYw3400L0SDywXA6Ya1Qmq1w6YB9f3R
+(1 row)
+
+-- Confirm that like 'co%' filter filtered out item with id 44
+select   s_name, s_address
+from     supplier, nation
+where    s_suppkey in
+        (select  mod(s_i_id * s_w_id, 10000)
+        from     stock, order_line
+        where    s_i_id in
+                (select i_id
+                 from item)
+             and ol_i_id=s_i_id
+             and ol_delivery_d > '2010-05-23 12:00:00'
+        group by s_i_id, s_w_id, s_quantity
+        having   2*s_quantity > sum(ol_quantity))
+     and s_nationkey = n_nationkey
+     and n_name = 'GERMANY'
+order by s_name;
+          S_NAME           |              S_ADDRESS
+---------------------------------------------------------------------
+ Supplier#000000033        | gfeKpYw3400L0SDywXA6Ya1Qmq1w6YB9f3R
+ Supplier#000000044        | kERxlLDnlIZJdN66zAPHklyL
+(2 rows)
+
+SET CLIENT_MIN_MESSAGES TO WARNING;
+DROP SCHEMA CH_BENCH_SUBQUERY_REPARTITION CASCADE;

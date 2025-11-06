@@ -1,0 +1,271 @@
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+-- DO NOT CACHE ANY CONNECTIONS
+SET UXMPP.MAX_CACHED_CONNS_PER_WORKER TO 1;
+SET UXMPP.SHARD_COUNT = 1;
+SET UXMPP.SHARD_REPLICATION_FACTOR = 2; -- ONE SHARD PER WORKER
+SET UXMPP.MULTI_SHARD_COMMIT_PROTOCOL TO '1PC';
+SET UXMPP.NEXT_SHARD_ID TO 100400;
+ALTER SEQUENCE UX_CATALOG.UX_DIST_PLACEMENT_PLACEMENTID_SEQ RESTART 100;
+CREATE TABLE COPY_TEST (KEY INT, VALUE INT);
+SELECT CREATE_DISTRIBUTED_TABLE('COPY_TEST', 'KEY', 'APPEND');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT UXMPP.CLEAR_NETWORK_TRAFFIC();
+ CLEAR_NETWORK_TRAFFIC
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- ALL OF THE FOLLOWING TESTS TEST BEHAVIOR WITH 2 SHARD PLACEMENTS ----
+SHOW UXMPP.SHARD_REPLICATION_FACTOR;
+ UXMPP.SHARD_REPLICATION_FACTOR
+---------------------------------------------------------------------
+ 2
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE TRY TO CREATE THE SHARD ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="WORKER_APPLY_SHARD_DDL_COMMAND").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE TRY TO START A TRANSACTION ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="ASSIGN_DISTRIBUTED_TRANSACTION_ID").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+ERROR:  FAILURE ON CONNECTION MARKED AS ESSENTIAL: LOCALHOST:XXXXX
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE START THE COPY ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="FROM STDIN WITH").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE SEND THE DATA ----
+SELECT UXMPP.MITMPROXY('CONN.ONCOPYDATA().KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  FAILED TO COPY TO SHARD XXXXX ON LOCALHOST:XXXXX
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="SELECT|COPY").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT COUNT(1) FROM COPY_TEST;
+WARNING:  CONNECTION TO THE REMOTE NODE LOCALHOST:XXXXX FAILED WITH THE FOLLOWING ERROR: SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- CANCEL THE CONNECTION WHEN WE SEND THE DATA ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="SELECT|COPY").CANCEL(' ||  UX_BACKEND_PID() || ')');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+ERROR:  CANCELING STATEMENT DUE TO USER REQUEST
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ERROR:  CANCELING STATEMENT DUE TO USER REQUEST
+---- KILL THE CONNECTION WHEN WE TRY TO GET THE SIZE OF THE TABLE ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="UX_TABLE_SIZE").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+ERROR:  FAILURE ON CONNECTION MARKED AS ESSENTIAL: LOCALHOST:XXXXX
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE TRY TO GET THE MIN, MAX OF THE TABLE ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="SELECT MIN\(KEY\), MAX\(KEY\)").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  SERVER CLOSED THE CONNECTION UNEXPECTEDLY
+	THIS PROBABLY MEANS THE SERVER TERMINATED ABNORMALLY
+	BEFORE OR WHILE PROCESSING THE REQUEST.
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+ERROR:  FAILURE ON CONNECTION MARKED AS ESSENTIAL: LOCALHOST:XXXXX
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+(2 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+---- KILL THE CONNECTION WHEN WE TRY TO COMMIT ----
+SELECT UXMPP.MITMPROXY('CONN.ONQUERY(QUERY="^COMMIT").KILL()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY COPY_TEST FROM PROGRAM 'echo 0, 0 && echo 1, 1 && echo 2, 4 && echo 3, 9' WITH CSV;
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+WARNING:  FAILED TO COMMIT TRANSACTION ON LOCALHOST:XXXXX
+WARNING:  CONNECTION NOT OPEN
+CONTEXT:  while executing command on localhost:xxxxx
+SELECT * FROM UX_DIST_SHARD S, UX_DIST_SHARD_PLACEMENT P
+  WHERE (S.SHARDID = P.SHARDID) AND S.LOGICALRELID = 'COPY_TEST'::REGCLASS
+  ORDER BY PLACEMENTID;
+ LOGICALRELID | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE | SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID
+---------------------------------------------------------------------
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |    57637 |         100
+ COPY_TEST    |  100400 | T            | 0             | 3             |  100400 |          1 |        8192 | LOCALHOST |     9060 |         101
+ COPY_TEST    |  100408 | T            | 0             | 3             |  100408 |          1 |        8192 | LOCALHOST |    57637 |         112
+ COPY_TEST    |  100408 | T            | 0             | 3             |  100408 |          3 |        8192 | LOCALHOST |     9060 |         113
+(4 rows)
+
+SELECT COUNT(1) FROM COPY_TEST;
+ COUNT
+---------------------------------------------------------------------
+     8
+(1 row)
+
+-- ==== CLEAN UP, WE'RE DONE HERE ====
+SELECT UXMPP.MITMPROXY('CONN.ALLOW()');
+ MITMPROXY
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE COPY_TEST;

@@ -1,0 +1,625 @@
+/*-------------------------------------------------------------------------
+ *
+ * distobject.c
+ *	  Functions to interact with distributed objects by their ObjectAddress
+ *
+ * Copyright (c) UXmpp Data, Inc.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+#include "uxdb.h"
+
+#include "distributed/ux_version_constants.h"
+
+#include "miscadmin.h"
+
+#include "access/genam.h"
+#include "access/heapam.h"
+#include "access/htup_details.h"
+#include "access/skey.h"
+#include "access/xact.h"
+#include "catalog/dependency.h"
+#include "catalog/namespace.h"
+#include "catalog/objectaddress.h"
+#include "catalog/ux_extension_d.h"
+#include "catalog/ux_namespace.h"
+#include "catalog/ux_proc.h"
+#include "catalog/ux_type.h"
+#include "uxmpp_version.h"
+#include "commands/extension.h"
+#include "distributed/listutils.h"
+#include "distributed/colocation_utils.h"
+#include "distributed/commands.h"
+#include "distributed/commands/utility_hook.h"
+#include "distributed/metadata/dependency.h"
+#include "distributed/metadata/distobject.h"
+#include "distributed/metadata/ux_dist_object.h"
+#include "distributed/metadata_cache.h"
+#include "distributed/metadata_sync.h"
+#include "distributed/version_compat.h"
+#include "distributed/worker_transaction.h"
+#include "executor/spi.h"
+#include "nodes/makefuncs.h"
+#include "nodes/ux_list.h"
+#include "parser/parse_type.h"
+#include "utils/builtins.h"
+#include "utils/fmgroids.h"
+#include "utils/lsyscache.h"
+#include "utils/regproc.h"
+#include "utils/rel.h"
+
+
+static char * CreateUxDistObjectEntryCommand(const ObjectAddress *objectAddress);
+static int ExecuteCommandAsSuperuser(char *query, int paramCount, Oid *paramTypes,
+									 Datum *paramValues);
+static bool IsObjectDistributed(const ObjectAddress *address);
+
+UX_FUNCTION_INFO_V1(uxmpp_unmark_object_distributed);
+UX_FUNCTION_INFO_V1(master_unmark_object_distributed);
+
+
+/*
+ * uxmpp_unmark_object_distributed(classid oid, objid oid, objsubid int)
+ *
+ * removes the entry for an object address from ux_dist_object. Only removes the entry if
+ * the object does not exist anymore.
+ */
+Datum
+uxmpp_unmark_object_distributed(UX_FUNCTION_ARGS)
+{
+	Oid classid = UX_GETARG_OID(0);
+	Oid objid = UX_GETARG_OID(1);
+	int32 objsubid = UX_GETARG_INT32(2);
+
+	ObjectAddress address = { 0 };
+	ObjectAddressSubSet(address, classid, objid, objsubid);
+
+	if (!IsObjectDistributed(&address))
+	{
+		/* if the object is not distributed there is no need to unmark it */
+		UX_RETURN_VOID();
+	}
+
+	if (ObjectExists(&address))
+	{
+		ereport(ERROR, (errmsg("object still exists"),
+						errdetail("the %s \"%s\" still exists",
+								  getObjectTypeDescription_compat(&address,
+
+		                                                          /* missingOk: */ false),
+								  getObjectIdentity_compat(&address,
+
+		                                                   /* missingOk: */ false)),
+						errhint("drop the object via a DROP command")));
+	}
+
+	UnmarkObjectDistributed(&address);
+
+	UX_RETURN_VOID();
+}
+
+
+/*
+ * master_unmark_object_distributed is a wrapper function for old UDF name.
+ */
+Datum
+master_unmark_object_distributed(UX_FUNCTION_ARGS)
+{
+	return uxmpp_unmark_object_distributed(fcinfo);
+}
+
+
+/*
+ * ObjectExists checks if an object given by its object address exists
+ *
+ * This is done by opening the catalog for the object and search the catalog for the
+ * objects' oid. If we can find a tuple the object is existing. If no tuple is found, or
+ * we don't have the information to find the tuple by its oid we assume the object does
+ * not exist.
+ */
+bool
+ObjectExists(const ObjectAddress *address)
+{
+	if (address == NULL)
+	{
+		return false;
+	}
+
+	if (is_objectclass_supported(address->classId))
+	{
+		Relation catalog = table_open(address->classId, AccessShareLock);
+
+		HeapTuple objtup = get_catalog_object_by_oid(catalog, get_object_attnum_oid(
+														 address->classId),
+													 address->objectId);
+		table_close(catalog, AccessShareLock);
+		if (objtup != NULL)
+		{
+			return true;
+		}
+
+		return false;
+	}
+
+	return false;
+}
+
+
+/*
+ * MarkObjectDistributed marks an object as a distributed object. Marking is done
+ * by adding appropriate entries to uxmpp.ux_dist_object and also marking the object
+ * as distributed by opening a connection using current user to all of the workers
+ * with metadata if object propagation is on.
+ *
+ * This function should be used if the user creating the given object. If you want
+ * to mark dependent objects as distributed check MarkObjectDistributedViaSuperUser.
+ */
+void
+MarkObjectDistributed(const ObjectAddress *distAddress)
+{
+	MarkObjectDistributedLocally(distAddress);
+
+	if (EnableMetadataSync)
+	{
+		char *workerUxDistObjectUpdateCommand =
+			CreateUxDistObjectEntryCommand(distAddress);
+		SendCommandToWorkersWithMetadata(workerUxDistObjectUpdateCommand);
+	}
+}
+
+
+/*
+ * MarkObjectDistributedViaSuperUser marks an object as a distributed object. Marking
+ * is done by adding appropriate entries to uxmpp.ux_dist_object and also marking the
+ * object as distributed by opening a connection using super user to all of the workers
+ * with metadata if object propagation is on.
+ *
+ * This function should be used to mark dependent object as distributed. If you want
+ * to mark the object you are creating please check MarkObjectDistributed.
+ */
+void
+MarkObjectDistributedViaSuperUser(const ObjectAddress *distAddress)
+{
+	MarkObjectDistributedLocally(distAddress);
+
+	if (EnableMetadataSync)
+	{
+		char *workerUxDistObjectUpdateCommand =
+			CreateUxDistObjectEntryCommand(distAddress);
+		SendCommandToWorkersWithMetadataViaSuperUser(workerUxDistObjectUpdateCommand);
+	}
+}
+
+
+/*
+ * MarkObjectDistributedLocally marks an object as a distributed object by uxmpp.
+ * Marking is done by adding appropriate entries to uxmpp.ux_dist_object.
+ *
+ * This function should never be called alone, MarkObjectDistributed() or
+ * MarkObjectDistributedViaSuperUser() should be called.
+ */
+void
+MarkObjectDistributedLocally(const ObjectAddress *distAddress)
+{
+	int paramCount = 3;
+	Oid paramTypes[3] = {
+		OIDOID,
+		OIDOID,
+		INT4OID
+	};
+	Datum paramValues[3] = {
+		ObjectIdGetDatum(distAddress->classId),
+		ObjectIdGetDatum(distAddress->objectId),
+		Int32GetDatum(distAddress->objectSubId)
+	};
+	char *insertQuery =
+		"INSERT INTO ux_catalog.ux_dist_object (classid, objid, objsubid) "
+		"VALUES ($1, $2, $3) ON CONFLICT DO NOTHING";
+	int spiStatus = ExecuteCommandAsSuperuser(insertQuery, paramCount, paramTypes,
+											  paramValues);
+	if (spiStatus < 0)
+	{
+		ereport(ERROR, (errmsg("failed to insert object into uxmpp.ux_dist_object")));
+	}
+}
+
+
+/*
+ * ShouldMarkRelationDistributed is a helper function that
+ * decides whether the input relation should be marked as distributed.
+ */
+bool
+ShouldMarkRelationDistributed(Oid relationId)
+{
+	if (!EnableMetadataSync)
+	{
+		/*
+		 * Just in case anything goes wrong, we should still be able
+		 * to continue to the version upgrade.
+		 */
+		return false;
+	}
+
+	ObjectAddress *relationAddress = palloc0(sizeof(ObjectAddress));
+	ObjectAddressSet(*relationAddress, RelationRelationId, relationId);
+
+	bool uxObject = (relationId < FirstNormalObjectId);
+	bool isObjectSupported = SupportedDependencyByUXmpp(relationAddress);
+	bool ownedByExtension = IsTableOwnedByExtension(relationId);
+	bool alreadyDistributed = IsObjectDistributed(relationAddress);
+	bool hasUnsupportedDependency =
+		DeferErrorIfAnyObjectHasUnsupportedDependency(list_make1(relationAddress)) !=
+		NULL;
+	bool hasCircularDependency =
+		DeferErrorIfCircularDependencyExists(relationAddress) != NULL;
+
+	/*
+	 * uxObject: UXmpp never marks ux objects as distributed
+	 * isObjectSupported: UXmpp does not support propagation of some objects
+	 * ownedByExtension: let extensions manage its own objects
+	 * alreadyDistributed: most likely via earlier versions
+	 * hasUnsupportedDependency: UXmpp doesn't know how to distribute its dependencies
+	 * hasCircularDependency: UXmpp cannot handle circular dependencies
+	 */
+	if (uxObject || !isObjectSupported || ownedByExtension || alreadyDistributed ||
+		hasUnsupportedDependency || hasCircularDependency)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+
+/*
+ * CreateUxDistObjectEntryCommand creates command to insert ux_dist_object tuple
+ * for the given object address.
+ */
+static char *
+CreateUxDistObjectEntryCommand(const ObjectAddress *objectAddress)
+{
+	/* create a list by adding the address of value to not to have warning */
+	List *objectAddressList =
+		list_make1((ObjectAddress *) objectAddress);
+	List *distArgumetIndexList = list_make1_int(INVALID_DISTRIBUTION_ARGUMENT_INDEX);
+	List *colocationIdList = list_make1_int(INVALID_COLOCATION_ID);
+	List *forceDelegationList = list_make1_int(NO_FORCE_PUSHDOWN);
+
+	char *workerUxDistObjectUpdateCommand =
+		MarkObjectsDistributedCreateCommand(objectAddressList,
+											distArgumetIndexList,
+											colocationIdList,
+											forceDelegationList);
+
+	return workerUxDistObjectUpdateCommand;
+}
+
+
+/*
+ * UXmppExtensionObject returns true if the objectAddress represents
+ * the UXmpp extension.
+ */
+bool
+UXmppExtensionObject(const ObjectAddress *objectAddress)
+{
+	if (objectAddress->classId != ExtensionRelationId)
+	{
+		return false;
+	}
+
+	char *extensionName = get_extension_name(objectAddress->objectId);
+	if (extensionName != NULL &&
+		 /* Added by jinshengqiang for #183446 at 2023/05/18 reviewer:huyuanni */
+		strncasecmp(extensionName, compatible_backend ? "UXMPP" : "uxmpp", NAMEDATALEN) == 0)
+	{
+		return true;
+	}
+
+	return false;
+}
+
+
+/*
+ * ExecuteCommandAsSuperuser executes a command via SPI as superuser. Using this
+ * function (and in general SPI/SQL with superuser) should be avoided as much as
+ * possible. This is to prevent any user to exploit the superuser access via
+ * triggers.
+ */
+static int
+ExecuteCommandAsSuperuser(char *query, int paramCount, Oid *paramTypes,
+						  Datum *paramValues)
+{
+	Oid savedUserId = InvalidOid;
+	int savedSecurityContext = 0;
+
+	int spiConnected = SPI_connect();
+	if (spiConnected != SPI_OK_CONNECT)
+	{
+		ereport(ERROR, (errmsg("could not connect to SPI manager")));
+	}
+
+	/* make sure we have write access */
+	GetUserIdAndSecContext(&savedUserId, &savedSecurityContext);
+	SetUserIdAndSecContext(UXmppExtensionOwner(), SECURITY_LOCAL_USERID_CHANGE);
+
+	int spiStatus = SPI_execute_with_args(query, paramCount, paramTypes, paramValues,
+										  NULL, false, 0);
+
+	SetUserIdAndSecContext(savedUserId, savedSecurityContext);
+
+	int spiFinished = SPI_finish();
+	if (spiFinished != SPI_OK_FINISH)
+	{
+		ereport(ERROR, (errmsg("could not disconnect from SPI manager")));
+	}
+
+	return spiStatus;
+}
+
+
+/*
+ * UnmarkObjectDistributed removes the entry from ux_dist_object that marks this object as
+ * distributed. This will prevent updates to that object to be propagated to the worker.
+ */
+void
+UnmarkObjectDistributed(const ObjectAddress *address)
+{
+	int paramCount = 3;
+	Oid paramTypes[3] = {
+		OIDOID,
+		OIDOID,
+		INT4OID
+	};
+	Datum paramValues[3] = {
+		ObjectIdGetDatum(address->classId),
+		ObjectIdGetDatum(address->objectId),
+		Int32GetDatum(address->objectSubId)
+	};
+
+	char *deleteQuery = "DELETE FROM ux_catalog.ux_dist_object WHERE classid = $1 AND "
+						"objid = $2 AND objsubid = $3";
+
+	int spiStatus = ExecuteCommandAsSuperuser(deleteQuery, paramCount, paramTypes,
+											  paramValues);
+	if (spiStatus < 0)
+	{
+		ereport(ERROR, (errmsg("failed to delete object from uxmpp.ux_dist_object")));
+	}
+}
+
+
+/*
+ * IsObjectDistributed returns if the object addressed is already distributed in the
+ * cluster. This performs a local indexed lookup in ux_dist_object.
+ */
+static bool
+IsObjectDistributed(const ObjectAddress *address)
+{
+	ScanKeyData key[3];
+	bool result = false;
+
+	Relation uxDistObjectRel = table_open(DistObjectRelationId(), AccessShareLock);
+
+	/* scan ux_dist_object for classid = $1 AND objid = $2 AND objsubid = $3 via index */
+	ScanKeyInit(&key[0], Anum_ux_dist_object_classid, BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(address->classId));
+	ScanKeyInit(&key[1], Anum_ux_dist_object_objid, BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(address->objectId));
+	ScanKeyInit(&key[2], Anum_ux_dist_object_objsubid, BTEqualStrategyNumber, F_INT4EQ,
+				Int32GetDatum(address->objectSubId));
+	SysScanDesc uxDistObjectScan = systable_beginscan(uxDistObjectRel,
+													  DistObjectPrimaryKeyIndexId(),
+													  true, NULL, 3, key);
+
+	HeapTuple uxDistObjectTup = systable_getnext(uxDistObjectScan);
+	if (HeapTupleIsValid(uxDistObjectTup))
+	{
+		result = true;
+	}
+
+	systable_endscan(uxDistObjectScan);
+	relation_close(uxDistObjectRel, AccessShareLock);
+
+	return result;
+}
+
+
+/*
+ * IsAnyObjectDistributed iteratively calls IsObjectDistributed for given addresses to
+ * determine if any object is distributed.
+ */
+bool
+IsAnyObjectDistributed(const List *addresses)
+{
+	ObjectAddress *address = NULL;
+	foreach_ptr(address, addresses)
+	{
+		if (IsObjectDistributed(address))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
+/*
+ * GetDistributedObjectAddressList returns a list of ObjectAddresses that contains all
+ * distributed objects as marked in ux_dist_object
+ */
+List *
+GetDistributedObjectAddressList(void)
+{
+	HeapTuple uxDistObjectTup = NULL;
+	List *objectAddressList = NIL;
+
+	Relation uxDistObjectRel = table_open(DistObjectRelationId(), AccessShareLock);
+	SysScanDesc uxDistObjectScan = systable_beginscan(uxDistObjectRel, InvalidOid, false,
+													  NULL, 0,
+													  NULL);
+	while (HeapTupleIsValid(uxDistObjectTup = systable_getnext(uxDistObjectScan)))
+	{
+		Form_ux_dist_object ux_dist_object =
+			(Form_ux_dist_object) GETSTRUCT(uxDistObjectTup);
+		ObjectAddress *objectAddress = palloc0(sizeof(ObjectAddress));
+		ObjectAddressSubSet(*objectAddress,
+							ux_dist_object->classid,
+							ux_dist_object->objid,
+							ux_dist_object->objsubid);
+		objectAddressList = lappend(objectAddressList, objectAddress);
+	}
+
+	systable_endscan(uxDistObjectScan);
+	relation_close(uxDistObjectRel, AccessShareLock);
+
+	return objectAddressList;
+}
+
+
+/*
+ * GetRoleSpecObjectForUser creates a RoleSpec object for the given roleOid.
+ */
+RoleSpec *
+GetRoleSpecObjectForUser(Oid roleOid)
+{
+	RoleSpec *roleSpec = makeNode(RoleSpec);
+	roleSpec->roletype = OidIsValid(roleOid) ? ROLESPEC_CSTRING : ROLESPEC_PUBLIC;
+	roleSpec->rolename = OidIsValid(roleOid) ? GetUserNameFromId(roleOid, false) : NULL;
+	roleSpec->location = -1;
+
+	return roleSpec;
+}
+
+
+/*
+ * UpdateDistributedObjectColocationId gets an old and a new colocationId
+ * and updates the colocationId of all tuples in uxmpp.ux_dist_object which
+ * have the old colocationId to the new colocationId.
+ */
+void
+UpdateDistributedObjectColocationId(uint32 oldColocationId,
+									uint32 newColocationId)
+{
+	const bool indexOK = false;
+	ScanKeyData scanKey[1];
+	Relation uxDistObjectRel = table_open(DistObjectRelationId(),
+										  RowExclusiveLock);
+	TupleDesc tupleDescriptor = RelationGetDescr(uxDistObjectRel);
+
+	/* scan ux_dist_object for colocationId equal to old colocationId */
+	ScanKeyInit(&scanKey[0], Anum_ux_dist_object_colocationid,
+				BTEqualStrategyNumber,
+				F_INT4EQ, UInt32GetDatum(oldColocationId));
+
+	SysScanDesc scanDescriptor = systable_beginscan(uxDistObjectRel,
+													InvalidOid,
+													indexOK,
+													NULL, 1, scanKey);
+	HeapTuple heapTuple;
+	while (HeapTupleIsValid(heapTuple = systable_getnext(scanDescriptor)))
+	{
+		Datum values[Natts_ux_dist_object];
+		bool isnull[Natts_ux_dist_object];
+		bool replace[Natts_ux_dist_object];
+
+		memset(replace, 0, sizeof(replace));
+
+		replace[Anum_ux_dist_object_colocationid - 1] = true;
+
+		/* update the colocationId to the new one */
+		values[Anum_ux_dist_object_colocationid - 1] = UInt32GetDatum(newColocationId);
+
+		isnull[Anum_ux_dist_object_colocationid - 1] = false;
+
+		heapTuple = heap_modify_tuple(heapTuple, tupleDescriptor, values, isnull,
+									  replace);
+
+		CatalogTupleUpdate(uxDistObjectRel, &heapTuple->t_self, heapTuple);
+		UXmppInvalidateRelcacheByRelid(DistObjectRelationId());
+	}
+
+	systable_endscan(scanDescriptor);
+	table_close(uxDistObjectRel, NoLock);
+	CommandCounterIncrement();
+}
+
+
+/*
+ * DistributedFunctionList returns the list of ObjectAddress-es of all the
+ * distributed functions found in ux_dist_object
+ */
+List *
+DistributedFunctionList(void)
+{
+	List *distributedFunctionList = NIL;
+
+	ScanKeyData key[1];
+	Relation uxDistObjectRel = table_open(DistObjectRelationId(), AccessShareLock);
+
+	/* scan ux_dist_object for classid = ProcedureRelationId via index */
+	ScanKeyInit(&key[0], Anum_ux_dist_object_classid, BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(ProcedureRelationId));
+	SysScanDesc uxDistObjectScan = systable_beginscan(uxDistObjectRel,
+													  DistObjectPrimaryKeyIndexId(),
+													  true, NULL, 1, key);
+
+	HeapTuple uxDistObjectTup = NULL;
+	while (HeapTupleIsValid(uxDistObjectTup = systable_getnext(uxDistObjectScan)))
+	{
+		Form_ux_dist_object ux_dist_object =
+			(Form_ux_dist_object) GETSTRUCT(uxDistObjectTup);
+
+		ObjectAddress *functionAddress = palloc0(sizeof(ObjectAddress));
+		functionAddress->classId = ProcedureRelationId;
+		functionAddress->objectId = ux_dist_object->objid;
+		functionAddress->objectSubId = ux_dist_object->objsubid;
+		distributedFunctionList = lappend(distributedFunctionList, functionAddress);
+	}
+
+	systable_endscan(uxDistObjectScan);
+	relation_close(uxDistObjectRel, AccessShareLock);
+	return distributedFunctionList;
+}
+
+
+/*
+ * DistributedSequenceList returns the list of ObjectAddress-es of all the
+ * distributed sequences found in ux_dist_object
+ */
+List *
+DistributedSequenceList(void)
+{
+	List *distributedSequenceList = NIL;
+
+	ScanKeyData key[1];
+	Relation uxDistObjectRel = table_open(DistObjectRelationId(), AccessShareLock);
+
+	/* scan ux_dist_object for classid = RelationRelationId via index */
+	ScanKeyInit(&key[0], Anum_ux_dist_object_classid, BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationRelationId));
+	SysScanDesc uxDistObjectScan = systable_beginscan(uxDistObjectRel,
+													  DistObjectPrimaryKeyIndexId(),
+													  true, NULL, 1, key);
+
+	HeapTuple uxDistObjectTup = NULL;
+	while (HeapTupleIsValid(uxDistObjectTup = systable_getnext(uxDistObjectScan)))
+	{
+		Form_ux_dist_object ux_dist_object =
+			(Form_ux_dist_object) GETSTRUCT(uxDistObjectTup);
+
+		if (get_rel_relkind(ux_dist_object->objid) == RELKIND_SEQUENCE)
+		{
+			ObjectAddress *sequenceAddress = palloc0(sizeof(ObjectAddress));
+			sequenceAddress->classId = RelationRelationId;
+			sequenceAddress->objectId = ux_dist_object->objid;
+			sequenceAddress->objectSubId = ux_dist_object->objsubid;
+			distributedSequenceList = lappend(distributedSequenceList, sequenceAddress);
+		}
+	}
+
+	systable_endscan(uxDistObjectScan);
+	relation_close(uxDistObjectRel, AccessShareLock);
+	return distributedSequenceList;
+}

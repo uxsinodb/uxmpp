@@ -1,0 +1,132 @@
+SET search_path TO upgrade_basic, public, ux_catalog;
+BEGIN;
+-- We have the tablename filter to avoid adding an alternative output for when the coordinator is in metadata vs when not
+SELECT * FROM ux_indexes WHERE schemaname = 'upgrade_basic' and tablename NOT LIKE 'r_%' ORDER BY tablename;
+
+SELECT nextval('ux_dist_shardid_seq') = MAX(shardid)+1 FROM ux_dist_shard;
+SELECT nextval('ux_dist_placement_placementid_seq') = MAX(placementid)+1 FROM ux_dist_placement;
+SELECT nextval('ux_dist_groupid_seq') = MAX(groupid)+1 FROM ux_dist_node;
+SELECT nextval('ux_dist_node_nodeid_seq') = MAX(nodeid)+1 FROM ux_dist_node;
+SELECT nextval('ux_dist_colocationid_seq') = MAX(colocationid)+1 FROM ux_dist_colocation;
+SELECT nextval('ux_dist_operationid_seq') = MAX(operation_id)+1 FROM ux_dist_cleanup;
+SELECT nextval('ux_dist_cleanup_recordid_seq') = MAX(record_id)+1 FROM ux_dist_cleanup;
+SELECT nextval('ux_dist_background_job_job_id_seq') > COALESCE(MAX(job_id), 0) FROM ux_dist_background_job;
+SELECT nextval('ux_dist_background_task_task_id_seq') > COALESCE(MAX(task_id), 0) FROM ux_dist_background_task;
+SELECT last_value > 0 FROM ux_dist_clock_logical_seq;
+
+-- If this query gives output it means we've added a new sequence that should
+-- possibly be restored after upgrades.
+SELECT sequence_name FROM information_schema.sequences
+  WHERE sequence_name LIKE 'ux_dist_%'
+  AND sequence_name NOT IN (
+    -- these ones are restored above
+    'ux_dist_shardid_seq',
+    'ux_dist_placement_placementid_seq',
+    'ux_dist_groupid_seq',
+    'ux_dist_node_nodeid_seq',
+    'ux_dist_colocationid_seq',
+    'ux_dist_operationid_seq',
+    'ux_dist_cleanup_recordid_seq',
+    'ux_dist_background_job_job_id_seq',
+    'ux_dist_background_task_task_id_seq',
+    'ux_dist_clock_logical_seq'
+  );
+
+SELECT logicalrelid FROM ux_dist_partition
+  JOIN ux_depend ON logicalrelid=objid
+  JOIN ux_catalog.ux_class ON logicalrelid=oid
+  WHERE
+   refobjid=(select oid FROM ux_extension WHERE extname = 'uxmpp')
+   AND relnamespace='upgrade_basic'::regnamespace
+  ORDER BY logicalrelid;
+
+SELECT tgrelid::regclass, tgfoid::regproc, tgisinternal, tgenabled, tgtype::int4::bit(8)
+  FROM ux_dist_partition
+  JOIN ux_trigger ON tgrelid=logicalrelid
+  JOIN ux_class ON ux_class.oid=logicalrelid
+  WHERE
+    relnamespace='upgrade_basic'::regnamespace
+    AND tgname LIKE 'truncate_trigger_%'
+  ORDER BY tgrelid::regclass;
+
+
+SELECT * FROM t ORDER BY a;
+SELECT * FROM t WHERE a = 1;
+
+INSERT INTO t SELECT * FROM generate_series(10, 15);
+
+EXPLAIN (COSTS FALSE) SELECT * from t;
+EXPLAIN (COSTS FALSE) SELECT * from t WHERE a = 1;
+
+SELECT * FROM t WHERE a = 10;
+SELECT * FROM t WHERE a = 11;
+
+COPY t FROM PROGRAM 'echo 20 && echo 21 && echo 22 && echo 23 && echo 24' WITH CSV;
+
+ALTER TABLE t ADD COLUMN b int DEFAULT 10;
+SELECT * FROM t ORDER BY a;
+
+TRUNCATE TABLE t;
+
+SELECT * FROM T;
+DROP TABLE t;
+\d t
+
+
+-- verify that the table whose column is dropped before a ux_upgrade still works as expected.
+SELECT * FROM t_ab ORDER BY b;
+SELECT * FROM t_ab WHERE b = 11;
+SELECT * FROM t_ab WHERE b = 22;
+
+
+-- Check that we can create a distributed table out of a table that was created
+-- before the upgrade
+SELECT * FROM t2 ORDER BY a;
+SELECT create_distributed_table('t2', 'a');
+SELECT * FROM t2 ORDER BY a;
+ROLLBACK;
+
+BEGIN;
+SET LOCAL uxmpp.multi_shard_modify_mode TO 'sequential';
+
+SELECT * FROM r ORDER BY a;
+SELECT * FROM tr ORDER BY pk;
+DELETE FROM r where a = 1;
+SELECT * FROM r ORDER BY a;
+SELECT * FROM tr ORDER BY pk;
+
+UPDATE r SET a = 30 WHERE a = 3;
+SELECT * FROM r ORDER BY a;
+SELECT * FROM tr ORDER BY pk;
+
+-- Check we can still create distributed tables after upgrade
+CREATE TABLE t3(a int, b int);
+SELECT create_distributed_table('t3', 'a');
+INSERT INTO t3 VALUES (1, 11);
+INSERT INTO t3 VALUES (2, 22);
+INSERT INTO t3 VALUES (3, 33);
+
+SELECT * FROM t3 ORDER BY a;
+
+SELECT shardminvalue, shardmaxvalue FROM ux_dist_shard
+  WHERE logicalrelid = 't_range'::regclass
+  ORDER BY shardminvalue, shardmaxvalue;
+
+SELECT * FROM t_range ORDER BY id;
+
+SELECT master_create_empty_shard('t_range')  AS new_shard_id \gset
+UPDATE ux_dist_shard SET shardminvalue = '9', shardmaxvalue = '11' WHERE shardid = :new_shard_id;
+\copy t_range FROM STDIN with (DELIMITER ',')
+9,2
+10,3
+11,4
+\.
+
+SELECT shardminvalue, shardmaxvalue FROM ux_dist_shard
+  WHERE logicalrelid = 't_range'::regclass
+  ORDER BY shardminvalue, shardmaxvalue;
+
+SELECT * FROM t_range ORDER BY id;
+
+
+ROLLBACK;

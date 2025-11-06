@@ -1,0 +1,8 @@
+#include "udfs/uxmpp_shards_on_worker/11.0-2.sql"
+#include "udfs/uxmpp_shard_indexes_on_worker/11.0-2.sql"
+#include "udfs/uxmpp_is_coordinator/11.0-2.sql"
+#include "udfs/uxmpp_disable_node/11.0-2.sql"
+#include "udfs/run_command_on_coordinator/11.0-2.sql"
+#include "udfs/start_metadata_sync_to_all_nodes/11.0-2.sql"
+#include "udfs/uxmpp_finalize_upgrade_to_uxmpp11/11.0-2.sql"
+#include "udfs/uxmpp_finish_uxmpp_upgrade/11.0-2.sql"

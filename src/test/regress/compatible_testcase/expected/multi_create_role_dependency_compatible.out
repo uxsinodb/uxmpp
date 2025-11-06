@@ -1,0 +1,47 @@
+-- Show that dependent user/role objects can be created safely
+CREATE USER non_super_user_test_user;
+CREATE SCHEMA role_dependency_schema;
+CREATE TYPE role_dependency_schema.SUPERUSERS_TYPE AS (a int, b int);
+GRANT CREATE ON SCHEMA role_dependency_schema to non_super_user_test_user;
+GRANT USAGE ON SCHEMA role_dependency_schema to non_super_user_test_user;
+GRANT USAGE ON TYPE role_dependency_schema.SUPERUSERS_TYPE TO non_super_user_test_user;
+SET ROLE non_super_user_test_user;
+CREATE TABLE role_dependency_schema.NON_SUPER_USER_TABLE(a int, b role_dependency_schema.SUPERUSERS_TYPE);
+SELECT create_distributed_table('role_dependency_schema.NON_SUPER_USER_TABLE','A');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- Show that table and superuser's type is marked as distributed
+RESET ROLE;
+SELECT ux_identify_object_as_address(classid, objid, objsubid) from ux_catalog.ux_dist_object where ux_identify_object_as_address(classid, objid, objsubid)::text like '%NON_SUPER_USER_TABLE%';
+               UX_IDENTIFY_OBJECT_AS_ADDRESS                
+------------------------------------------------------------
+ (table,"{ROLE_DEPENDENCY_SCHEMA,NON_SUPER_USER_TABLE}",{})
+(1 row)
+
+SELECT * FROM run_command_on_workers($$SELECT ux_identify_object_as_address(classid, objid, objsubid) from ux_catalog.ux_dist_object where ux_identify_object_as_address(classid, objid, objsubid)::text like '%NON_SUPER_USER_TABLE%';$$) ORDER BY 1,2;
+ NODENAME  | NODEPORT | SUCCESS |                           RESULT                           
+-----------+----------+---------+------------------------------------------------------------
+ localhost |    57637 | t       | (table,"{ROLE_DEPENDENCY_SCHEMA,NON_SUPER_USER_TABLE}",{})
+ localhost |    57638 | t       | (table,"{ROLE_DEPENDENCY_SCHEMA,NON_SUPER_USER_TABLE}",{})
+(2 rows)
+
+SELECT ux_identify_object_as_address(classid, objid, objsubid) from ux_catalog.ux_dist_object where ux_identify_object_as_address(classid, objid, objsubid)::text like '%SUPERUSERS_TYPE%';
+           UX_IDENTIFY_OBJECT_AS_ADDRESS            
+----------------------------------------------------
+ (type,{ROLE_DEPENDENCY_SCHEMA.SUPERUSERS_TYPE},{})
+(1 row)
+
+SELECT * FROM run_command_on_workers($$SELECT ux_identify_object_as_address(classid, objid, objsubid) from ux_catalog.ux_dist_object where ux_identify_object_as_address(classid, objid, objsubid)::text like '%SUPERUSERS_TYPE%';$$) ORDER BY 1,2;
+ NODENAME  | NODEPORT | SUCCESS |                       RESULT                       
+-----------+----------+---------+----------------------------------------------------
+ localhost |    57637 | t       | (type,{ROLE_DEPENDENCY_SCHEMA.SUPERUSERS_TYPE},{})
+ localhost |    57638 | t       | (type,{ROLE_DEPENDENCY_SCHEMA.SUPERUSERS_TYPE},{})
+(2 rows)
+
+DROP SCHEMA role_dependency_schema CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to type ROLE_DEPENDENCY_SCHEMA.SUPERUSERS_TYPE
+drop cascades to table ROLE_DEPENDENCY_SCHEMA.NON_SUPER_USER_TABLE

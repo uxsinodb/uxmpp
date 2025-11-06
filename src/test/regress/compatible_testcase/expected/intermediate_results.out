@@ -1,0 +1,675 @@
+-- TEST FUNCTIONS FOR COPYING INTERMEDIATE RESULTS
+CREATE SCHEMA INTERMEDIATE_RESULTS;
+SET SEARCH_PATH TO 'INTERMEDIATE_RESULTS';
+-- HELPER UDFS
+CREATE OR REPLACE FUNCTION UX_CATALOG.STORE_INTERMEDIATE_RESULT_ON_NODE(NODENAME TEXT, NODEPORT INT, RESULT_ID TEXT, QUERY TEXT)
+    RETURNS VOID
+    LANGUAGE C STRICT VOLATILE
+    AS 'uxmpp', $$STORE_INTERMEDIATE_RESULT_ON_NODE$$;
+-- IN THE SAME TRANSACTION WE CAN READ A RESULT
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          5
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+ 5 | 25
+(5 rows)
+
+COMMIT;
+-- IN SEPARATE TRANSACTIONS, THE RESULT IS NO LONGER AVAILABLE
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          5
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+BEGIN;
+CREATE TABLE INTERESTING_SQUARES (USER_ID TEXT, INTERESTED_IN TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('INTERESTING_SQUARES', 'USER_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO INTERESTING_SQUARES VALUES ('JON', '2'), ('JON', '5'), ('JACK', '3');
+-- PUT AN INTERMEDIATE RESULT ON ALL WORKERS
+SELECT BROADCAST_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ BROADCAST_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                             5
+(1 row)
+
+-- QUERY THE INTERMEDIATE RESULT IN A ROUTER QUERY
+SELECT X, X2
+FROM INTERESTING_SQUARES JOIN (SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X INT, X2 INT)) SQUARES ON (X::TEXT = INTERESTED_IN)
+WHERE USER_ID = 'JON'
+ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 2 |  4
+ 5 | 25
+(2 rows)
+
+END;
+BEGIN;
+-- PUT AN INTERMEDIATE RESULT ON ALL WORKERS
+SELECT BROADCAST_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ BROADCAST_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                             5
+(1 row)
+
+-- QUERY THE INTERMEDIATE RESULT IN A DISTRIBUTED QUERY
+SELECT X, X2
+FROM INTERESTING_SQUARES
+JOIN (SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X INT, X2 INT)) SQUARES ON (X::TEXT = INTERESTED_IN)
+ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 2 |  4
+ 3 |  9
+ 5 | 25
+(3 rows)
+
+END;
+-- FILES SHOULD NOW BE CLEANED UP
+SET CLIENT_MIN_MESSAGES TO DEBUG;
+SELECT X, X2
+FROM INTERESTING_SQUARES JOIN (SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X TEXT, X2 INT)) SQUARES ON (X = INTERESTED_IN)
+WHERE USER_ID = 'JON' OR TRUE
+ORDER BY X;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ERROR:  Query could not find the intermediate result file "SQUARES", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+SET CLIENT_MIN_MESSAGES TO DEBUG;
+SELECT X, X2
+FROM INTERESTING_SQUARES JOIN (SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X TEXT, X2 INT)) SQUARES ON (X = INTERESTED_IN)
+WHERE USER_ID = 'JON'
+ORDER BY X;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: JON
+ERROR:  Query could not find the intermediate result file "SQUARES", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+RESET CLIENT_MIN_MESSAGES;
+-- TRY TO READ THE FILE AS TEXT, WILL FAIL BECAUSE OF BINARY ENCODING
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          5
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X TEXT, X2 INT);
+ERROR:  invalid byte sequence for encoding "UTF8": 0x00
+END;
+-- TRY TO READ THE FILE WITH WRONG ENCODING
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          5
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'CSV') AS RES (X INT, X2 INT);
+ERROR:  invalid input syntax for type integer: "UXCOPY"
+END;
+-- TRY A COMPOSITE TYPE
+CREATE TYPE INTERMEDIATE_RESULTS.SQUARE_TYPE AS (X TEXT, X2 INT);
+CREATE TABLE STORED_SQUARES (USER_ID TEXT, SQUARE INTERMEDIATE_RESULTS.SQUARE_TYPE, METADATA JSONB);
+INSERT INTO STORED_SQUARES VALUES ('JON', '(2,4)'::INTERMEDIATE_RESULTS.SQUARE_TYPE, '{"VALUE":2}');
+INSERT INTO STORED_SQUARES VALUES ('JON', '(3,9)'::INTERMEDIATE_RESULTS.SQUARE_TYPE, '{"VALUE":3}');
+INSERT INTO STORED_SQUARES VALUES ('JON', '(4,16)'::INTERMEDIATE_RESULTS.SQUARE_TYPE, '{"VALUE":4}');
+INSERT INTO STORED_SQUARES VALUES ('JON', '(5,25)'::INTERMEDIATE_RESULTS.SQUARE_TYPE, '{"VALUE":5}');
+-- COMPOSITE TYPES CHANGE THE FORMAT TO TEXT
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('STORED_SQUARES', 'SELECT SQUARE FROM STORED_SQUARES');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          4
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('STORED_SQUARES', 'BINARY') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE);
+ERROR:  COPY file signature not recognized
+COMMIT;
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('STORED_SQUARES', 'SELECT SQUARE FROM STORED_SQUARES');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          4
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('STORED_SQUARES', 'TEXT') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE);
+   S
+---------------------------------------------------------------------
+ (2,4)
+ (3,9)
+ (4,16)
+ (5,25)
+(4 rows)
+
+COMMIT;
+BEGIN;
+-- PUT AN INTERMEDIATE RESULT IN TEXT FORMAT ON ALL WORKERS
+SELECT BROADCAST_INTERMEDIATE_RESULT('STORED_SQUARES', 'SELECT SQUARE, METADATA FROM STORED_SQUARES');
+ BROADCAST_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                             4
+(1 row)
+
+-- QUERY THE INTERMEDIATE RESULT IN A ROUTER QUERY USING TEXT FORMAT
+SELECT * FROM INTERESTING_SQUARES JOIN (
+  SELECT * FROM
+    READ_INTERMEDIATE_RESULT('STORED_SQUARES', 'TEXT') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE, M JSONB)
+) SQUARES
+ON ((S).X = INTERESTED_IN) WHERE USER_ID = 'JON' ORDER BY 1,2;
+ USER_ID | INTERESTED_IN |   S    |      M
+---------------------------------------------------------------------
+ JON     | 2             | (2,4)  | {"VALUE": 2}
+ JON     | 5             | (5,25) | {"VALUE": 5}
+(2 rows)
+
+-- QUERY THE INTERMEDIATE RESULT IN A REAL-TIME QUERY USING TEXT FORMAT
+SELECT * FROM INTERESTING_SQUARES JOIN (
+  SELECT * FROM
+    READ_INTERMEDIATE_RESULT('STORED_SQUARES', 'TEXT') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE, M JSONB)
+) SQUARES
+ON ((S).X = INTERESTED_IN) ORDER BY 1,2;
+ USER_ID | INTERESTED_IN |   S    |      M
+---------------------------------------------------------------------
+ JACK    | 3             | (3,9)  | {"VALUE": 3}
+ JON     | 2             | (2,4)  | {"VALUE": 2}
+ JON     | 5             | (5,25) | {"VALUE": 5}
+(3 rows)
+
+END;
+BEGIN;
+-- ACCURATE ROW COUNT ESTIMATES FOR PRIMITIVE TYPES
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES', 'SELECT S, S*S FROM GENERATE_SERIES(1,632) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                        632
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'BINARY') AS RES (X INT, X2 INT);
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULT RES  (cost=xxxx rows=xxxx width=8)
+(1 row)
+
+-- LESS ACCURATE RESULTS FOR VARIABLE TYPES
+SELECT CREATE_INTERMEDIATE_RESULT('HELLOS', $$SELECT S, 'HELLO-'||S FROM GENERATE_SERIES(1,63) S$$);
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                         63
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULT('HELLOS', 'BINARY') AS RES (X INT, Y TEXT);
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULT RES  (cost=xxxx rows=xxxx width=36)
+(1 row)
+
+-- NOT VERY ACCURATE RESULTS FOR TEXT ENCODING
+SELECT CREATE_INTERMEDIATE_RESULT('STORED_SQUARES', 'SELECT SQUARE FROM STORED_SQUARES');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          4
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULT('STORED_SQUARES', 'TEXT') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE);
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULT RES  (cost=xxxx rows=xxxx width=32)
+(1 row)
+
+END;
+-- PIPE QUERY OUTPUT INTO A RESULT FILE AND CREATE A TABLE TO CHECK THE RESULT
+COPY (SELECT S, S*S FROM GENERATE_SERIES(1,5) S)
+TO PROGRAM
+  $$uxsql -h LOCALHOST -p 57636 -U UXDB -d REGRESSION -c "BEGIN; COPY SQUARES FROM STDIN WITH (FORMAT RESULT); CREATE TABLE INTERMEDIATE_RESULTS.SQUARES AS SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES', 'TEXT') AS RES(X INT, X2 INT); END;"$$
+WITH (FORMAT TEXT);
+SELECT * FROM SQUARES ORDER BY X;
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+ 5 | 25
+(5 rows)
+
+-- CANNOT USE DDL COMMANDS
+SELECT BROADCAST_INTERMEDIATE_RESULT('A', 'CREATE TABLE FOO(INT SERIAL)');
+ERROR:  cannot execute utility commands
+SELECT BROADCAST_INTERMEDIATE_RESULT('A', 'PREPARE FOO AS SELECT 1');
+ERROR:  cannot execute utility commands
+SELECT CREATE_INTERMEDIATE_RESULT('A', 'CREATE TABLE FOO(INT SERIAL)');
+ERROR:  cannot execute utility commands
+--
+-- READ_INTERMEDIATE_RESULTS
+--
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1,3) S'),
+       CREATE_INTERMEDIATE_RESULT('SQUARES_2', 'SELECT S, S*S FROM GENERATE_SERIES(4,6) S'),
+       CREATE_INTERMEDIATE_RESULT('SQUARES_3', 'SELECT S, S*S FROM GENERATE_SERIES(7,10) S');
+ CREATE_INTERMEDIATE_RESULT | CREATE_INTERMEDIATE_RESULT | CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          3 |                          3 |                          4
+(1 row)
+
+SELECT COUNT(*) FROM READ_INTERMEDIATE_RESULTS(ARRAY[]::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+(3 rows)
+
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2', 'SQUARES_3']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ X  | X2
+---------------------------------------------------------------------
+  1 |   1
+  2 |   4
+  3 |   9
+  4 |  16
+  5 |  25
+  6 |  36
+  7 |  49
+  8 |  64
+  9 |  81
+ 10 | 100
+(10 rows)
+
+COMMIT;
+-- IN SEPARATE TRANSACTIONS, THE RESULT IS NO LONGER AVAILABLE
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1,5) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          5
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES_1", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+-- ERROR BEHAVIOUR, AND ALSO CHECK THAT RESULTS ARE DELETED ON ROLLBACK
+BEGIN;
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1,3) S');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          3
+(1 row)
+
+SAVEPOINT S1;
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['NOTEXISTINGFILE', 'SQUARES_1'], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "NOTEXISTINGFILE", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+(3 rows)
+
+ROLLBACK TO SAVEPOINT S1;
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'NOTEXISTINGFILE'], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "NOTEXISTINGFILE", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+(3 rows)
+
+ROLLBACK TO SAVEPOINT S1;
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', NULL], 'BINARY') AS RES (X INT, X2 INT);
+ERROR:  null array element not allowed in this context
+ROLLBACK TO SAVEPOINT S1;
+-- AFTER ROLLBACKS WE SHOULD BE ABLE TO RUN VAIL READ_INTERMEDIATE_RESULTS STILL.
+SELECT COUNT(*) FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SELECT COUNT(*) FROM READ_INTERMEDIATE_RESULTS(ARRAY[]::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+END;
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES_1", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+-- TEST NON-BINARY FORMAT: READ_INTERMEDIATE_RESULTS(..., 'TEXT')
+BEGIN;
+-- ROW(...) TYPES SWITCH THE OUTPUT FORMAT TO TEXT
+SELECT BROADCAST_INTERMEDIATE_RESULT('STORED_SQUARES_1',
+                                     'SELECT S, S*S, ROW(1::TEXT, 2) FROM GENERATE_SERIES(1,3) S'),
+       BROADCAST_INTERMEDIATE_RESULT('STORED_SQUARES_2',
+                                     'SELECT S, S*S, ROW(2::TEXT, 3) FROM GENERATE_SERIES(4,6) S');
+ BROADCAST_INTERMEDIATE_RESULT | BROADCAST_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                             3 |                             3
+(1 row)
+
+-- QUERY THE INTERMEDIATE RESULT IN A ROUTER QUERY USING TEXT FORMAT
+SELECT * FROM INTERESTING_SQUARES JOIN (
+  SELECT * FROM
+    READ_INTERMEDIATE_RESULTS(ARRAY['STORED_SQUARES_1', 'STORED_SQUARES_2'], 'TEXT') AS RES (X INT, X2 INT, Z INTERMEDIATE_RESULTS.SQUARE_TYPE)
+) SQUARES
+ON (SQUARES.X::TEXT = INTERESTED_IN) WHERE USER_ID = 'JON' ORDER BY 1,2;
+ USER_ID | INTERESTED_IN | X | X2 |   Z
+---------------------------------------------------------------------
+ JON     | 2             | 2 |  4 | (1,2)
+ JON     | 5             | 5 | 25 | (2,3)
+(2 rows)
+
+END;
+-- COST ESTIMATION FOR READ_INTERMEDIATE_RESULTS
+BEGIN;
+-- ALMOST ACCURATE ROW COUNT ESTIMATES FOR PRIMITIVE TYPES
+SELECT CREATE_INTERMEDIATE_RESULT('SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1,632) S'),
+       CREATE_INTERMEDIATE_RESULT('SQUARES_2', 'SELECT S, S*S FROM GENERATE_SERIES(633,1024) S');
+ CREATE_INTERMEDIATE_RESULT | CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                        632 |                        392
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2'], 'BINARY') AS RES (X INT, X2 INT);
+                                     QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULTS RES  (cost=xxxx rows=xxxx width=8)
+(1 row)
+
+-- LESS ACCURATE RESULTS FOR VARIABLE TYPES
+SELECT CREATE_INTERMEDIATE_RESULT('HELLOS_1', $$SELECT S, 'HELLO-'||S FROM GENERATE_SERIES(1,63) S$$),
+       CREATE_INTERMEDIATE_RESULT('HELLOS_2', $$SELECT S, 'HELLO-'||S FROM GENERATE_SERIES(64,129) S$$);
+ CREATE_INTERMEDIATE_RESULT | CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                         63 |                         66
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['HELLOS_1', 'HELLOS_2'], 'BINARY') AS RES (X INT, Y TEXT);
+                                     QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULTS RES  (cost=xxxx rows=xxxx width=36)
+(1 row)
+
+-- NOT VERY ACCURATE RESULTS FOR TEXT ENCODING
+SELECT CREATE_INTERMEDIATE_RESULT('STORED_SQUARES', 'SELECT SQUARE FROM STORED_SQUARES');
+ CREATE_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                          4
+(1 row)
+
+EXPLAIN (COSTS ON) SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['STORED_SQUARES'], 'TEXT') AS RES (S INTERMEDIATE_RESULTS.SQUARE_TYPE);
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ Function Scan on READ_INTERMEDIATE_RESULTS RES  (cost=xxxx rows=xxxx width=32)
+(1 row)
+
+END;
+--
+-- FETCH_INTERMEDIATE_RESULTS
+--
+-- STRAIGHTFORWARD, SINGLE-RESULT CASE
+BEGIN;
+SELECT BROADCAST_INTERMEDIATE_RESULT('SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1, 5) S');
+ BROADCAST_INTERMEDIATE_RESULT
+---------------------------------------------------------------------
+                             5
+(1 row)
+
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'LOCALHOST', :WORKER_2_PORT);
+ FETCH_INTERMEDIATE_RESULTS
+---------------------------------------------------------------------
+                        111
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES_1', 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+ 5 | 25
+(5 rows)
+
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1']::TEXT[], 'LOCALHOST', :WORKER_1_PORT);
+ FETCH_INTERMEDIATE_RESULTS
+---------------------------------------------------------------------
+                        111
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULT('SQUARES_1', 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+ 5 | 25
+(5 rows)
+
+END;
+-- MULTIPLE RESULTS, AND SOME ERROR CASES
+BEGIN;
+SELECT STORE_INTERMEDIATE_RESULT_ON_NODE('localhost', :WORKER_1_PORT,
+                                         'SQUARES_1', 'SELECT S, S*S FROM GENERATE_SERIES(1, 2) S');
+ STORE_INTERMEDIATE_RESULT_ON_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT STORE_INTERMEDIATE_RESULT_ON_NODE('localhost', :WORKER_1_PORT,
+                                         'SQUARES_2', 'SELECT S, S*S FROM GENERATE_SERIES(3, 4) S');
+ STORE_INTERMEDIATE_RESULT_ON_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+SAVEPOINT S1;
+-- RESULTS AREN'T AVAILABLE ON COORDINATOR YET
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES_1", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+WARNING:  Query could not find the intermediate result file "SQUARES_2", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+ROLLBACK TO SAVEPOINT S1;
+-- FETCH FROM WORKER 2 SHOULD FAIL
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'LOCALHOST', :WORKER_2_PORT);
+ERROR:  could not open file "base/uxsql_job_cache/xx_x_xxx/SQUARES_1.data": No such file or directory
+CONTEXT:  while executing command on LOCALHOST:xxxxx
+ROLLBACK TO SAVEPOINT S1;
+-- STILL, RESULTS AREN'T AVAILABLE ON COORDINATOR YET
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES_1", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+WARNING:  Query could not find the intermediate result file "SQUARES_2", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+ROLLBACK TO SAVEPOINT S1;
+-- FETCH FROM WORKER 1 SHOULD SUCCEED
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'LOCALHOST', :WORKER_1_PORT);
+ FETCH_INTERMEDIATE_RESULTS
+---------------------------------------------------------------------
+                        114
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+(4 rows)
+
+-- FETCHING AGAIN SHOULD SUCCEED
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'LOCALHOST', :WORKER_1_PORT);
+ FETCH_INTERMEDIATE_RESULTS
+---------------------------------------------------------------------
+                        114
+(1 row)
+
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+ X | X2
+---------------------------------------------------------------------
+ 1 |  1
+ 2 |  4
+ 3 |  9
+ 4 | 16
+(4 rows)
+
+ROLLBACK TO SAVEPOINT S1;
+-- EMPTY RESULT ID LIST SHOULD SUCCEED
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY[]::TEXT[], 'LOCALHOST', :WORKER_1_PORT);
+ FETCH_INTERMEDIATE_RESULTS
+---------------------------------------------------------------------
+                          0
+(1 row)
+
+-- NULL IN RESULT ID LIST SHOULD ERROR GRACEFULLY
+SELECT * FROM FETCH_INTERMEDIATE_RESULTS(ARRAY[NULL, 'SQUARES_1', 'SQUARES_2']::TEXT[], 'LOCALHOST', :WORKER_1_PORT);
+ERROR:  worker array object cannot contain null values
+END;
+-- RESULTS SHOULD HAVE BEEN DELETED AFTER TRANSACTION COMMIT
+SELECT * FROM READ_INTERMEDIATE_RESULTS(ARRAY['SQUARES_1', 'SQUARES_2']::TEXT[], 'BINARY') AS RES (X INT, X2 INT);
+WARNING:  Query could not find the intermediate result file "SQUARES_1", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+WARNING:  Query could not find the intermediate result file "SQUARES_2", it was mostly likely deleted due to an error in a parallel process within the same distributed transaction
+ X | X2
+---------------------------------------------------------------------
+(0 rows)
+
+-- test refreshing mat views
+SET client_min_messages TO ERROR;
+CREATE USER some_other_user;
+SELECT run_command_on_workers($$GRANT ALL ON DATABASE regression TO some_other_user;$$);
+  RUN_COMMAND_ON_WORKERS
+---------------------------------------------------------------------
+ (localhost,57637,t,GRANT)
+ (localhost,57638,t,GRANT)
+(2 rows)
+
+GRANT ALL ON DATABASE regression TO some_other_user;
+RESET client_min_messages;
+\c - SOME_OTHER_USER
+CREATE SCHEMA other_schema;
+SET search_path TO other_schema;
+CREATE TABLE dist_table (a int, b int);
+INSERT INTO dist_table(a, b) SELECT n, n+1 FROM generate_series(1, 10) n;
+SELECT create_distributed_table('DIST_TABLE', 'A');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$OTHER_SCHEMA.DIST_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE MATERIALIZED VIEW mat_view AS
+SELECT *
+FROM (
+  SELECT * FROM dist_table
+  LIMIT 50000
+) q;
+CREATE MATERIALIZED VIEW mat_view_2 AS
+  SELECT count(*) FROM (SELECT * FROM dist_table LIMIT 50000) q, (SELECT * FROM dist_table LIMIT 100) r WHERE q.a > r.a;
+REFRESH MATERIALIZED VIEW other_schema.mat_view;
+REFRESH MATERIALIZED VIEW other_schema.mat_view_2;
+-- Now connect back as a different user and run REFRESH MATERIALIZED VIEW command,
+-- which in turn executes a repartition join query.
+\c - UXDB
+REFRESH MATERIALIZED VIEW other_schema.mat_view;
+REFRESH MATERIALIZED VIEW other_schema.mat_view_2;
+\c - SOME_OTHER_USER
+SET search_path TO 'OTHER_SCHEMA';
+-- test security definer funcs
+CREATE FUNCTION security_definer_in_files()
+RETURNS BOOLEAN AS $$
+DECLARE passed BOOLEAN;
+BEGIN
+        SELECT  count(*) > 0 INTO passed
+        FROM   	(SELECT * FROM other_schema.dist_table ORDER BY a LIMIT 1) as foo,
+        		(SELECT * FROM other_schema.dist_table ORDER BY a LIMIT 1) as bar
+        		WHERE foo.a > bar.a;
+
+        RETURN passed;
+END;
+$$  LANGUAGE pluxsql
+    SECURITY DEFINER;
+SELECT security_definer_in_files();
+ SECURITY_DEFINER_IN_FILES
+---------------------------------------------------------------------
+ f
+(1 row)
+
+\c - UXDB
+SET search_path TO 'OTHER_SCHEMA';
+SELECT security_definer_in_files();
+ SECURITY_DEFINER_IN_FILES
+---------------------------------------------------------------------
+ f
+(1 row)
+
+CREATE FUNCTION security_definer_in_files_2()
+RETURNS BOOLEAN AS $$
+DECLARE passed BOOLEAN;
+BEGIN
+        SELECT  count(*) > 0 INTO passed
+        FROM   	(SELECT * FROM other_schema.dist_table ORDER BY a LIMIT 1) as foo,
+        		(SELECT * FROM other_schema.dist_table ORDER BY a LIMIT 1) as bar
+        		WHERE foo.a > bar.a;
+
+        RETURN passed;
+END;
+$$  LANGUAGE pluxsql
+    SECURITY DEFINER;
+BEGIN;
+  SELECT * FROM security_definer_in_files_2(), security_definer_in_files();
+ SECURITY_DEFINER_IN_FILES_2 | SECURITY_DEFINER_IN_FILES
+---------------------------------------------------------------------
+ f                           | f
+(1 row)
+
+  SELECT * FROM security_definer_in_files_2(), security_definer_in_files();
+ SECURITY_DEFINER_IN_FILES_2 | SECURITY_DEFINER_IN_FILES
+---------------------------------------------------------------------
+ f                           | f
+(1 row)
+
+COMMIT;
+-- cleanup
+SET client_min_messages TO ERROR;
+DROP SCHEMA other_schema CASCADE;
+DROP SCHEMA INTERMEDIATE_RESULTS CASCADE;

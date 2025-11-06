@@ -1,0 +1,222 @@
+--
+-- MULTI_HAVING_PUSHDOWN
+--
+SET UXMPP.NEXT_SHARD_ID TO 590000;
+CREATE TABLE LINEITEM_HASH (LIKE LINEITEM);
+SELECT CREATE_DISTRIBUTED_TABLE('LINEITEM_HASH', 'L_ORDERKEY', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE ORDERS_HASH (LIKE ORDERS);
+SELECT CREATE_DISTRIBUTED_TABLE('ORDERS_HASH', 'O_ORDERKEY', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- PUSH DOWN WHEN TABLE IS DISTRIBUTED BY HASH AND GROUPED BY PARTITION COLUMN
+EXPLAIN (COSTS FALSE)
+    SELECT L_ORDERKEY, SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM_HASH
+    GROUP BY L_ORDERKEY HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 2 DESC, 1 ASC LIMIT 3;
+                                            QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.REVENUE DESC, REMOTE_SCAN.L_ORDERKEY
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=57637 dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM((L_EXTENDEDPRICE * L_DISCOUNT))) DESC, L_ORDERKEY
+                                 ->  HashAggregate
+                                       Group Key: L_ORDERKEY
+                                       Filter: (SUM(L_QUANTITY) > '24'::NUMERIC)
+                                       ->  Seq Scan on LINEITEM_HASH_590000 LINEITEM_HASH
+(15 rows)
+
+-- BUT DON'T PUSH DOWN WHEN TABLE IS DISTRIBUTED BY APPEND
+EXPLAIN (COSTS FALSE)
+    SELECT L_ORDERKEY, SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM
+    GROUP BY L_ORDERKEY HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 2 DESC, 1 ASC LIMIT 3;
+                                            QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.REVENUE DESC, REMOTE_SCAN.L_ORDERKEY
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 2
+               Tasks Shown: One of 2
+               ->  Task
+                     Node: host=localhost port=57637 dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM((L_EXTENDEDPRICE * L_DISCOUNT))) DESC, L_ORDERKEY
+                                 ->  HashAggregate
+                                       Group Key: L_ORDERKEY
+                                       Filter: (SUM(L_QUANTITY) > '24'::NUMERIC)
+                                       ->  Seq Scan on LINEITEM_360000 LINEITEM
+(15 rows)
+
+-- AND DON'T PUSH DOWN WHEN NOT GROUPED BY PARTITION COLUMN
+EXPLAIN (COSTS FALSE)
+    SELECT L_SHIPMODE, SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM_HASH
+    GROUP BY L_SHIPMODE HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 2 DESC, 1 ASC LIMIT 3;
+                                     QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (SUM(REMOTE_SCAN.REVENUE)) DESC, REMOTE_SCAN.L_SHIPMODE
+         ->  HashAggregate
+               Group Key: REMOTE_SCAN.L_SHIPMODE
+               Filter: (SUM(REMOTE_SCAN.WORKER_COLUMN_3) > '24'::NUMERIC)
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+                     Tasks Shown: One of 4
+                     ->  Task
+                           Node: host=localhost port=57637 dbname=REGRESSION
+                           ->  HashAggregate
+                                 Group Key: L_SHIPMODE
+                                 ->  Seq Scan on LINEITEM_HASH_590000 LINEITEM_HASH
+(14 rows)
+
+-- PUSH DOWN IF GROUPED BY MULTIPLE ROWS ONE OF WHICH IS PARTITION COLUMN
+EXPLAIN (COSTS FALSE)
+    SELECT L_SHIPMODE, L_ORDERKEY, SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM_HASH
+    GROUP BY L_SHIPMODE, L_ORDERKEY HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 3 DESC, 1, 2 LIMIT 3;
+                                                  QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.REVENUE DESC, REMOTE_SCAN.L_SHIPMODE, REMOTE_SCAN.L_ORDERKEY
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=57637 dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM((L_EXTENDEDPRICE * L_DISCOUNT))) DESC, L_SHIPMODE, L_ORDERKEY
+                                 ->  HashAggregate
+                                       Group Key: L_SHIPMODE, L_ORDERKEY
+                                       Filter: (SUM(L_QUANTITY) > '24'::NUMERIC)
+                                       ->  Seq Scan on LINEITEM_HASH_590000 LINEITEM_HASH
+(15 rows)
+
+-- COUPLE MORE CHECKS WITH JOINS
+EXPLAIN (COSTS FALSE)
+    SELECT SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM_HASH, ORDERS_HASH
+    WHERE O_ORDERKEY = L_ORDERKEY
+    GROUP BY L_ORDERKEY, O_ORDERKEY, L_SHIPMODE HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 1 DESC LIMIT 3;
+                                                         QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: REMOTE_SCAN.REVENUE DESC
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=57637 dbname=REGRESSION
+                     ->  Limit
+                           ->  Sort
+                                 Sort Key: (SUM((LINEITEM_HASH.L_EXTENDEDPRICE * LINEITEM_HASH.L_DISCOUNT))) DESC
+                                 ->  HashAggregate
+                                       Group Key: LINEITEM_HASH.L_ORDERKEY, ORDERS_HASH.O_ORDERKEY, LINEITEM_HASH.L_SHIPMODE
+                                       Filter: (SUM(LINEITEM_HASH.L_QUANTITY) > '24'::NUMERIC)
+                                       ->  Hash Join
+                                             Hash Cond: (ORDERS_HASH.O_ORDERKEY = LINEITEM_HASH.L_ORDERKEY)
+                                             ->  Seq Scan on ORDERS_HASH_590004 ORDERS_HASH
+                                             ->  Hash
+                                                   ->  Seq Scan on LINEITEM_HASH_590000 LINEITEM_HASH
+(19 rows)
+
+EXPLAIN (COSTS FALSE)
+    SELECT SUM(L_EXTENDEDPRICE * L_DISCOUNT) AS REVENUE
+    FROM LINEITEM_HASH, ORDERS_HASH
+    WHERE O_ORDERKEY = L_ORDERKEY
+    GROUP BY L_SHIPMODE, O_CLERK HAVING SUM(L_QUANTITY) > 24
+    ORDER BY 1 DESC LIMIT 3;
+                                              QUERY PLAN
+---------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (SUM(REMOTE_SCAN.REVENUE)) DESC
+         ->  HashAggregate
+               Group Key: REMOTE_SCAN.WORKER_COLUMN_2, REMOTE_SCAN.WORKER_COLUMN_3
+               Filter: (SUM(REMOTE_SCAN.WORKER_COLUMN_4) > '24'::NUMERIC)
+               ->  Custom Scan (UXmpp Adaptive)
+                     Task Count: 4
+                     Tasks Shown: One of 4
+                     ->  Task
+                           Node: host=localhost port=57637 dbname=REGRESSION
+                           ->  HashAggregate
+                                 Group Key: LINEITEM_HASH.L_SHIPMODE, ORDERS_HASH.O_CLERK
+                                 ->  Hash Join
+                                       Hash Cond: (ORDERS_HASH.O_ORDERKEY = LINEITEM_HASH.L_ORDERKEY)
+                                       ->  Seq Scan on ORDERS_HASH_590004 ORDERS_HASH
+                                       ->  Hash
+                                             ->  Seq Scan on LINEITEM_HASH_590000 LINEITEM_HASH
+(18 rows)
+
+DROP TABLE LINEITEM_HASH;
+DROP TABLE ORDERS_HASH;
+SELECT MAX(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+HAVING MAX(VALUE_2) > 4 AND MIN(VALUE_2) < 1
+ORDER BY 1;
+ MAX
+---------------------------------------------------------------------
+   4
+   5
+   5
+(3 rows)
+
+SELECT MAX(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+HAVING MAX(VALUE_2) > 4 AND MIN(VALUE_2) < 1 OR COUNT(*) > 10
+ORDER BY 1;
+ MAX
+---------------------------------------------------------------------
+   4
+   5
+   5
+   5
+(4 rows)
+
+SELECT MAX(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+HAVING MAX(VALUE_2) > 4 AND MIN(VALUE_2) < 1 AND COUNT(*) > 20
+ORDER BY 1;
+ MAX
+---------------------------------------------------------------------
+   5
+   5
+(2 rows)
+
+SELECT MAX(VALUE_1)
+FROM USERS_TABLE
+GROUP BY USER_ID
+HAVING MAX(VALUE_2) > 0 AND COUNT(*) FILTER (WHERE VALUE_3=2) > 3 AND MIN(VALUE_2) IN (0,1,2,3);
+ MAX
+---------------------------------------------------------------------
+   5
+(1 row)
+

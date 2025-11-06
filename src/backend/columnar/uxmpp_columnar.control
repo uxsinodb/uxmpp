@@ -1,0 +1,6 @@
+# Columnar extension
+comment = 'UXmpp Columnar extension'
+default_version = '11.2-1'
+module_pathname = '$libdir/uxmpp_columnar'
+relocatable = false
+schema = ux_catalog

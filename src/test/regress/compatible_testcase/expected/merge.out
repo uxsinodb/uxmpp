@@ -1,0 +1,1585 @@
+SHOW server_version \gset
+SELECT substring(:'server_version', '\d+')::int >= 15 AS server_version_ge_15
+\gset
+\if :SERVER_VERSION_GE_15
+\else
+\q
+\endif
+-- MERGE command performs a join from data_source to target_table_name
+DROP SCHEMA IF EXISTS merge_schema CASCADE;
+NOTICE:  schema "MERGE_SCHEMA" does not exist, skipping
+--MERGE INTO target
+--USING source
+--WHEN NOT MATCHED
+--WHEN MATCHED AND <condition>
+--WHEN MATCHED
+CREATE SCHEMA merge_schema;
+SET search_path TO merge_schema;
+SET uxmpp.shard_count TO 4;
+SET uxmpp.next_shard_id TO 4000000;
+SET uxmpp.explain_all_tasks to true;
+SELECT 1 FROM master_add_node('localhost', :MASTER_PORT, groupid => 0);
+NOTICE:  localhost:xxxxx is the coordinator and already contains metadata, skipping syncing the metadata
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+CREATE TABLE source
+(
+   order_id        INT,
+   customer_id     INT,
+   order_center    VARCHAR,
+   order_time timestamp
+);
+CREATE TABLE target
+(
+   customer_id     INT,
+   last_order_id   INT,
+   order_center    VARCHAR,
+   order_count     INT,
+   last_order      timestamp
+);
+CREATE FUNCTION insert_data() RETURNS VOID AS $$
+
+INSERT INTO source (order_id, customer_id, order_center, order_time)
+   VALUES (101, 30000, 'WX', '2022-01-01 00:00:00'); -- Do not match
+INSERT INTO source (order_id, customer_id, order_center, order_time)
+   VALUES (102, 30001, 'CX', '2022-01-01 00:00:00'); -- Do not match
+
+INSERT INTO source (order_id, customer_id, order_center, order_time)
+   VALUES (103, 30002, 'AX', '2022-01-01 00:00:00'); -- Does match
+INSERT INTO source (order_id, customer_id, order_center, order_time)
+   VALUES (104, 30003, 'JX','2022-01-01 00:00:00' ); -- Does match
+INSERT INTO source (order_id, customer_id, order_center, order_time)
+   VALUES (105, 30004, 'JX','2022-01-01 00:00:00' ); -- Does match
+
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (40000, 097, 'MK', -1, '2019-09-15 08:13:00');
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (40001, 098, 'NU', -1, '2020-07-12 01:05:00');
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (40002, 100, 'DS', -1, '2022-05-21 04:12:00');
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (30002, 103, 'AX', -1, '2021-01-17 19:53:00'); -- Matches the source
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (30003, 099, 'JX', -1, '2020-09-11 03:23:00'); -- Matches the source
+INSERT INTO target (customer_id, last_order_id, order_center, order_count, last_order)
+   VALUES (30004, 099, 'XX', -1, '2020-09-11 03:23:00'); -- Matches the source id AND the condition.
+$$
+LANGUAGE SQL;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT 'Testing UX tables';
+     ?COLUMN?
+---------------------------------------------------------------------
+ Testing UX tables
+(1 row)
+
+MERGE INTO target t
+   USING source s
+   ON (t.customer_id = s.customer_id)
+   WHEN MATCHED AND t.order_center = 'XX' THEN
+       DELETE
+   WHEN MATCHED THEN
+       UPDATE SET     -- Existing customer, update the order count and last_order_id
+           order_count = t.order_count + 1,
+           last_order_id = s.order_id
+   WHEN NOT MATCHED THEN       -- New entry, record it.
+       INSERT (customer_id, last_order_id, order_center, order_count, last_order)
+           VALUES (customer_id, s.order_id, s.order_center, 123, s.order_time);
+-- Our gold result to compare against
+SELECT * INTO ux_result FROM target ORDER BY 1 ;
+-- Clean the slate
+TRUNCATE source;
+TRUNCATE target;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Test with both target and source as UXmpp local
+SELECT 'local - local';
+   ?COLUMN?
+---------------------------------------------------------------------
+ local - local
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('SOURCE');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO target t
+   USING source s
+   ON (t.customer_id = s.customer_id)
+   WHEN MATCHED AND t.order_center = 'XX' THEN
+       DELETE
+   WHEN MATCHED THEN
+       UPDATE SET     -- Existing customer, update the order count and last_order_id
+           order_count = t.order_count + 1,
+           last_order_id = s.order_id
+   WHEN NOT MATCHED THEN       -- New entry, record it.
+       INSERT (customer_id, last_order_id, order_center, order_count, last_order)
+           VALUES (customer_id, s.order_id, s.order_center, 123, s.order_time);
+SELECT * INTO local_local FROM target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM local_local c, ux_result p
+WHERE c.customer_id = p.customer_id
+ORDER BY 1,2;
+ CUSTOMER_ID | LAST_ORDER_ID | ORDER_CENTER | ORDER_COUNT |        LAST_ORDER        | CUSTOMER_ID | LAST_ORDER_ID | ORDER_CENTER | ORDER_COUNT |        LAST_ORDER
+---------------------------------------------------------------------
+       30000 |           101 | WX           |         123 | Sat Jan 01 00:00:00 2022 |       30000 |           101 | WX           |         123 | Sat Jan 01 00:00:00 2022
+       30001 |           102 | CX           |         123 | Sat Jan 01 00:00:00 2022 |       30001 |           102 | CX           |         123 | Sat Jan 01 00:00:00 2022
+       30002 |           103 | AX           |           0 | Sun Jan 17 19:53:00 2021 |       30002 |           103 | AX           |           0 | Sun Jan 17 19:53:00 2021
+       30003 |           104 | JX           |           0 | Fri Sep 11 03:23:00 2020 |       30003 |           104 | JX           |           0 | Fri Sep 11 03:23:00 2020
+       40000 |            97 | MK           |          -1 | Sun Sep 15 08:13:00 2019 |       40000 |            97 | MK           |          -1 | Sun Sep 15 08:13:00 2019
+       40001 |            98 | NU           |          -1 | Sun Jul 12 01:05:00 2020 |       40001 |            98 | NU           |          -1 | Sun Jul 12 01:05:00 2020
+       40002 |           100 | DS           |          -1 | Sat May 21 04:12:00 2022 |       40002 |           100 | DS           |          -1 | Sat May 21 04:12:00 2022
+(7 rows)
+
+-- Must return zero rows
+SELECT *
+FROM ux_result p
+WHERE NOT EXISTS (SELECT FROM local_local c WHERE c.customer_id = p.customer_id);
+ CUSTOMER_ID | LAST_ORDER_ID | ORDER_CENTER | ORDER_COUNT | LAST_ORDER
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT 'Testing Dist - Dist';
+      ?COLUMN?
+---------------------------------------------------------------------
+ Testing Dist - Dist
+(1 row)
+
+-- Clean the slate
+TRUNCATE source;
+TRUNCATE target;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('TARGET');
+NOTICE:  creating a new table for MERGE_SCHEMA.TARGET
+NOTICE:  moving the data of MERGE_SCHEMA.TARGET
+NOTICE:  dropping the old MERGE_SCHEMA.TARGET
+NOTICE:  renaming the new table to MERGE_SCHEMA.TARGET
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('SOURCE');
+NOTICE:  creating a new table for MERGE_SCHEMA.SOURCE
+NOTICE:  moving the data of MERGE_SCHEMA.SOURCE
+NOTICE:  dropping the old MERGE_SCHEMA.SOURCE
+NOTICE:  renaming the new table to MERGE_SCHEMA.SOURCE
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('TARGET', 'CUSTOMER_ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.TARGET$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('SOURCE', 'CUSTOMER_ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.SOURCE$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO target t
+   USING source s
+   ON (t.customer_id = s.customer_id)
+   WHEN MATCHED AND t.order_center = 'XX' THEN
+       DELETE
+   WHEN MATCHED THEN
+       UPDATE SET     -- Existing customer, update the order count and last_order_id
+           order_count = t.order_count + 1,
+           last_order_id = s.order_id
+   WHEN NOT MATCHED THEN       -- New entry, record it.
+       INSERT (customer_id, last_order_id, order_center, order_count, last_order)
+           VALUES (customer_id, s.order_id, s.order_center, 123, s.order_time);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+--
+-- Test MERGE with CTE as source
+--
+CREATE TABLE t1(id int, val int);
+CREATE TABLE s1(id int, val int);
+CREATE FUNCTION load() RETURNS VOID AS $$
+
+INSERT INTO s1 VALUES(1, 0); -- Matches DELETE clause
+INSERT INTO s1 VALUES(2, 1); -- Matches UPDATE clause
+INSERT INTO s1 VALUES(3, 1); -- No Match INSERT clause
+INSERT INTO s1 VALUES(4, 1); -- No Match INSERT clause
+INSERT INTO s1 VALUES(6, 1); -- No Match INSERT clause
+
+INSERT INTO t1 VALUES(1, 0); -- Will be deleted
+INSERT INTO t1 VALUES(2, 0); -- Will be updated
+INSERT INTO t1 VALUES(5, 0); -- Will be intact
+
+$$
+LANGUAGE SQL;
+SELECT 'Testing UX tables';
+     ?COLUMN?
+---------------------------------------------------------------------
+ Testing UX tables
+(1 row)
+
+SELECT load();
+ LOAD
+---------------------------------------------------------------------
+
+(1 row)
+
+WITH ux_res AS (
+	SELECT * FROM s1
+)
+MERGE INTO t1
+	USING ux_res ON (ux_res.id = t1.id)
+	WHEN MATCHED AND ux_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (ux_res.id, ux_res.val);
+-- Two rows with id 2 and val incremented, id 3, and id 1 is deleted
+SELECT * FROM t1 order by id;
+ ID | VAL
+---------------------------------------------------------------------
+  2 |   1
+  3 |   1
+  4 |   1
+  5 |   0
+  6 |   1
+(5 rows)
+
+SELECT * INTO merge_result FROM t1 order by id;
+-- Test UXmpp local tables
+TRUNCATE t1;
+TRUNCATE s1;
+SELECT load();
+ LOAD
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('T1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+WITH s1_res AS (
+	SELECT * FROM s1
+)
+MERGE INTO t1
+	USING s1_res ON (s1_res.id = t1.id)
+	WHEN MATCHED AND s1_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1_res.id, s1_res.val);
+-- Two rows with id 2 and val incremented, id 3, and id 1 is deleted
+SELECT * FROM t1 order by id;
+ ID | VAL
+---------------------------------------------------------------------
+  2 |   1
+  3 |   1
+  4 |   1
+  5 |   0
+  6 |   1
+(5 rows)
+
+-- Should be empty
+SELECT *
+FROM merge_result p
+WHERE NOT EXISTS (SELECT 1 FROM t1 c WHERE c.id = p.id AND c.val = p.val);
+ ID | VAL
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT 'Testing dist - dist';
+      ?COLUMN?
+---------------------------------------------------------------------
+ Testing dist - dist
+(1 row)
+
+SELECT undistribute_table('T1');
+NOTICE:  creating a new table for MERGE_SCHEMA.T1
+NOTICE:  moving the data of MERGE_SCHEMA.T1
+NOTICE:  dropping the old MERGE_SCHEMA.T1
+NOTICE:  renaming the new table to MERGE_SCHEMA.T1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S1');
+NOTICE:  creating a new table for MERGE_SCHEMA.S1
+NOTICE:  moving the data of MERGE_SCHEMA.S1
+NOTICE:  dropping the old MERGE_SCHEMA.S1
+NOTICE:  renaming the new table to MERGE_SCHEMA.S1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+TRUNCATE t1;
+TRUNCATE s1;
+SELECT load();
+ LOAD
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('T1', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.T1$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('S1', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.S1$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+WITH s1_res AS (
+	SELECT * FROM s1
+)
+MERGE INTO t1
+	USING s1_res ON (s1_res.id = t1.id)
+	WHEN MATCHED AND s1_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1_res.id, s1_res.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+--
+-- Test with multiple join conditions
+--
+CREATE TABLE t2(id int, val int, src text);
+CREATE TABLE s2(id int, val int, src text);
+CREATE OR REPLACE FUNCTION insert_data() RETURNS VOID AS $$
+INSERT INTO t2 VALUES(1, 0, 'TARGET');
+INSERT INTO t2 VALUES(2, 0, 'TARGET');
+INSERT INTO t2 VALUES(3, 1, 'MATCH');
+INSERT INTO t2 VALUES(4, 0, 'MATCH');
+
+INSERT INTO s2 VALUES(2, 0, 'SOURCE'); -- No match insert
+INSERT INTO s2 VALUES(4, 0, 'MATCH'); -- Match delete
+INSERT INTO s2 VALUES(3, 10, 'MATCH'); -- Match update
+
+$$
+LANGUAGE SQL;
+SELECT 'Testing UX tables';
+     ?COLUMN?
+---------------------------------------------------------------------
+ Testing UX tables
+(1 row)
+
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t2
+USING s2
+ON t2.id = s2.id AND t2.src = s2.src
+	WHEN MATCHED AND t2.val = 1 THEN
+		UPDATE SET val = s2.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s2.id, s2.val, s2.src);
+SELECT * FROM t2 ORDER BY 1;
+ ID | VAL |  SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET
+  2 |   0 | TARGET
+  2 |   0 | SOURCE
+  3 |  20 | MATCH
+(4 rows)
+
+SELECT * INTO ux_t2 FROM t2;
+SELECT 'Testing UXmpp local tables';
+          ?COLUMN?
+---------------------------------------------------------------------
+ Testing UXmpp local tables
+(1 row)
+
+TRUNCATE t2;
+TRUNCATE s2;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('T2');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S2');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t2
+USING s2
+ON t2.id = s2.id AND t2.src = s2.src
+	WHEN MATCHED AND t2.val = 1 THEN
+		UPDATE SET val = s2.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s2.id, s2.val, s2.src);
+SELECT * FROM t2 ORDER BY 1;
+ ID | VAL |  SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET
+  2 |   0 | TARGET
+  2 |   0 | SOURCE
+  3 |  20 | MATCH
+(4 rows)
+
+-- Should be empty
+SELECT *
+FROM ux_t2 p
+WHERE NOT EXISTS (SELECT 1 FROM t2 c WHERE c.id = p.id AND c.val = p.val AND c.src = p.src);
+ ID | VAL | SRC
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT 'Testing Dist - Dist';
+      ?COLUMN?
+---------------------------------------------------------------------
+ Testing Dist - Dist
+(1 row)
+
+-- Clean the slate
+TRUNCATE t2;
+TRUNCATE s2;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('T2');
+NOTICE:  creating a new table for MERGE_SCHEMA.T2
+NOTICE:  moving the data of MERGE_SCHEMA.T2
+NOTICE:  dropping the old MERGE_SCHEMA.T2
+NOTICE:  renaming the new table to MERGE_SCHEMA.T2
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S2');
+NOTICE:  creating a new table for MERGE_SCHEMA.S2
+NOTICE:  moving the data of MERGE_SCHEMA.S2
+NOTICE:  dropping the old MERGE_SCHEMA.S2
+NOTICE:  renaming the new table to MERGE_SCHEMA.S2
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('T2', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.T2$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('S2', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.S2$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t2
+USING s2
+ON t2.id = s2.id AND t2.src = s2.src
+	WHEN MATCHED AND t2.val = 1 THEN
+		UPDATE SET val = s2.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s2.id, s2.val, s2.src);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+--
+-- With sub-query as the MERGE source
+--
+TRUNCATE t2;
+TRUNCATE s2;
+SELECT undistribute_table('T2');
+NOTICE:  creating a new table for MERGE_SCHEMA.T2
+NOTICE:  moving the data of MERGE_SCHEMA.T2
+NOTICE:  dropping the old MERGE_SCHEMA.T2
+NOTICE:  renaming the new table to MERGE_SCHEMA.T2
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S2');
+NOTICE:  creating a new table for MERGE_SCHEMA.S2
+NOTICE:  moving the data of MERGE_SCHEMA.S2
+NOTICE:  dropping the old MERGE_SCHEMA.S2
+NOTICE:  renaming the new table to MERGE_SCHEMA.S2
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('T2');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S2');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t2 t
+USING (SELECT * FROM s2) s
+ON t.id = s.id AND t.src = s.src
+	WHEN MATCHED AND t.val = 1 THEN
+		UPDATE SET val = s.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s.id, s.val, s.src);
+SELECT * FROM t2 ORDER BY 1;
+ ID | VAL |  SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET
+  2 |   0 | TARGET
+  2 |   0 | SOURCE
+  3 |  20 | MATCH
+(4 rows)
+
+SELECT * INTO dist_res FROM t2 ORDER BY 1;
+-- Should be equal
+SELECT c.*, p.*
+FROM t2 c, ux_t2 p
+WHERE c.id = p.id AND c.src = p.src
+ORDER BY 1,2;
+ ID | VAL |  SRC   | ID | VAL |  SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET |  1 |   0 | TARGET
+  2 |   0 | SOURCE |  2 |   0 | SOURCE
+  2 |   0 | TARGET |  2 |   0 | TARGET
+  3 |  20 | MATCH  |  3 |  20 | MATCH
+(4 rows)
+
+-- Should be empty
+SELECT *
+FROM ux_t2 p
+WHERE NOT EXISTS (SELECT 1 FROM t2 c WHERE c.id = p.id AND c.val = p.val AND c.src = p.src);
+ ID | VAL | SRC
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Using two source tables
+--
+CREATE TABLE t3(id int, val int, src text);
+CREATE TABLE s3_1(id int, val int, src text);
+CREATE TABLE s3_2(id int, val int, src text);
+CREATE OR REPLACE FUNCTION insert_data() RETURNS VOID AS $$
+INSERT INTO t3 VALUES(1, 0, 'TARGET'); -- Intact
+INSERT INTO t3 VALUES(2, 0, 'TARGET');
+INSERT INTO t3 VALUES(3, 0, 'TARGET');
+INSERT INTO t3 VALUES(5, 0, 'TARGET'); -- Intact
+
+INSERT INTO s3_1 VALUES(2, 0, 'SOURCE1');
+INSERT INTO s3_1 VALUES(3, 0, 'SOURCE1');
+INSERT INTO s3_1 VALUES(4, 0, 'SOURCE1');
+
+INSERT INTO s3_2 VALUES(2, 1, 'SOURCE2'); -- Match update
+INSERT INTO s3_2 VALUES(3, 0, 'SOURCE2'); -- Match delete
+INSERT INTO s3_2 VALUES(4, 0, 'SOURCE2'); -- No match insert
+INSERT INTO s3_2 VALUES(6, 0, 'SOURCE2'); -- Will miss the source-subquery-join
+$$
+LANGUAGE SQL;
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t3
+	USING (SELECT s3_1.id, s3_2.val, s3_2.src FROM s3_1, s3_2 WHERE s3_1.id = s3_2.id) sub
+	ON (t3.id = sub.id)
+	WHEN MATCHED AND sub.val = 1 THEN
+		UPDATE SET val = t3.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (sub.id, sub.val, sub.src);
+-- Joining on columns inside the sub-query
+MERGE INTO t3
+	USING (SELECT s3_1.id, s3_2.val, s3_2.src FROM s3_1, s3_2 WHERE s3_1.id = s3_2.id) sub
+	ON (t3.id = sub.id)
+	WHEN MATCHED AND sub.val = 1 THEN
+		UPDATE SET val = t3.val + 1
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (sub.id, sub.val, sub.src);
+-- Constant Join condition
+WITH s3_res AS (
+	SELECT * FROM s3_1
+)
+MERGE INTO t3
+	USING s3_res ON (FALSE)
+	WHEN MATCHED AND s3_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t3.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s3_res.id, s3_res.val, s3_res.src);
+SELECT * FROM t3 ORDER BY 1,3;
+ ID | VAL |   SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET
+  2 |   0 | SOURCE1
+  2 |  11 | TARGET
+  3 |   0 | SOURCE1
+  3 |   0 | SOURCE2
+  4 |   0 | SOURCE1
+  5 |   0 | TARGET
+(7 rows)
+
+SELECT * INTO ux_t3 FROM t3 ORDER BY 1;
+SELECT 'Testing Local - Local';
+       ?COLUMN?
+---------------------------------------------------------------------
+ Testing Local - Local
+(1 row)
+
+TRUNCATE t3;
+TRUNCATE s3_1;
+TRUNCATE s3_2;
+SELECT uxmpp_add_local_table_to_metadata('T3');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S3_1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S3_2');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT insert_data();
+ INSERT_DATA
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t3
+	USING (SELECT s3_1.id, s3_2.val, s3_2.src FROM s3_1, s3_2 WHERE s3_1.id = s3_2.id) sub
+	ON (t3.id = sub.id)
+	WHEN MATCHED AND sub.val = 1 THEN
+		UPDATE SET val = t3.val + 10
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (sub.id, sub.val, sub.src);
+-- Joining on columns inside the sub-query
+MERGE INTO t3
+	USING (SELECT s3_1.id, s3_2.val, s3_2.src FROM s3_1, s3_2 WHERE s3_1.id = s3_2.id) sub
+	ON (t3.id = sub.id)
+	WHEN MATCHED AND sub.val = 1 THEN
+		UPDATE SET val = t3.val + 1
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (sub.id, sub.val, sub.src);
+-- Constant Join condition
+WITH s3_res AS (
+	SELECT * FROM s3_1
+)
+MERGE INTO t3
+	USING s3_res ON (FALSE)
+	WHEN MATCHED AND s3_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t3.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val, src) VALUES (s3_res.id, s3_res.val, s3_res.src);
+SELECT * FROM t3 ORDER BY 1,3;
+ ID | VAL |   SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET
+  2 |   0 | SOURCE1
+  2 |  11 | TARGET
+  3 |   0 | SOURCE1
+  3 |   0 | SOURCE2
+  4 |   0 | SOURCE1
+  5 |   0 | TARGET
+(7 rows)
+
+SELECT * INTO local_t3 FROM t3 ORDER BY 1;
+-- Should be equal
+SELECT c.*, p.*
+FROM t3 c, ux_t3 p
+WHERE c.id = p.id
+ORDER BY 1,2;
+ ID | VAL |   SRC   | ID | VAL |   SRC
+---------------------------------------------------------------------
+  1 |   0 | TARGET  |  1 |   0 | TARGET
+  2 |   0 | SOURCE1 |  2 |   0 | SOURCE1
+  2 |   0 | SOURCE1 |  2 |  11 | TARGET
+  2 |  11 | TARGET  |  2 |   0 | SOURCE1
+  2 |  11 | TARGET  |  2 |  11 | TARGET
+  3 |   0 | SOURCE2 |  3 |   0 | SOURCE2
+  3 |   0 | SOURCE2 |  3 |   0 | SOURCE1
+  3 |   0 | SOURCE1 |  3 |   0 | SOURCE2
+  3 |   0 | SOURCE1 |  3 |   0 | SOURCE1
+  4 |   0 | SOURCE1 |  4 |   0 | SOURCE1
+  5 |   0 | TARGET  |  5 |   0 | TARGET
+(11 rows)
+
+-- Should be empty
+SELECT *
+FROM ux_t3 p
+WHERE NOT EXISTS (SELECT 1 FROM local_t3 c WHERE c.id = p.id AND c.val = p.val AND c.src = p.src);
+ ID | VAL | SRC
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Test table functions
+--
+CREATE TABLE tf_target(first_name varchar, last_name varchar, eid text);
+WITH doc as (
+SELECT '<people>
+    <person>
+        <first_name>foo</first_name>
+        <last_name>bar</last_name>
+        <eid>100</eid>
+    </person>
+    <person>
+        <first_name>moo</first_name>
+        <last_name>bar</last_name>
+        <eid>200</eid>
+    </person>
+</people>'::xml as source_xml
+)
+MERGE INTO tf_target
+USING (
+SELECT decoded.*
+FROM doc, xmltable(
+        '//people/person'
+        passing source_xml
+        columns
+            first_name text,
+            last_name text,
+            eid text) as decoded) as tf_source
+ON tf_source.first_name = tf_target.first_name
+WHEN NOT MATCHED THEN
+INSERT VALUES (tf_source.first_name, tf_source.last_name, tf_source.eid);
+-- Our gold result to compare against
+SELECT * INTO tf_result FROM tf_target ORDER BY 1 ;
+TRUNCATE tf_target;
+SELECT uxmpp_add_local_table_to_metadata('TF_TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+WITH doc as (
+SELECT '<people>
+    <person>
+        <first_name>foo</first_name>
+        <last_name>bar</last_name>
+        <eid>100</eid>
+    </person>
+    <person>
+        <first_name>moo</first_name>
+        <last_name>bar</last_name>
+        <eid>200</eid>
+    </person>
+</people>'::xml as source_xml
+)
+MERGE INTO tf_target
+USING (
+SELECT decoded.*
+FROM doc, xmltable(
+        '//people/person'
+        passing source_xml
+        columns
+            first_name text,
+            last_name text,
+            eid text) as decoded) as tf_source
+ON tf_source.first_name = tf_target.first_name
+WHEN NOT MATCHED THEN
+INSERT VALUES (tf_source.first_name, tf_source.last_name, tf_source.eid);
+SELECT * INTO tf_local FROM tf_target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM tf_local c, tf_result p
+WHERE c.eid = p.eid
+ORDER BY 1,2;
+ FIRST_NAME | LAST_NAME | EID | FIRST_NAME | LAST_NAME | EID
+---------------------------------------------------------------------
+(0 rows)
+
+-- Must return zero rows
+SELECT *
+FROM tf_result p
+WHERE NOT EXISTS (SELECT FROM tf_local c WHERE c.eid = p.eid);
+ FIRST_NAME | LAST_NAME | EID
+---------------------------------------------------------------------
+            |           |
+            |           |
+(2 rows)
+
+--
+-- Test VALUES RTE type
+--
+CREATE TABLE vl_target(id int, value varchar);
+INSERT INTO vl_target VALUES(100, 'TARGET');
+MERGE INTO vl_target
+USING (SELECT *
+        FROM (VALUES(100, 'SOURCE1'), (200, 'SOURCE2')) AS vl (ID, value)) as vl_source
+ON vl_source.ID = vl_target.ID
+WHEN MATCHED THEN
+UPDATE SET value = vl_source.value, id = vl_target.id + 1
+WHEN NOT MATCHED THEN
+INSERT VALUES(vl_source.ID, vl_source.value);
+-- Our gold result to compare against
+SELECT * INTO vl_result FROM vl_target ORDER BY 1 ;
+-- Clean the slate
+TRUNCATE vl_target;
+INSERT INTO vl_target VALUES(100, 'TARGET');
+SELECT uxmpp_add_local_table_to_metadata('VL_TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+MERGE INTO vl_target
+USING (SELECT *
+        FROM (VALUES(100, 'SOURCE1'), (200, 'SOURCE2')) AS vl (ID, value)) as vl_source
+ON vl_source.ID = vl_target.ID
+WHEN MATCHED THEN
+UPDATE SET value = vl_source.value, id = vl_target.id + 1
+WHEN NOT MATCHED THEN
+INSERT VALUES(vl_source.ID, vl_source.value);
+DEBUG:  <Deparsed MERGE query: MERGE INTO MERGE_SCHEMA.VL_TARGET_4000036 VL_TARGET USING (SELECT VL.ID, VL.VALUE FROM (VALUES (100,'SOURCE1'::TEXT), (200,'SOURCE2'::TEXT)) VL(ID, VALUE)) VL_SOURCE ON (VL_SOURCE.ID OPERATOR(UX_CATALOG.=) VL_TARGET.ID) WHEN MATCHED THEN UPDATE SET ID = (VL_TARGET.ID OPERATOR(UX_CATALOG.+) 1), VALUE = (VL_SOURCE.VALUE COLLATE "DEFAULT") WHEN NOT MATCHED THEN INSERT (ID, VALUE) VALUES (VL_SOURCE.ID, (VL_SOURCE.VALUE COLLATE "DEFAULT"))>
+RESET client_min_messages;
+SELECT * INTO vl_local FROM vl_target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM vl_local c, vl_result p
+WHERE c.id = p.id
+ORDER BY 1,2;
+ ID  |  VALUE  | ID  |  VALUE
+---------------------------------------------------------------------
+ 101 | SOURCE1 | 101 | SOURCE1
+ 200 | SOURCE2 | 200 | SOURCE2
+(2 rows)
+
+-- Must return zero rows
+SELECT *
+FROM vl_result p
+WHERE NOT EXISTS (SELECT FROM vl_local c WHERE c.id = p.id);
+ ID | VALUE
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Test function scan
+--
+CREATE FUNCTION f_immutable(i integer) RETURNS INTEGER AS
+$$ BEGIN RETURN i; END; $$ LANGUAGE PLUXSQL IMMUTABLE;
+CREATE TABLE rs_target(id int);
+MERGE INTO rs_target
+USING (SELECT * FROM f_immutable(99) id WHERE id in (SELECT 99)) AS rs_source
+ON rs_source.id = rs_target.id
+WHEN MATCHED THEN
+DO NOTHING
+WHEN NOT MATCHED THEN
+INSERT VALUES(rs_source.id);
+-- Our gold result to compare against
+SELECT * INTO rs_result FROM rs_target ORDER BY 1 ;
+-- Clean the slate
+TRUNCATE rs_target;
+SELECT uxmpp_add_local_table_to_metadata('RS_TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+MERGE INTO rs_target
+USING (SELECT * FROM f_immutable(99) id WHERE id in (SELECT 99)) AS rs_source
+ON rs_source.id = rs_target.id
+WHEN MATCHED THEN
+DO NOTHING
+WHEN NOT MATCHED THEN
+INSERT VALUES(rs_source.id);
+DEBUG:  <Deparsed MERGE query: MERGE INTO MERGE_SCHEMA.RS_TARGET_4000037 RS_TARGET USING (SELECT ID.ID FROM MERGE_SCHEMA.F_IMMUTABLE(99) ID(ID) WHERE (ID.ID OPERATOR(UX_CATALOG.=) ANY (SELECT 99 AS "?COLUMN?"))) RS_SOURCE ON (RS_SOURCE.ID OPERATOR(UX_CATALOG.=) RS_TARGET.ID) WHEN MATCHED THEN DO NOTHING  WHEN NOT MATCHED THEN INSERT (ID) VALUES (RS_SOURCE.ID)>
+RESET client_min_messages;
+SELECT * INTO rs_local FROM rs_target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM rs_local c, rs_result p
+WHERE c.id = p.id
+ORDER BY 1,2;
+ ID | ID
+---------------------------------------------------------------------
+ 99 | 99
+(1 row)
+
+-- Must return zero rows
+SELECT *
+FROM rs_result p
+WHERE NOT EXISTS (SELECT FROM rs_local c WHERE c.id = p.id);
+ ID
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Test Materialized view
+--
+CREATE TABLE mv_target(id int, val varchar);
+CREATE TABLE mv_source_table(id int, val varchar);
+INSERT INTO mv_source_table VALUES(1, 'SRC1');
+INSERT INTO mv_source_table VALUES(2, 'SRC2');
+CREATE MATERIALIZED VIEW mv_source AS
+SELECT * FROM mv_source_table;
+MERGE INTO mv_target
+USING mv_source
+ON mv_source.id = mv_target.id
+WHEN MATCHED THEN
+    DO NOTHING
+WHEN NOT MATCHED THEN
+    INSERT VALUES(mv_source.id, mv_source.val);
+-- Our gold result to compare against
+SELECT * INTO mv_result FROM mv_target ORDER BY 1 ;
+-- Clean the slate
+TRUNCATE mv_target;
+SELECT uxmpp_add_local_table_to_metadata('MV_TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('MV_SOURCE_TABLE');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP MATERIALIZED VIEW mv_source;
+CREATE MATERIALIZED VIEW mv_source AS
+SELECT * FROM mv_source_table;
+MERGE INTO mv_target
+USING mv_source
+ON mv_source.id = mv_target.id
+WHEN MATCHED THEN
+    DO NOTHING
+WHEN NOT MATCHED THEN
+    INSERT VALUES(mv_source.id, mv_source.val);
+SELECT * INTO mv_local FROM mv_target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM mv_local c, mv_result p
+WHERE c.id = p.id
+ORDER BY 1,2;
+ ID | VAL  | ID | VAL
+---------------------------------------------------------------------
+  1 | SRC1 |  1 | SRC1
+  2 | SRC2 |  2 | SRC2
+(2 rows)
+
+-- Must return zero rows
+SELECT *
+FROM mv_result p
+WHERE NOT EXISTS (SELECT FROM mv_local c WHERE c.id = p.id);
+ ID | VAL
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Distributed table as source (indirect)
+--
+CREATE TABLE dist_table(id int, source varchar);
+INSERT INTO dist_table VALUES(2, 'DIST_TABLE');
+INSERT INTO dist_table VALUES(3, 'DIST_TABLE');
+INSERT INTO dist_table VALUES(100, 'DIST_TABLE');
+CREATE FUNCTION f_dist() returns SETOF RECORD AS
+$$
+BEGIN
+RETURN QUERY SELECT id, source FROM dist_table;
+END;
+$$ language pluxsql volatile;
+CREATE TABLE fn_target(id int, data varchar);
+MERGE INTO fn_target
+USING (SELECT * FROM f_dist() f(id integer, source varchar)) as fn_source
+ON fn_source.id = fn_target.id
+WHEN MATCHED THEN
+DO NOTHING
+WHEN NOT MATCHED THEN
+INSERT VALUES(fn_source.id, fn_source.source);
+-- Our gold result to compare against
+SELECT * INTO fn_result FROM fn_target ORDER BY 1 ;
+-- Clean the slate
+TRUNCATE TABLE fn_target;
+SELECT uxmpp_add_local_table_to_metadata('FN_TARGET');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('DIST_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.DIST_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+MERGE INTO fn_target
+USING (SELECT * FROM f_dist() f(id integer, source varchar)) as fn_source
+ON fn_source.id = fn_target.id
+WHEN MATCHED THEN
+DO NOTHING
+WHEN NOT MATCHED THEN
+INSERT VALUES(fn_source.id, fn_source.source);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT ID, SOURCE FROM MERGE_SCHEMA.F_DIST() F(ID INTEGER, SOURCE CHARACTER VARYING)
+DEBUG:  <Deparsed MERGE query: MERGE INTO MERGE_SCHEMA.FN_TARGET USING (SELECT "intermediate_result".ID, "intermediate_result".SOURCE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, SOURCE CHARACTER VARYING)) FN_SOURCE ON (FN_SOURCE.ID OPERATOR(UX_CATALOG.=) FN_TARGET.ID) WHEN MATCHED THEN DO NOTHING  WHEN NOT MATCHED THEN INSERT (ID, DATA) VALUES (FN_SOURCE.ID, FN_SOURCE.SOURCE)>
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: MERGE INTO MERGE_SCHEMA.FN_TARGET USING (SELECT "intermediate_result".ID, "intermediate_result".SOURCE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, SOURCE CHARACTER VARYING)) FN_SOURCE ON (FN_SOURCE.ID OPERATOR(UX_CATALOG.=) FN_TARGET.ID) WHEN MATCHED THEN DO NOTHING  WHEN NOT MATCHED THEN INSERT (ID, DATA) VALUES (FN_SOURCE.ID, FN_SOURCE.SOURCE)
+DEBUG:  <Deparsed MERGE query: MERGE INTO MERGE_SCHEMA.FN_TARGET_4000040 FN_TARGET USING (SELECT "intermediate_result".ID, "intermediate_result".SOURCE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, SOURCE CHARACTER VARYING)) FN_SOURCE ON (FN_SOURCE.ID OPERATOR(UX_CATALOG.=) FN_TARGET.ID) WHEN MATCHED THEN DO NOTHING  WHEN NOT MATCHED THEN INSERT (ID, DATA) VALUES (FN_SOURCE.ID, FN_SOURCE.SOURCE)>
+RESET client_min_messages;
+SELECT * INTO fn_local FROM fn_target ORDER BY 1 ;
+-- Should be equal
+SELECT c.*, p.*
+FROM fn_local c, fn_result p
+WHERE c.id = p.id
+ORDER BY 1,2;
+ ID  |    DATA    | ID  |    DATA
+---------------------------------------------------------------------
+   2 | DIST_TABLE |   2 | DIST_TABLE
+   3 | DIST_TABLE |   3 | DIST_TABLE
+ 100 | DIST_TABLE | 100 | DIST_TABLE
+(3 rows)
+
+-- Must return zero rows
+SELECT *
+FROM fn_result p
+WHERE NOT EXISTS (SELECT FROM fn_local c WHERE c.id = p.id);
+ ID | DATA
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Foreign tables
+--
+CREATE TABLE ft_target (id integer NOT NULL, user_val varchar);
+CREATE TABLE ft_source (id integer NOT NULL, user_val varchar);
+SELECT uxmpp_add_local_table_to_metadata('FT_SOURCE');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO ft_target VALUES (1, 'TARGET');
+INSERT INTO ft_target VALUES (2, 'TARGET');
+INSERT INTO ft_source VALUES (2, 'SOURCE');
+INSERT INTO ft_source VALUES (3, 'SOURCE');
+SELECT * FROM ft_target;
+ ID | USER_VAL
+---------------------------------------------------------------------
+  1 | TARGET
+  2 | TARGET
+(2 rows)
+
+CREATE EXTENSION uxdb_fdw;
+CREATE SERVER foreign_server
+        FOREIGN DATA WRAPPER uxdb_fdw
+        OPTIONS (host 'localhost', port :'MASTER_PORT', dbname 'REGRESSION');
+CREATE USER MAPPING FOR CURRENT_USER
+        SERVER foreign_server
+        OPTIONS (user 'UXDB');
+CREATE FOREIGN TABLE foreign_table (
+        id integer NOT NULL,
+        user_val text
+)
+        SERVER foreign_server
+        OPTIONS (schema_name 'MERGE_SCHEMA', table_name 'FT_SOURCE');
+SELECT uxmpp_add_local_table_to_metadata('FOREIGN_TABLE');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Foreign table as source
+SET client_min_messages TO DEBUG1;
+MERGE INTO ft_target
+	USING foreign_table ON (foreign_table.id = ft_target.id)
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, user_val) VALUES (foreign_table.id, foreign_table.user_val);
+DEBUG:  <Deparsed MERGE query: MERGE INTO MERGE_SCHEMA.FT_TARGET USING MERGE_SCHEMA.FOREIGN_TABLE_4000046 FOREIGN_TABLE ON (FOREIGN_TABLE.ID OPERATOR(UX_CATALOG.=) FT_TARGET.ID) WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (ID, USER_VAL) VALUES (FOREIGN_TABLE.ID, (FOREIGN_TABLE.USER_VAL COLLATE "DEFAULT"))>
+RESET client_min_messages;
+SELECT * FROM ft_target;
+ ID | USER_VAL
+---------------------------------------------------------------------
+  1 | TARGET
+  3 | SOURCE
+(2 rows)
+
+--
+-- Error and Unsupported scenarios
+--
+-- Foreign table as target
+MERGE INTO foreign_table
+	USING ft_target ON (foreign_table.id = ft_target.id)
+	WHEN MATCHED THEN
+		DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, user_val) VALUES (ft_target.id, ft_target.user_val);
+ERROR:  cannot execute MERGE on relation "FOREIGN_TABLE"
+DETAIL:  This operation is not supported for foreign tables.
+TRUNCATE t1;
+TRUNCATE s1;
+SELECT undistribute_table('T1');
+NOTICE:  creating a new table for MERGE_SCHEMA.T1
+NOTICE:  moving the data of MERGE_SCHEMA.T1
+NOTICE:  dropping the old MERGE_SCHEMA.T1
+NOTICE:  renaming the new table to MERGE_SCHEMA.T1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S1');
+NOTICE:  creating a new table for MERGE_SCHEMA.S1
+NOTICE:  moving the data of MERGE_SCHEMA.S1
+NOTICE:  dropping the old MERGE_SCHEMA.S1
+NOTICE:  renaming the new table to MERGE_SCHEMA.S1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('T1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('S1', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT load();
+ LOAD
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Combination of UXmpp local table and distributed table
+MERGE INTO t1
+	USING s1 ON (s1.id = t1.val) -- val is not a distribution column
+	WHEN MATCHED AND s1.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1.id, s1.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- Joining on partition columns with sub-query
+MERGE INTO t1
+	USING (SELECT * FROM s1) sub ON (sub.val = t1.id) -- sub.val is not a distribution column
+	WHEN MATCHED AND sub.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (sub.id, sub.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- Joining on partition columns with CTE
+WITH s1_res AS (
+	SELECT * FROM s1
+)
+MERGE INTO t1
+	USING s1_res ON (s1_res.val = t1.id)
+	WHEN MATCHED AND s1_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1_res.id, s1_res.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- Constant Join condition
+WITH s1_res AS (
+	SELECT * FROM s1
+)
+MERGE INTO t1
+	USING s1_res ON (TRUE)
+	WHEN MATCHED AND s1_res.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1_res.id, s1_res.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- With a single WHEN clause, which causes a non-left join
+WITH s1_res AS (
+     SELECT * FROM s1
+ )
+ MERGE INTO t1 USING s1_res ON (s1_res.id = t1.val)
+ WHEN MATCHED THEN DELETE
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1_res.id, s1_res.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+--
+-- Reference tables
+--
+SELECT undistribute_table('T1');
+NOTICE:  creating a new table for MERGE_SCHEMA.T1
+NOTICE:  moving the data of MERGE_SCHEMA.T1
+NOTICE:  dropping the old MERGE_SCHEMA.T1
+NOTICE:  renaming the new table to MERGE_SCHEMA.T1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S1');
+NOTICE:  creating a new table for MERGE_SCHEMA.S1
+NOTICE:  moving the data of MERGE_SCHEMA.S1
+NOTICE:  dropping the old MERGE_SCHEMA.S1
+NOTICE:  renaming the new table to MERGE_SCHEMA.S1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_reference_table('T1');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.T1$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_reference_table('S1');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.S1$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t1
+	USING s1 ON (s1.id = t1.id)
+	WHEN MATCHED AND s1.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1.id, s1.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+--
+-- Uxdb + UXmpp-Distributed table
+--
+SELECT undistribute_table('T1');
+NOTICE:  creating a new table for MERGE_SCHEMA.T1
+NOTICE:  moving the data of MERGE_SCHEMA.T1
+NOTICE:  dropping the old MERGE_SCHEMA.T1
+NOTICE:  renaming the new table to MERGE_SCHEMA.T1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S1');
+NOTICE:  creating a new table for MERGE_SCHEMA.S1
+NOTICE:  moving the data of MERGE_SCHEMA.S1
+NOTICE:  dropping the old MERGE_SCHEMA.S1
+NOTICE:  renaming the new table to MERGE_SCHEMA.S1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('T1', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.T1$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+MERGE INTO t1
+	USING s1 ON (s1.id = t1.id)
+	WHEN MATCHED AND s1.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1.id, s1.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+MERGE INTO t1
+	USING (SELECT * FROM s1) sub ON (sub.id = t1.id)
+	WHEN MATCHED AND sub.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (sub.id, sub.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+CREATE TABLE ux(val int);
+SELECT create_distributed_table('S1', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$MERGE_SCHEMA.S1$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Both t1 and s1 are uxmpp distributed tables now, mix Uxdb table in sub-query
+MERGE INTO t1
+	USING (SELECT s1.id, ux.val FROM s1, ux) sub ON (sub.id = t1.id)
+	WHEN MATCHED AND sub.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (sub.id, sub.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- Mix Uxdb table in CTE
+WITH ux_res AS (
+	SELECT * FROM ux
+)
+MERGE INTO t1
+	USING (SELECT s1.id, ux_res.val FROM s1, ux_res) sub ON (sub.id = t1.id)
+	WHEN MATCHED AND sub.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (sub.id, sub.val);
+ERROR:  MERGE command is not supported on distributed/reference tables yet
+-- Match more than one source row should fail same as Uxdb behavior
+SELECT undistribute_table('T1');
+NOTICE:  creating a new table for MERGE_SCHEMA.T1
+NOTICE:  moving the data of MERGE_SCHEMA.T1
+NOTICE:  dropping the old MERGE_SCHEMA.T1
+NOTICE:  renaming the new table to MERGE_SCHEMA.T1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT undistribute_table('S1');
+NOTICE:  creating a new table for MERGE_SCHEMA.S1
+NOTICE:  moving the data of MERGE_SCHEMA.S1
+NOTICE:  dropping the old MERGE_SCHEMA.S1
+NOTICE:  renaming the new table to MERGE_SCHEMA.S1
+ UNDISTRIBUTE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('T1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_add_local_table_to_metadata('S1');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO s1 VALUES(1, 1); -- From load(), we already have row with id = 1
+MERGE INTO t1
+	USING s1 ON (s1.id = t1.id)
+	WHEN MATCHED AND s1.val = 0 THEN
+		DELETE
+	WHEN MATCHED THEN
+		UPDATE SET val = t1.val + 1
+	WHEN NOT MATCHED THEN
+		INSERT (id, val) VALUES (s1.id, s1.val);
+ERROR:  MERGE command cannot affect row a second time
+HINT:  Ensure that not more than one source row matches any one target row.
+-- Materialized view as target is not allowed
+MERGE INTO mv_source
+USING mv_target
+ON mv_source.id = mv_target.id
+WHEN MATCHED THEN
+    DO NOTHING
+WHEN NOT MATCHED THEN
+    INSERT VALUES(mv_source.id, mv_source.val);
+ERROR:  cannot execute MERGE on relation "MV_SOURCE"
+DETAIL:  This operation is not supported for materialized views.
+DROP SERVER foreign_server CASCADE;
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to user mapping for UXDB on server FOREIGN_SERVER
+drop cascades to foreign table FOREIGN_TABLE_4000046
+drop cascades to foreign table FOREIGN_TABLE
+NOTICE:  foreign table "FOREIGN_TABLE_4000046" does not exist, skipping
+CONTEXT:  SQL statement "SELECT UXMPP_DROP_ALL_SHARDS(V_OBJ.OBJID, V_OBJ.SCHEMA_NAME, V_OBJ.OBJECT_NAME, DROP_SHARDS_METADATA_ONLY := FALSE)"
+PL/uxSQL function UXMPP_DROP_TRIGGER() line XX at PERFORM
+DROP SCHEMA merge_schema CASCADE;
+NOTICE:  drop cascades to 56 other objects
+DETAIL:  drop cascades to function INSERT_DATA()
+drop cascades to table UX_RESULT
+drop cascades to table LOCAL_LOCAL
+drop cascades to table TARGET
+drop cascades to table SOURCE
+drop cascades to function LOAD()
+drop cascades to table MERGE_RESULT
+drop cascades to table UX_T2
+drop cascades to table T2_4000030
+drop cascades to table S2_4000031
+drop cascades to table T2
+drop cascades to table S2
+drop cascades to table DIST_RES
+drop cascades to table T3_4000032
+drop cascades to table S3_1_4000033
+drop cascades to table S3_2_4000034
+drop cascades to table UX_T3
+drop cascades to table T3
+drop cascades to table S3_1
+drop cascades to table S3_2
+drop cascades to table LOCAL_T3
+drop cascades to table TF_TARGET_4000035
+drop cascades to table TF_RESULT
+drop cascades to table TF_TARGET
+drop cascades to table TF_LOCAL
+drop cascades to table VL_TARGET_4000036
+drop cascades to table VL_RESULT
+drop cascades to table VL_TARGET
+drop cascades to table VL_LOCAL
+drop cascades to function F_IMMUTABLE(INTEGER)
+drop cascades to table RS_TARGET_4000037
+drop cascades to table RS_RESULT
+drop cascades to table RS_TARGET
+drop cascades to table RS_LOCAL
+drop cascades to table MV_TARGET_4000038
+drop cascades to table MV_SOURCE_TABLE_4000039
+drop cascades to table MV_RESULT
+drop cascades to table MV_TARGET
+drop cascades to table MV_SOURCE_TABLE
+drop cascades to materialized view MV_SOURCE
+drop cascades to table MV_LOCAL
+drop cascades to table DIST_TABLE
+drop cascades to function F_DIST()
+drop cascades to table FN_TARGET_4000040
+drop cascades to table FN_RESULT
+drop cascades to table FN_TARGET
+drop cascades to table FN_LOCAL
+drop cascades to table FT_TARGET
+drop cascades to table FT_SOURCE_4000045
+drop cascades to table FT_SOURCE
+drop cascades to extension UXDB_FDW
+drop cascades to table UX
+drop cascades to table T1_4000062
+drop cascades to table S1_4000063
+drop cascades to table T1
+drop cascades to table S1
+SELECT 1 FROM master_remove_node('localhost', :MASTER_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+

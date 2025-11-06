@@ -1,0 +1,184 @@
+--
+-- MULTI_SIZE_QUERIES
+--
+-- TEST CHECKS WHETHER SIZE OF DISTRIBUTED TABLES CAN BE OBTAINED WITH UXMPP_TABLE_SIZE.
+-- TO FIND THE RELATION SIZE AND TOTAL RELATION SIZE UXMPP_RELATION_SIZE AND
+-- UXMPP_TOTAL_RELATION_SIZE ARE ALSO TESTED.
+SET UXMPP.NEXT_SHARD_ID TO 1460000;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+CREATE TABLE TEST_TABLE_1_RF1(ID INT, VAL_1 INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE_1_RF1','ID');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_TABLE_1_RF1 VALUES(1,2),(2,3),(3,4),(15,16);
+CREATE TABLE TEST_TABLE_2_RF1(ID INT, VAL_1 INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE_2_RF1','ID');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_TABLE_2_RF1 VALUES(1,2),(2,3),(3,4);
+CREATE TABLE REF_TABLE(ID INT, VAL_1 INT);
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REF_TABLE VALUES(1,2),(3,4),(5,6);
+CREATE TABLE REF_TABLE_2(ID INT, VAL_1 INT);
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE_2');
+ CREATE_REFERENCE_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REF_TABLE_2 VALUES(3,4),(5,6),(8,9);
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 2;
+CREATE TABLE TEST_TABLE_3_RF2(ID INT, VAL_1 INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE_3_RF2','ID');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_TABLE_3_RF2 VALUES(1,2),(2,3),(3,4);
+CREATE TABLE TEST_TABLE_4_RF2(ID INT, VAL_1 INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE_4_RF2','ID');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_TABLE_4_RF2 VALUES(1,2),(2,3),(3,4);
+-- HASH TABLES WITH RF = 1 IS SUPPORTED FOR ROUTER PLANNER QUERIES
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN TEST_TABLE_1_RF1 AS TT2 ON TT1.ID = TT2.ID
+	WHERE TT1.ID = 1
+	ORDER BY 1
+	FOR UPDATE;
+ ID | VAL_1 | ID | VAL_1 
+---------------------------------------------------------------------
+  1 |     2 |  1 |     2
+(1 row)
+
+-- MAY HAV TWO DIFFERENT FILTERS ON PARTITION COLUMN, IF THEY RESULTED ON THE SAME SHARD
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 WHERE TT1.ID = 1 OR TT1.ID = 15
+	ORDER BY 1
+	FOR UPDATE;
+ ID | VAL_1 
+---------------------------------------------------------------------
+  1 |     2
+ 15 |    16
+(2 rows)
+
+-- ONLY ROUTER PLANNABLE QUERIES ARE SUPPORTED RIGHT NOW.
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN TEST_TABLE_1_RF1 AS TT2 ON TT1.ID = TT2.ID
+	ORDER BY 1
+	FOR UPDATE;
+ERROR:  could not run distributed query with FOR UPDATE/SHARE commands
+HINT:  Consider using an equality filter on the distributed table's partition column.
+-- RF > 1 IS NOT SUPPORTED
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN TEST_TABLE_3_RF2 AS TT3 ON TT1.ID = TT3.ID
+	WHERE TT1.ID = 1
+	ORDER BY 1
+	FOR UPDATE;
+ERROR:  could not run distributed query with FOR UPDATE/SHARE commands
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN TEST_TABLE_3_RF2 AS TT3 ON TT1.ID = TT3.ID
+	ORDER BY 1
+	FOR UPDATE;
+ERROR:  could not run distributed query with FOR UPDATE/SHARE commands
+SELECT * FROM
+	TEST_TABLE_3_RF2 AS TT3 INNER JOIN TEST_TABLE_4_RF2 AS TT4 ON TT3.ID = TT4.ID
+	WHERE TT3.ID = 1
+	ORDER BY 1
+	FOR UPDATE;
+ERROR:  could not run distributed query with FOR UPDATE/SHARE commands
+HINT:  Consider using an equality filter on the distributed table's partition column.
+-- WE TAKE EXECUTOR SHARD LOCK FOR REFERENCE TABLES
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN REF_TABLE AS RT1 ON TT1.ID = RT1.ID
+	WHERE TT1.ID = 1
+	ORDER BY 1
+	FOR UPDATE;
+ ID | VAL_1 | ID | VAL_1 
+---------------------------------------------------------------------
+  1 |     2 |  1 |     2
+(1 row)
+
+-- LOCK TYPE VARIES ACCORDING TO THE STRENGTH OF ROW LEVEL LOCK
+SELECT * FROM
+	TEST_TABLE_1_RF1 AS TT1 INNER JOIN REF_TABLE AS RT1 ON TT1.ID = RT1.ID
+	WHERE TT1.ID = 1
+	ORDER BY 1
+	FOR SHARE;
+ ID | VAL_1 | ID | VAL_1 
+---------------------------------------------------------------------
+  1 |     2 |  1 |     2
+(1 row)
+
+-- YOU CAN CHOOSE WHICH TABLES SHOULD BE AFFECTED BY LOCKING CLAUSE
+SELECT * FROM
+	REF_TABLE AS RT1 INNER JOIN REF_TABLE_2 AS RT2 ON RT1.ID = RT2.ID
+	ORDER BY 1
+	FOR UPDATE
+	OF RT1;
+ ID | VAL_1 | ID | VAL_1 
+---------------------------------------------------------------------
+  3 |     4 |  3 |     4
+  5 |     6 |  5 |     6
+(2 rows)
+
+-- YOU CAN CHOOSE WHICH TABLES SHOULD BE AFFECTED BY LOCKING CLAUSE
+SELECT * FROM
+	REF_TABLE AS RT1 INNER JOIN REF_TABLE_2 AS RT2 ON RT1.ID = RT2.ID
+	ORDER BY 1
+	FOR UPDATE
+	OF RT1
+	NOWAIT;
+ ID | VAL_1 | ID | VAL_1 
+---------------------------------------------------------------------
+  3 |     4 |  3 |     4
+  5 |     6 |  5 |     6
+(2 rows)
+
+-- QUERIES WITH CTES ARE SUPPORTED
+WITH FIRST_VALUE AS (
+	SELECT VAL_1 FROM TEST_TABLE_1_RF1 WHERE ID = 1 FOR UPDATE)
+SELECT * FROM FIRST_VALUE;
+ VAL_1 
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- QUERIES WITH MODIFYING CTES ARE ALSO SUPPORTED
+WITH UPDATE_TABLE AS (
+    UPDATE TEST_TABLE_1_RF1 SET VAL_1 = 10 WHERE ID = 1 RETURNING *
+)
+SELECT * FROM UPDATE_TABLE FOR UPDATE;
+ ID | VAL_1 
+---------------------------------------------------------------------
+  1 |    10
+(1 row)
+
+-- SUBQUERIES ALSO SUPPORTED
+SELECT * FROM (SELECT * FROM TEST_TABLE_1_RF1 FOR UPDATE) FOO WHERE ID = 1;
+ ID | VAL_1 
+---------------------------------------------------------------------
+  1 |    10
+(1 row)
+
+DROP TABLE TEST_TABLE_1_RF1;
+DROP TABLE TEST_TABLE_2_RF1;
+DROP TABLE REF_TABLE;
+DROP TABLE REF_TABLE_2;
+DROP TABLE TEST_TABLE_3_RF2;
+DROP TABLE TEST_TABLE_4_RF2;

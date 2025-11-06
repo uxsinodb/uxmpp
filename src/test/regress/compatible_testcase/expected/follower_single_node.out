@@ -1,0 +1,471 @@
+\c - - - :MASTER_PORT
+CREATE SCHEMA SINGLE_NODE;
+SET SEARCH_PATH TO SINGLE_NODE;
+SET UXMPP.SHARD_COUNT TO 4;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 93630500;
+SELECT 1 FROM MASTER_ADD_NODE('LOCALHOST', :MASTER_PORT, GROUPID => 0);
+NOTICE:  LOCALHOST:xxxxx is the coordinator and already contains metadata, skipping syncing the metadata
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SELECT 1 FROM MASTER_SET_NODE_PROPERTY('LOCALHOST', :MASTER_PORT, 'shouldhaveshards', TRUE);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+CREATE TABLE TEST(X INT, Y INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST','X');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE REF(A INT, B INT);
+SELECT CREATE_REFERENCE_TABLE('REF');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE LOCAL(C INT, D INT);
+INSERT INTO TEST VALUES (1, 2), (3, 4), (5, 6), (2, 7), (4, 5);
+INSERT INTO REF VALUES (1, 2), (5, 6), (7, 8);
+INSERT INTO LOCAL VALUES (1, 2), (3, 4), (7, 8);
+-- CHECK REPARTION JOINS ARE SUPPORTED
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+RESET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS;
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'ROUND-ROBIN';
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'GREEDY';
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'FIRST-REPLICA';
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+RESET UXMPP.ENABLE_REPARTITION_JOINS;
+-- CONNECT TO THE FOLLOWER AND CHECK THAT A SIMPLE SELECT QUERY WORKS, THE FOLLOWER
+-- IS STILL IN THE DEFAULT CLUSTER AND WILL SEND QUERIES TO THE PRIMARY NODES
+\c - - - :FOLLOWER_MASTER_PORT
+SET SEARCH_PATH TO SINGLE_NODE;
+SELECT * FROM TEST WHERE X = 1;
+ X | Y
+---------------------------------------------------------------------
+ 1 | 2
+(1 row)
+
+SELECT COUNT(*) FROM TEST;
+ COUNT
+---------------------------------------------------------------------
+     5
+(1 row)
+
+SELECT * FROM TEST ORDER BY X;
+ X | Y
+---------------------------------------------------------------------
+ 1 | 2
+ 2 | 7
+ 3 | 4
+ 4 | 5
+ 5 | 6
+(5 rows)
+
+SELECT COUNT(*) FROM REF;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SELECT * FROM REF ORDER BY A;
+ A | B
+---------------------------------------------------------------------
+ 1 | 2
+ 5 | 6
+ 7 | 8
+(3 rows)
+
+SELECT * FROM TEST, REF WHERE X = A ORDER BY X;
+ X | Y | A | B
+---------------------------------------------------------------------
+ 1 | 2 | 1 | 2
+ 5 | 6 | 5 | 6
+(2 rows)
+
+SELECT COUNT(*) FROM LOCAL;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SELECT * FROM LOCAL ORDER BY C;
+ C | D
+---------------------------------------------------------------------
+ 1 | 2
+ 3 | 4
+ 7 | 8
+(3 rows)
+
+SELECT * FROM REF, LOCAL WHERE A = C ORDER BY A;
+ A | B | C | D
+---------------------------------------------------------------------
+ 1 | 2 | 1 | 2
+ 7 | 8 | 7 | 8
+(2 rows)
+
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'ROUND-ROBIN';
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'GREEDY';
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'FIRST-REPLICA';
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+RESET UXMPP.ENABLE_REPARTITION_JOINS;
+RESET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS;
+-- CONFIRM THAT DUMMY PLACEMENTS WORK
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+-- CONFIRM THAT THEY WORK WITH ROUND-ROBIN TASK ASSIGNMENT POLICY
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'ROUND-ROBIN';
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'GREEDY';
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'FIRST-REPLICA';
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+RESET UXMPP.TASK_ASSIGNMENT_POLICY;
+-- NOW, CONNECT TO THE FOLLOWER BUT TELL IT TO USE SECONDARY NODES. THERE ARE NO
+-- SECONDARY NODES SO THIS SHOULD FAIL.
+-- (THIS IS :FOLLOWER_MASTER_PORT BUT SUBSTITUTION DOESN'T WORK HERE)
+\c "port=9070 dbname=REGRESSION options='-c\ UXMPP.USE_SECONDARY_NODES=ALWAYS'"
+SET SEARCH_PATH TO SINGLE_NODE;
+SELECT * FROM TEST WHERE X = 1;
+ERROR:  node group 0 does not have a secondary node
+-- ADD THE THE FOLLOWER AS SECONDARY NODES AND TRY AGAIN, THE SELECT STATEMENT
+-- SHOULD WORK THIS TIME
+\c -reuse-previous=off REGRESSION - - :MASTER_PORT
+SET SEARCH_PATH TO SINGLE_NODE;
+SELECT 1 FROM MASTER_ADD_NODE('LOCALHOST', :FOLLOWER_MASTER_PORT, GROUPID => 0, NODEROLE => 'SECONDARY', nodecluster => 'SECOND-CLUSTER');
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SELECT 1 FROM MASTER_SET_NODE_PROPERTY('LOCALHOST', :MASTER_PORT, 'shouldhaveshards', true);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+\c "port=9070 dbname=REGRESSION options='-c\ UXMPP.USE_SECONDARY_NODES=ALWAYS\ -c\ UXMPP.CLUSTER_NAME=SECOND-CLUSTER'"
+SET SEARCH_PATH TO SINGLE_NODE;
+SELECT * FROM TEST WHERE X = 1;
+ X | Y
+---------------------------------------------------------------------
+ 1 | 2
+(1 row)
+
+SELECT COUNT(*) FROM TEST;
+ COUNT
+---------------------------------------------------------------------
+     5
+(1 row)
+
+SELECT * FROM TEST ORDER BY X;
+ X | Y
+---------------------------------------------------------------------
+ 1 | 2
+ 2 | 7
+ 3 | 4
+ 4 | 5
+ 5 | 6
+(5 rows)
+
+SELECT COUNT(*) FROM REF;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SELECT * FROM REF ORDER BY A;
+ A | B
+---------------------------------------------------------------------
+ 1 | 2
+ 5 | 6
+ 7 | 8
+(3 rows)
+
+SELECT * FROM TEST, REF WHERE X = A ORDER BY X;
+ X | Y | A | B
+---------------------------------------------------------------------
+ 1 | 2 | 1 | 2
+ 5 | 6 | 5 | 6
+(2 rows)
+
+SELECT COUNT(*) FROM LOCAL;
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SELECT * FROM LOCAL ORDER BY C;
+ C | D
+---------------------------------------------------------------------
+ 1 | 2
+ 3 | 4
+ 7 | 8
+(3 rows)
+
+SELECT * FROM REF, LOCAL WHERE A = C ORDER BY A;
+ A | B | C | D
+---------------------------------------------------------------------
+ 1 | 2 | 1 | 2
+ 7 | 8 | 7 | 8
+(2 rows)
+
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SELECT * FROM TEST T1, TEST T2 WHERE T1.X = T2.Y ORDER BY T1.X;
+ X | Y | X | Y
+---------------------------------------------------------------------
+ 2 | 7 | 1 | 2
+ 4 | 5 | 3 | 4
+ 5 | 6 | 4 | 5
+(3 rows)
+
+RESET UXMPP.ENABLE_REPARTITION_JOINS;
+RESET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS;
+-- CONFIRM THAT DUMMY PLACEMENTS WORK
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+-- CONFIRM THAT THEY WORK WITH ROUND-ROBIN TASK ASSIGNMENT POLICY
+SET UXMPP.TASK_ASSIGNMENT_POLICY TO 'ROUND-ROBIN';
+SELECT COUNT(*) FROM TEST WHERE FALSE;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM TEST WHERE FALSE GROUP BY GROUPING SETS (X,Y);
+ COUNT
+---------------------------------------------------------------------
+(0 rows)
+
+RESET UXMPP.TASK_ASSIGNMENT_POLICY;
+-- SIMPLE COLUMNAR FOLLOWER TEST
+\c -reuse-previous=off REGRESSION - - :MASTER_PORT
+CREATE TABLE COLUMNAR_TEST (A INT, B INT) USING COLUMNAR;
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 1);
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 2);
+TRUNCATE COLUMNAR_TEST;
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 3);
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 4);
+BEGIN;
+INSERT INTO COLUMNAR_TEST SELECT G, G*10
+  FROM GENERATE_SERIES(10001,20000) G;
+ROLLBACK;
+VACUUM COLUMNAR_TEST;
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 5);
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 6);
+VACUUM FULL COLUMNAR_TEST;
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 7);
+INSERT INTO COLUMNAR_TEST(A, B) VALUES (1, 8);
+\c - - - :FOLLOWER_MASTER_PORT
+SELECT * FROM COLUMNAR_TEST ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 3
+ 1 | 4
+ 1 | 5
+ 1 | 6
+ 1 | 7
+ 1 | 8
+(6 rows)
+
+-- CLEANUP
+\c -reuse-previous=off REGRESSION - - :MASTER_PORT
+SET uxmpp.shard_replication_factor TO 1;
+SET SEARCH_PATH TO SINGLE_NODE;
+CREATE TABLE dist_table (a INT, b INT);
+SELECT create_distributed_table ('dist_table', 'A', shard_count:=4);
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO dist_table VALUES (1, 1);
+\c "port=9070 dbname=REGRESSION options='-c\ UXMPP.USE_SECONDARY_NODES=ALWAYS\ -c\ UXMPP.CLUSTER_NAME=SECOND-CLUSTER'"
+SET search_path TO single_node;
+SELECT * FROM dist_table;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT global_pid AS follower_coordinator_gpid FROM get_all_active_transactions() WHERE process_id = ux_backend_pid() \gset
+SELECT ux_typeof(:FOLLOWER_COORDINATOR_GPID);
+ UX_TYPEOF
+---------------------------------------------------------------------
+ BIGINT
+(1 row)
+
+SELECT ux_cancel_backend(:FOLLOWER_COORDINATOR_GPID);
+ERROR:  canceling statement due to user request
+SET uxmpp.log_remote_commands TO ON;
+SELECT ux_cancel_backend(:FOLLOWER_COORDINATOR_GPID) FROM dist_table WHERE a = 1;
+NOTICE:  executing the command locally: SELECT ux_cancel_backend('xxxxx'::bigint) AS UX_CANCEL_BACKEND FROM SINGLE_NODE.DIST_TABLE_102008 DIST_TABLE WHERE (A OPERATOR(UX_CATALOG.=) 1)
+NOTICE:  issuing SELECT ux_cancel_backend(xxxxx::integer)
+DETAIL:  on server UXDB@LOCALHOST:xxxxx connectionId: xxxxxxx
+ERROR:  canceling statement due to user request
+-- Cleanup
+\c -reuse-previous=off REGRESSION - - :MASTER_PORT
+SET search_path TO single_node;
+SET client_min_messages TO WARNING;
+DROP SCHEMA single_node CASCADE;
+-- Remove the coordinator again
+SELECT 1 FROM master_remove_node('LOCALHOST', :MASTER_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+-- Remove the secondary coordinator again
+SELECT 1 FROM master_remove_node('LOCALHOST', :FOLLOWER_MASTER_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+

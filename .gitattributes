@@ -1,0 +1,37 @@
+*		whitespace=space-before-tab,trailing-space
+*.[chly]	whitespace=space-before-tab,trailing-space,indent-with-non-tab,tabwidth=4
+*.dsl		whitespace=space-before-tab,trailing-space,tab-in-indent
+*.patch		-whitespace
+*.pl		whitespace=space-before-tab,trailing-space,tabwidth=4
+*.po		whitespace=space-before-tab,trailing-space,tab-in-indent,-blank-at-eof
+*.sgml		whitespace=space-before-tab,trailing-space,tab-in-indent,-blank-at-eol
+*.x[ms]l	whitespace=space-before-tab,trailing-space,tab-in-indent
+
+# Avoid confusing ASCII underlines with leftover merge conflict markers
+README		conflict-marker-size=32
+README.*	conflict-marker-size=32
+
+# Certain data files that contain special whitespace, and other special cases
+*.data						-whitespace
+
+# Test output files that contain extra whitespace
+*.out					-whitespace
+
+# These files are maintained or generated elsewhere.  We take them as is.
+configure				-whitespace
+
+# all C files (implementation and header) use our style...
+*.[ch] uxmpp-style
+
+# except these exceptions...
+src/backend/distributed/utils/uxmpp_outfuncs.c -uxmpp-style
+src/backend/distributed/deparser/ruleutils_13.c -uxmpp-style
+src/backend/distributed/deparser/ruleutils_14.c -uxmpp-style
+src/backend/distributed/deparser/ruleutils_15.c -uxmpp-style
+src/backend/distributed/commands/index_ux_source.c -uxmpp-style
+
+src/include/distributed/uxmpp_nodes.h -uxmpp-style
+/vendor/** -uxmpp-style
+
+# Hide diff on github by default for copied udfs
+src/backend/distributed/sql/udfs/*/[123456789]*.sql linguist-generated=true

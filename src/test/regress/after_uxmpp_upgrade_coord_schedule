@@ -1,0 +1,8 @@
+# this schedule is to be run only on coordinators
+
+test: upgrade_uxmpp_finish_uxmpp_upgrade
+test: upgrade_basic_after
+test: upgrade_partition_constraints_after
+test: upgrade_ux_dist_object_test_after
+test: upgrade_columnar_metapage_after
+test: upgrade_post_11_after

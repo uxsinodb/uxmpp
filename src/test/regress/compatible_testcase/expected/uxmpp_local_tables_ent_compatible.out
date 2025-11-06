@@ -1,0 +1,88 @@
+\set VERBOSITY terse
+SET uxmpp.next_shard_id TO 1511000;
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.enable_local_execution TO ON;
+SET uxmpp.log_local_commands TO ON;
+CREATE SCHEMA uxmpp_local_tables_ent;
+SET search_path TO uxmpp_local_tables_ent;
+-- ensure that coordinator is added to ux_dist_node
+SET client_min_messages to ERROR;
+SELECT 1 FROM master_add_node('LOCALHOST', :MASTER_PORT, groupId => 0);
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+RESET client_min_messages;
+CREATE TABLE uxmpp_local_table (a int, b int);
+SELECT uxmpp_add_local_table_to_metadata('uxmpp_local_table');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA 
+-----------------------------------
+ 
+(1 row)
+
+-- isolate_tenant_to_new_shard is not supported
+SELECT isolate_tenant_to_new_shard('uxmpp_local_table', 100, shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenant because tenant isolation is only support for hash distributed tables
+-- uxmpp_copy_shard_placement is not supported
+SELECT uxmpp_copy_shard_placement(shardid, 'localhost', :MASTER_PORT, 'localhost', :WORKER_1_PORT, false)
+FROM (SELECT shardid FROM ux_dist_shard WHERE logicalrelid='uxmpp_local_table'::regclass) as shardid;
+ERROR:  function UXMPP_COPY_SHARD_PLACEMENT(BIGINT, UNKNOWN, INTEGER, UNKNOWN, INTEGER, BOOLEAN) does not exist at character 8
+-- uxmpp_move_shard_placement is not supported
+SELECT uxmpp_move_shard_placement(shardid, 'localhost', :MASTER_PORT, 'localhost', :WORKER_1_PORT)
+FROM (SELECT shardid FROM ux_dist_shard WHERE logicalrelid='uxmpp_local_table'::regclass) as shardid;
+ERROR:  table UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE is a local table, moving shard of a local table added to metadata is currently not supported
+-- replicate_table_shards is not suported
+SELECT replicate_table_shards('uxmpp_local_table'::regclass, 2);
+NOTICE:  Copying shard 1511000 from LOCALHOST:57636 to localhost:57637 ...
+ERROR:  Table 'UXMPP_LOCAL_TABLE' is a local table. Replicating shard of a local table added to metadata currently is not supported
+-- rebalance_table_shards is not supported
+SELECT rebalance_table_shards('uxmpp_local_table');
+ERROR:  table UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE is a local table, moving shard of a local table added to metadata is currently not supported
+-- get_rebalance_table_shards_plan is not supported
+SELECT get_rebalance_table_shards_plan('uxmpp_local_table');
+ERROR:  table UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE is a local table, moving shard of a local table added to metadata is currently not supported
+-- test a policy defined after creating a uxmpp local table
+-- create another user for policy test
+CREATE USER user_can_select_a_1;
+ALTER ROLE user_can_select_a_1 SET search_path TO uxmpp_local_tables_ent;
+GRANT USAGE ON SCHEMA uxmpp_local_tables_ent TO user_can_select_a_1;
+INSERT INTO uxmpp_local_table VALUES (1,1);
+NOTICE:  executing the command locally: INSERT INTO UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE_1511000 (A, B) VALUES (1, 1)
+INSERT INTO uxmpp_local_table VALUES (2,2);
+NOTICE:  executing the command locally: INSERT INTO UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE_1511000 (A, B) VALUES (2, 2)
+-- grant access
+GRANT SELECT ON TABLE uxmpp_local_table TO user_can_select_a_1;
+NOTICE:  executing the command locally: SELECT worker_apply_shard_ddl_command (1511000, 'UXMPP_LOCAL_TABLES_ENT', 'GRANT SELECT ON UXMPP_LOCAL_TABLE TO USER_CAN_SELECT_A_1')
+-- enable row level security
+ALTER TABLE uxmpp_local_table ENABLE ROW LEVEL SECURITY;
+NOTICE:  executing the command locally: SELECT worker_apply_shard_ddl_command (1511000, 'UXMPP_LOCAL_TABLES_ENT', 'ALTER TABLE uxmpp_local_table ENABLE ROW LEVEL SECURITY;')
+-- switch user, it should not be able to see any rows since row level security is enabled
+SET ROLE user_can_select_a_1;
+SELECT * FROM uxmpp_local_table ORDER BY 1, 2;
+NOTICE:  executing the command locally: SELECT A, B FROM UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE_1511000 UXMPP_LOCAL_TABLE ORDER BY A, B
+ A | B 
+---+---
+(0 rows)
+
+RESET ROLE;
+-- create policy for user to read access for rows with a=1
+CREATE POLICY user_mod ON uxmpp_local_table
+FOR SELECT
+TO user_can_select_a_1
+USING (current_user = 'USER_CAN_SELECT_A_1' and a=1);
+NOTICE:  executing the command locally: SELECT worker_apply_shard_ddl_command (1511000, 'UXMPP_LOCAL_TABLES_ENT', 'CREATE POLICY USER_MOD ON UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE FOR SELECT TO USER_CAN_SELECT_A_1 USING (((CURRENT_USER = ''USER_CAN_SELECT_A_1''::NAME) AND (A = 1)))')
+-- switch user, it should be able to see rows with a=1
+SET ROLE user_can_select_a_1;
+SELECT * FROM uxmpp_local_table ORDER BY 1, 2;
+NOTICE:  executing the command locally: SELECT A, B FROM UXMPP_LOCAL_TABLES_ENT.UXMPP_LOCAL_TABLE_1511000 UXMPP_LOCAL_TABLE ORDER BY A, B
+ A | B 
+---+---
+ 1 | 1
+(1 row)
+
+-- reset role
+RESET ROLE;
+-- cleanup at exit
+DROP SCHEMA uxmpp_local_tables_ent CASCADE;
+NOTICE:  drop cascades to 2 other objects

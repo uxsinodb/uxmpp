@@ -1,0 +1,1109 @@
+CREATE SCHEMA recursive_union;
+SET search_path TO recursive_union, public;
+SET uxmpp.coordinator_aggregation_strategy TO 'DISABLED';
+CREATE TABLE recursive_union.test (x int, y int);
+SELECT create_distributed_table('TEST', 'X');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE recursive_union.ref (a int, b int);
+SELECT create_reference_table('REF');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE test_not_colocated (LIKE test);
+SELECT create_distributed_table('TEST_NOT_COLOCATED', 'X', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO test VALUES (1,1), (2,2);
+INSERT INTO ref VALUES (2,2), (3,3);
+-- top-level set operations are supported through recursive planning
+SET client_min_messages TO DEBUG;
+(SELECT * FROM test) UNION (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+(SELECT * FROM test) UNION (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+ 3 | 3
+(3 rows)
+
+(SELECT * FROM ref) UNION (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 3 | 3
+(2 rows)
+
+(SELECT * FROM test) UNION ALL (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 2 | 2
+ 2 | 2
+(4 rows)
+
+(SELECT * FROM test) UNION ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+ 2 | 2
+ 3 | 3
+(4 rows)
+
+(SELECT * FROM ref) UNION ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 2 | 2
+ 3 | 3
+ 3 | 3
+(4 rows)
+
+(SELECT * FROM test) INTERSECT (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+(SELECT * FROM test) INTERSECT (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 2 | 2
+(1 row)
+
+(SELECT * FROM ref) INTERSECT (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 3 | 3
+(2 rows)
+
+(SELECT * FROM test) INTERSECT ALL (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT ALL SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+(SELECT * FROM test) INTERSECT ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT ALL SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 2 | 2
+(1 row)
+
+(SELECT * FROM ref) INTERSECT ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 3 | 3
+(2 rows)
+
+(SELECT * FROM test) EXCEPT (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+(SELECT * FROM test) EXCEPT (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+(SELECT * FROM ref) EXCEPT (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+(SELECT * FROM test) EXCEPT ALL (SELECT * FROM test) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT ALL SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+(SELECT * FROM test) EXCEPT ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT ALL SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+(SELECT * FROM ref) EXCEPT ALL (SELECT * FROM ref) ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+-- more complex set operation trees are supported
+(SELECT * FROM test)
+INTERSECT
+(SELECT * FROM ref)
+UNION ALL
+(SELECT s, s FROM generate_series(1,10) s)
+EXCEPT
+(SELECT 1,1)
+UNION
+(SELECT test.x, ref.a FROM test LEFT JOIN ref ON (x = a))
+ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT TEST.X, REF.A FROM (RECURSIVE_UNION.TEST LEFT JOIN RECURSIVE_UNION.REF ON ((TEST.X OPERATOR(UX_CATALOG.=) REF.A)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: (((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF) UNION ALL SELECT S.S, S.S FROM GENERATE_SERIES(1, 10) S(S)) EXCEPT SELECT 1 AS "?COLUMN?", 1 AS "?COLUMN?") UNION SELECT "intermediate_result".X, "intermediate_result".A FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, A INTEGER) ORDER BY 1, 2
+DEBUG:  Creating router plan
+ X  | Y
+---------------------------------------------------------------------
+  1 |
+  2 |  2
+  3 |  3
+  4 |  4
+  5 |  5
+  6 |  6
+  7 |  7
+  8 |  8
+  9 |  9
+ 10 | 10
+(10 rows)
+
+-- within a subquery, some unions can be pushed down
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT x, y FROM test) UNION (SELECT y, x FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_2 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+ 3 | 3
+(3 rows)
+
+SELECT * FROM ((SELECT * FROM ref) UNION (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 3 | 3
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) UNION ALL (SELECT * FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 2 | 2
+ 2 | 2
+(4 rows)
+
+SELECT * FROM ((SELECT x, y FROM test) UNION ALL (SELECT y, x FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 2 | 2
+ 2 | 2
+(4 rows)
+
+SELECT * FROM ((SELECT * FROM test) UNION ALL (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_2 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+ 2 | 2
+ 3 | 3
+(4 rows)
+
+SELECT * FROM ((SELECT * FROM ref) UNION ALL (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 2 | 2
+ 3 | 3
+ 3 | 3
+(4 rows)
+
+SELECT * FROM ((SELECT * FROM test) INTERSECT (SELECT * FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT x, y FROM test) INTERSECT (SELECT y, x FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) INTERSECT (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_2 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 2 | 2
+(1 row)
+
+SELECT * FROM ((SELECT * FROM ref) INTERSECT (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+ 2 | 2
+ 3 | 3
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) EXCEPT (SELECT * FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT * FROM ((SELECT x, y FROM test) EXCEPT (SELECT y, x FROM test)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT * FROM ((SELECT * FROM test) EXCEPT (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_2 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT REF.A, REF.B FROM RECURSIVE_UNION.REF
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT * FROM ((SELECT * FROM ref) EXCEPT (SELECT * FROM ref)) u ORDER BY 1,2;
+DEBUG:  Creating router plan
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+-- unions can even be pushed down within a join
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test)) u JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 2 | 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) UNION ALL (SELECT * FROM test)) u LEFT JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 1 | 1 | 1
+ 2 | 2 | 2
+ 2 | 2 | 2
+(4 rows)
+
+-- unions cannot be pushed down if one leaf recurs
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test ORDER BY x LIMIT 1)) u JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST ORDER BY X LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 2 | 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT * FROM test) UNION ALL (SELECT * FROM test ORDER BY x LIMIT 1)) u LEFT JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST ORDER BY X LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "TEST" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "TEST" to a subquery
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U LEFT JOIN (SELECT TEST_1.X, TEST_1.Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) TEST_1) TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Creating router plan
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 1 | 1 | 1
+ 2 | 2 | 2
+(3 rows)
+
+-- unions in a join without partition column equality (column names from first query are used for join)
+SELECT * FROM ((SELECT x, y FROM test) UNION (SELECT y, x FROM test)) u JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 2 | 2 | 2
+(2 rows)
+
+SELECT * FROM ((SELECT x, y FROM test) UNION (SELECT 1, 1 FROM test)) u JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT 1 AS "?COLUMN?", 1 AS "?COLUMN?" FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+ 2 | 2 | 2
+(2 rows)
+
+-- a join between a set operation and a generate_series which is pushdownable
+ SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test ORDER BY x)) u JOIN generate_series(1,10) x USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- a join between a set operation and a generate_series which is not pushdownable due to EXCEPT
+ SELECT * FROM ((SELECT * FROM test) EXCEPT (SELECT * FROM test ORDER BY x)) u JOIN generate_series(1,10) x USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST ORDER BY X
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN (SELECT X_1.X FROM GENERATE_SERIES(1, 10) X_1(X)) X USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+-- subqueries in WHERE clause with set operations fails due to the current limitaions of recursive planning IN WHERE clause
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test)) foo WHERE x IN (SELECT y FROM test);
+DEBUG:  Router planner cannot handle multi-shard select queries
+ERROR:  cannot pushdown the subquery since not all subqueries in the UNION have the partition column in the same position
+DETAIL:  Each leaf query of the UNION should return the partition column in the same position and all joins must be on the partition column
+-- subqueries in WHERE clause forced to be recursively planned
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test)) foo WHERE x IN (SELECT y FROM test ORDER BY 1 LIMIT 4) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 4
+DEBUG:  generating subplan XXX_1 for subquery SELECT Y FROM RECURSIVE_UNION.TEST ORDER BY Y LIMIT 4
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT TEST.X, TEST.Y FROM RECURSIVE_UNION.TEST UNION SELECT TEST.X, TEST.Y FROM RECURSIVE_UNION.TEST) FOO WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER))) ORDER BY X
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- now both the set operations and the sublink is recursively planned
+SELECT * FROM ((SELECT x,y FROM test) UNION (SELECT y,x FROM test)) foo WHERE x IN (SELECT y FROM test ORDER BY 1 LIMIT 4) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 4
+DEBUG:  generating subplan XXX_1 for subquery SELECT Y FROM RECURSIVE_UNION.TEST ORDER BY Y LIMIT 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_4 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) FOO WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER))) ORDER BY X
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- set operations and the sublink can be recursively planned
+SELECT * FROM ((SELECT x,y FROM test) UNION (SELECT y,x FROM test)) foo WHERE x IN (SELECT y FROM test) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) FOO WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER))) ORDER BY X
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- set operations work fine with pushdownable window functions
+SELECT x, y, rnk FROM (SELECT *, rank() OVER my_win as rnk FROM test WINDOW my_win AS (PARTITION BY x ORDER BY y DESC)) as foo
+UNION
+SELECT x, y, rnk FROM (SELECT *, rank() OVER my_win as rnk FROM test WINDOW my_win AS (PARTITION BY x ORDER BY y DESC)) as bar
+ORDER BY 1 DESC, 2 DESC, 3 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y, RNK FROM (SELECT TEST.X, TEST.Y, RANK() OVER MY_WIN AS RNK FROM RECURSIVE_UNION.TEST WINDOW MY_WIN AS (PARTITION BY TEST.X ORDER BY TEST.Y DESC)) FOO
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y, RNK FROM (SELECT TEST.X, TEST.Y, RANK() OVER MY_WIN AS RNK FROM RECURSIVE_UNION.TEST WINDOW MY_WIN AS (PARTITION BY TEST.X ORDER BY TEST.Y DESC)) BAR
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y, "intermediate_result".RNK FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER, RNK BIGINT) UNION SELECT "intermediate_result".X, "intermediate_result".Y, "intermediate_result".RNK FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER, RNK BIGINT) ORDER BY 1 DESC, 2 DESC, 3 DESC
+DEBUG:  Creating router plan
+ X | Y | RNK
+---------------------------------------------------------------------
+ 2 | 2 |   1
+ 1 | 1 |   1
+(2 rows)
+
+-- set operations work fine with non-pushdownable window functions
+SELECT x, y, rnk FROM (SELECT *, rank() OVER my_win as rnk FROM test WINDOW my_win AS (PARTITION BY y ORDER BY x DESC)) as foo
+UNION
+SELECT x, y, rnk FROM (SELECT *, rank() OVER my_win as rnk FROM test WINDOW my_win AS (PARTITION BY y ORDER BY x DESC)) as bar
+ORDER BY 1 DESC, 2 DESC, 3 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y, RANK() OVER MY_WIN AS RNK FROM RECURSIVE_UNION.TEST WINDOW MY_WIN AS (PARTITION BY Y ORDER BY X DESC)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y, RANK() OVER MY_WIN AS RNK FROM RECURSIVE_UNION.TEST WINDOW MY_WIN AS (PARTITION BY Y ORDER BY X DESC)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.X, FOO.Y, FOO.RNK FROM (SELECT "intermediate_result".X, "intermediate_result".Y, "intermediate_result".RNK FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER, RNK BIGINT)) FOO UNION SELECT BAR.X, BAR.Y, BAR.RNK FROM (SELECT "intermediate_result".X, "intermediate_result".Y, "intermediate_result".RNK FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER, RNK BIGINT)) BAR ORDER BY 1 DESC, 2 DESC, 3 DESC
+DEBUG:  Creating router plan
+ X | Y | RNK
+---------------------------------------------------------------------
+ 2 | 2 |   1
+ 1 | 1 |   1
+(2 rows)
+
+-- other set operations in joins also cannot be pushed down
+SELECT * FROM ((SELECT * FROM test) EXCEPT (SELECT * FROM test ORDER BY x LIMIT 1)) u JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST ORDER BY X LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) EXCEPT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y | Y
+---------------------------------------------------------------------
+ 2 | 2 | 2
+(1 row)
+
+SELECT * FROM ((SELECT * FROM test) INTERSECT (SELECT * FROM test ORDER BY x LIMIT 1)) u LEFT JOIN test USING (x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST ORDER BY X LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) INTERSECT SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "TEST" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "TEST" to a subquery
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT U.X, U.Y, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U LEFT JOIN (SELECT TEST_1.X, TEST_1.Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) TEST_1) TEST USING (X)) ORDER BY U.X, U.Y
+DEBUG:  Creating router plan
+ X | Y | Y
+---------------------------------------------------------------------
+ 1 | 1 | 1
+(1 row)
+
+-- distributed table in WHERE clause is recursively planned
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM ref WHERE a IN (SELECT x FROM test))) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_2 for subquery SELECT A, B FROM RECURSIVE_UNION.REF WHERE (A OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)))
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_4 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".A, "intermediate_result".B FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(A INTEGER, B INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- subquery union in WHERE clause with partition column equality and implicit join is pushed down
+SELECT * FROM test a WHERE x IN (SELECT x FROM test b WHERE y = 1 UNION SELECT x FROM test c WHERE y = 2) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- subquery union in WHERE clause with partition column equality, without implicit join on partition column is recursively planned
+SELECT * FROM test a WHERE x NOT IN (SELECT x FROM test b WHERE y = 1 UNION SELECT x FROM test c WHERE y = 2) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_UNION.TEST B WHERE (Y OPERATOR(UX_CATALOG.=) 1)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_UNION.TEST C WHERE (Y OPERATOR(UX_CATALOG.=) 2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_1 for subquery SELECT B.X FROM RECURSIVE_UNION.TEST B WHERE (B.Y OPERATOR(UX_CATALOG.=) 1) UNION SELECT C.X FROM RECURSIVE_UNION.TEST C WHERE (C.Y OPERATOR(UX_CATALOG.=) 2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM RECURSIVE_UNION.TEST A WHERE (NOT (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)))) ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+(0 rows)
+
+-- subquery union in WHERE clause without parition column equality is recursively planned
+SELECT * FROM test a WHERE x IN (SELECT x FROM test b UNION SELECT y FROM test c) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_UNION.TEST B
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y FROM RECURSIVE_UNION.TEST C
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM RECURSIVE_UNION.TEST A WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER))) ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- correlated subquery with union in WHERE clause
+SELECT * FROM test a WHERE x IN (SELECT x FROM test b UNION SELECT y FROM test c WHERE a.x = c.x) ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X FROM RECURSIVE_UNION.TEST B
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM RECURSIVE_UNION.TEST A WHERE (X OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT C.Y FROM RECURSIVE_UNION.TEST C WHERE (A.X OPERATOR(UX_CATALOG.=) C.X))) ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+ERROR:  cannot push down this subquery
+DETAIL:  Complex subqueries and CTEs are not supported within a UNION
+-- force unions to be planned while subqueries are being planned
+SELECT * FROM ((SELECT * FROM test) UNION (SELECT * FROM test) ORDER BY 1,2 LIMIT 5) as foo ORDER BY 1 DESC LIMIT 3;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) ORDER BY 1, 2 LIMIT 5
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_1 for subquery SELECT TEST.X, TEST.Y FROM RECURSIVE_UNION.TEST UNION SELECT TEST.X, TEST.Y FROM RECURSIVE_UNION.TEST ORDER BY 1, 2 LIMIT 5
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) FOO ORDER BY X DESC LIMIT 3
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 2 | 2
+ 1 | 1
+(2 rows)
+
+-- distinct and count distinct should work without any problems
+select count(DISTINCT t.x) FROM ((SELECT DISTINCT x FROM test) UNION (SELECT DISTINCT y FROM test)) as t(x) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT DISTINCT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT DISTINCT X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(DISTINCT X) AS COUNT FROM (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)) T(X) ORDER BY (COUNT(DISTINCT X))
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+select count(DISTINCT t.x) FROM ((SELECT count(DISTINCT x) FROM test) UNION (SELECT count(DISTINCT y) FROM test)) as t(x) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT COUNT(DISTINCT X) AS COUNT FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT COUNT(DISTINCT Y) AS COUNT FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".COUNT FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COUNT BIGINT) UNION SELECT "intermediate_result".COUNT FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COUNT BIGINT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(DISTINCT X) AS COUNT FROM (SELECT "intermediate_result".COUNT FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COUNT BIGINT)) T(X) ORDER BY (COUNT(DISTINCT X))
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- other agg. distincts are also supported when group by includes partition key
+select avg(DISTINCT t.x) FROM ((SELECT avg(DISTINCT y) FROM test GROUP BY x) UNION (SELECT avg(DISTINCT y) FROM test GROUP BY x)) as t(x) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT AVG(DISTINCT Y) AS AVG FROM RECURSIVE_UNION.TEST GROUP BY X
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT AVG(DISTINCT Y) AS AVG FROM RECURSIVE_UNION.TEST GROUP BY X
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".AVG FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(AVG NUMERIC) UNION SELECT "intermediate_result".AVG FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(AVG NUMERIC)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT AVG(DISTINCT X) AS AVG FROM (SELECT "intermediate_result".AVG FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(AVG NUMERIC)) T(X) ORDER BY (AVG(DISTINCT X))
+DEBUG:  Creating router plan
+          AVG
+---------------------------------------------------------------------
+ 1.50000000000000000000
+(1 row)
+
+-- other agg. distincts are not supported when group by doesn't include partition key
+select count(DISTINCT t.x) FROM ((SELECT avg(DISTINCT y) FROM test GROUP BY y) UNION (SELECT avg(DISTINCT y) FROM test GROUP BY y)) as t(x) ORDER BY 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+ERROR:  cannot compute aggregate (distinct)
+DETAIL:  table partitioning is unsuitable for aggregate (distinct)
+/* these are not safe to push down as the partition key index is different */
+SELECT COUNT(*) FROM ((SELECT x,y FROM test) UNION ALL (SELECT y,x FROM test)) u;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y, X FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT "intermediate_result".Y, "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER, X INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+/* this is safe to push down since the partition key index is the same */
+SELECT COUNT(*) FROM (SELECT x,y FROM test UNION ALL SELECT x,y FROM test) foo;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT COUNT(*) FROM
+    ((SELECT x,y FROM test UNION ALL SELECT x,y FROM test)
+    UNION ALL
+    (SELECT x,y FROM test UNION ALL SELECT x,y FROM test)) foo;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     8
+(1 row)
+
+SELECT COUNT(*)
+FROM
+  (SELECT user_id  AS user_id
+   FROM
+     (SELECT x  AS user_id
+      FROM test
+      UNION ALL SELECT x AS user_id
+      FROM test) AS bar
+   UNION ALL SELECT x  AS user_id
+   FROM test) AS fool LIMIT 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+ COUNT
+---------------------------------------------------------------------
+     6
+(1 row)
+
+-- one of the leaves is a repartition join
+SET uxmpp.enable_repartition_joins TO ON;
+--  repartition is recursively planned before the set operation
+(SELECT x FROM test) INTERSECT (SELECT t1.x FROM test as t1, test as t2 WHERE t1.x = t2.y LIMIT 0) ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 0
+DEBUG:  join prunable for task partitionId 0 and 1
+DEBUG:  join prunable for task partitionId 0 and 2
+DEBUG:  join prunable for task partitionId 0 and 3
+DEBUG:  join prunable for task partitionId 1 and 0
+DEBUG:  join prunable for task partitionId 1 and 2
+DEBUG:  join prunable for task partitionId 1 and 3
+DEBUG:  join prunable for task partitionId 2 and 0
+DEBUG:  join prunable for task partitionId 2 and 1
+DEBUG:  join prunable for task partitionId 2 and 3
+DEBUG:  join prunable for task partitionId 3 and 0
+DEBUG:  join prunable for task partitionId 3 and 1
+DEBUG:  join prunable for task partitionId 3 and 2
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 2
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 4
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 8
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 10
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  pruning merge fetch taskId 11
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  generating subplan XXX_1 for subquery SELECT T1.X FROM RECURSIVE_UNION.TEST T1, RECURSIVE_UNION.TEST T2 WHERE (T1.X OPERATOR(UX_CATALOG.=) T2.Y) LIMIT 0
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+(0 rows)
+
+--  repartition is recursively planned with the set operation
+(SELECT x FROM test) INTERSECT (SELECT t1.x FROM test as t1, test as t2 WHERE t1.x = t2.y) ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  join prunable for task partitionId 0 and 1
+DEBUG:  join prunable for task partitionId 0 and 2
+DEBUG:  join prunable for task partitionId 0 and 3
+DEBUG:  join prunable for task partitionId 1 and 0
+DEBUG:  join prunable for task partitionId 1 and 2
+DEBUG:  join prunable for task partitionId 1 and 3
+DEBUG:  join prunable for task partitionId 2 and 0
+DEBUG:  join prunable for task partitionId 2 and 1
+DEBUG:  join prunable for task partitionId 2 and 3
+DEBUG:  join prunable for task partitionId 3 and 0
+DEBUG:  join prunable for task partitionId 3 and 1
+DEBUG:  join prunable for task partitionId 3 and 2
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 2
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 4
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 8
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 10
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  pruning merge fetch taskId 11
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  generating subplan XXX_1 for subquery SELECT T1.X FROM RECURSIVE_UNION.TEST T1, RECURSIVE_UNION.TEST T2 WHERE (T1.X OPERATOR(UX_CATALOG.=) T2.Y)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X FROM RECURSIVE_UNION.TEST
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) ORDER BY 1 DESC
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+SET uxmpp.enable_repartition_joins TO OFF;
+-- this should be recursively planned
+CREATE VIEW set_view_recursive AS (SELECT y FROM test) UNION (SELECT y FROM test);
+SELECT * FROM set_view_recursive ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT Y FROM (SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)) SET_VIEW_RECURSIVE ORDER BY Y DESC
+DEBUG:  Creating router plan
+ Y
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+-- this should be pushed down
+CREATE VIEW set_view_pushdown AS (SELECT x FROM test) UNION (SELECT x FROM test);
+SELECT * FROM set_view_pushdown ORDER BY 1 DESC;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X
+---------------------------------------------------------------------
+ 2
+ 1
+(2 rows)
+
+-- this should be recursively planned
+CREATE VIEW set_view_recursive_second AS SELECT u.x, test.y FROM ((SELECT x, y FROM test) UNION (SELECT 1, 1 FROM test)) u JOIN test USING (x) ORDER BY 1,2;
+SELECT * FROM set_view_recursive_second ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT 1 AS "?COLUMN?", 1 AS "?COLUMN?" FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT U.X, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, TEST.Y) SET_VIEW_RECURSIVE_SECOND ORDER BY X, Y
+DEBUG:  Router planner cannot handle multi-shard select queries
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+-- this should create lots of recursive calls since both views and set operations lead to recursive plans :)
+((SELECT x FROM set_view_recursive_second) INTERSECT (SELECT * FROM set_view_recursive)) EXCEPT (SELECT * FROM set_view_pushdown);
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT 1 AS "?COLUMN?", 1 AS "?COLUMN?" FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_4 for subquery SELECT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_5 for subquery SELECT Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_6 for subquery SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER) UNION SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_7 for subquery SELECT X FROM (SELECT U.X, TEST.Y FROM ((SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U JOIN RECURSIVE_UNION.TEST USING (X)) ORDER BY U.X, TEST.Y) SET_VIEW_RECURSIVE_SECOND
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_8 for subquery SELECT X FROM (SELECT TEST.X FROM RECURSIVE_UNION.TEST UNION SELECT TEST.X FROM RECURSIVE_UNION.TEST) SET_VIEW_PUSHDOWN
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: (SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_7'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER) INTERSECT SELECT SET_VIEW_RECURSIVE.Y FROM (SELECT "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_6'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(Y INTEGER)) SET_VIEW_RECURSIVE) EXCEPT SELECT "intermediate_result".X FROM READ_INTERMEDIATE_RESULT('XXX_8'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER)
+DEBUG:  Creating router plan
+ X
+---------------------------------------------------------------------
+(0 rows)
+
+-- queries on non-colocated tables that would push down if they were not colocated are recursivelu planned
+SELECT * FROM (SELECT * FROM test UNION SELECT * FROM test_not_colocated) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST_NOT_COLOCATED
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+SELECT * FROM (SELECT * FROM test UNION ALL SELECT * FROM test_not_colocated) u ORDER BY 1,2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT X, Y FROM RECURSIVE_UNION.TEST_NOT_COLOCATED
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER) UNION ALL SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT X, Y FROM (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) U ORDER BY X, Y
+DEBUG:  Creating router plan
+ X | Y
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+(2 rows)
+
+RESET client_min_messages;
+DROP SCHEMA recursive_union CASCADE;
+NOTICE:  drop cascades to 6 other objects
+DETAIL:  drop cascades to table TEST
+drop cascades to table REF
+drop cascades to table TEST_NOT_COLOCATED
+drop cascades to view SET_VIEW_RECURSIVE
+drop cascades to view SET_VIEW_PUSHDOWN
+drop cascades to view SET_VIEW_RECURSIVE_SECOND

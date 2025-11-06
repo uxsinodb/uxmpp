@@ -1,0 +1,844 @@
+--
+-- MULTI_MX_EXPLAIN
+--
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 1320000;
+\c - - - :WORKER_1_PORT
+\c - - - :WORKER_2_PORT
+\c - - - :MASTER_PORT
+\a\t
+SET uxmpp.explain_distributed_queries TO on;
+VACUUM ANALYZE lineitem_mx;
+VACUUM ANALYZE orders_mx;
+VACUUM ANALYZE customer_mx;
+VACUUM ANALYZE supplier_mx;
+\c - - - :WORKER_1_PORT
+-- Function that parses explain output as JSON
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE FUNCTION explain_json(query text)
+RETURNS jsonb
+AS $BODY$
+DECLARE
+  result jsonb;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT JSON) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+-- Function that parses explain output as XML
+CREATE FUNCTION explain_xml(query text)
+RETURNS xml
+AS $BODY$
+DECLARE
+  result xml;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT XML) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+\c - - - :WORKER_2_PORT
+-- Function that parses explain output as JSON
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE FUNCTION explain_json(query text)
+RETURNS jsonb
+AS $BODY$
+DECLARE
+  result jsonb;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT JSON) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+-- Function that parses explain output as XML
+CREATE FUNCTION explain_xml(query text)
+RETURNS xml
+AS $BODY$
+DECLARE
+  result xml;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT XML) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+RESET uxmpp.enable_metadata_sync;
+-- Test Text format
+EXPLAIN (COSTS FALSE, FORMAT TEXT)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  HashAggregate
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 16
+              Tasks Shown: One of 16
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+-- Test JSON format
+EXPLAIN (COSTS FALSE, FORMAT JSON)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Sort Key": ["(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))", "REMOTE_SCAN.L_QUANTITY"],
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Hashed",
+          "Partial Mode": "Simple",
+          "Parallel Aware": false,
+          "Group Key": ["REMOTE_SCAN.L_QUANTITY"],
+          "Plans": [
+            {
+              "Node Type": "Custom Scan",
+              "Custom Plan Provider": "UXmpp Adaptive",
+              "Parallel Aware": false,
+              "Distributed Query": {
+                "Job": {
+                  "Task Count": 16,
+                  "Tasks Shown": "One of 16",
+                  "Tasks": [
+                    {
+                      "Node": "host=localhost port=xxxxx dbname=REGRESSION",
+                      "Remote Plan": [
+                        [
+                          {
+                            "Plan": {
+                              "Node Type": "Aggregate",
+                              "Strategy": "Hashed",
+                              "Partial Mode": "Simple",
+                              "Parallel Aware": false,
+                              "Group Key": ["L_QUANTITY"],
+                              "Plans": [
+                                {
+                                  "Node Type": "Seq Scan",
+                                  "Parallel Aware": false,
+                                  "Relation Name": "LINEITEM_MX_1220052",
+                                  "Alias": "LINEITEM_MX"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+-- Validate JSON format
+SELECT true AS valid FROM explain_json($$
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity$$);
+t
+\c - - - :WORKER_1_PORT
+-- Test XML format
+EXPLAIN (COSTS FALSE, FORMAT XML)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Sort</Node-Type>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Sort-Key>
+        <Item>(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))</Item>
+        <Item>REMOTE_SCAN.L_QUANTITY</Item>
+      </Sort-Key>
+      <Plans>
+        <Plan>
+          <Node-Type>Aggregate</Node-Type>
+          <Strategy>Hashed</Strategy>
+          <Partial-Mode>Simple</Partial-Mode>
+          <Parallel-Aware>false</Parallel-Aware>
+          <Group-Key>
+            <Item>REMOTE_SCAN.L_QUANTITY</Item>
+          </Group-Key>
+          <Plans>
+            <Plan>
+              <Node-Type>Custom Scan</Node-Type>
+              <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+              <Parallel-Aware>false</Parallel-Aware>
+              <Distributed-Query>
+                <Job>
+                  <Task-Count>16</Task-Count>
+                  <Tasks-Shown>One of 16</Tasks-Shown>
+                  <Tasks>
+                    <Task>
+                      <Node>host=localhost port=xxxxx dbname=REGRESSION</Node>
+                      <Remote-Plan>
+                        <explain xmlns="http://www.uxsino.com/2009/explain">
+                          <Query>
+                            <Plan>
+                              <Node-Type>Aggregate</Node-Type>
+                              <Strategy>Hashed</Strategy>
+                              <Partial-Mode>Simple</Partial-Mode>
+                              <Parallel-Aware>false</Parallel-Aware>
+                              <Group-Key>
+                                <Item>L_QUANTITY</Item>
+                              </Group-Key>
+                              <Plans>
+                                <Plan>
+                                  <Node-Type>Seq Scan</Node-Type>
+                                  <Parallel-Aware>false</Parallel-Aware>
+                                  <Relation-Name>LINEITEM_MX_1220052</Relation-Name>
+                                  <Alias>LINEITEM_MX</Alias>
+                                </Plan>
+                              </Plans>
+                            </Plan>
+                          </Query>
+                        </explain>
+                      </Remote-Plan>
+                    </Task>
+                  </Tasks>
+                </Job>
+              </Distributed-Query>
+            </Plan>
+          </Plans>
+        </Plan>
+      </Plans>
+    </Plan>
+  </Query>
+</explain>
+-- Validate XML format
+SELECT true AS valid FROM explain_xml($$
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity$$);
+t
+-- Test YAML format
+EXPLAIN (COSTS FALSE, FORMAT YAML)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+- Plan:
+    Node Type: "Sort"
+    Parallel Aware: false
+    Sort Key:
+      - "(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))"
+      - "REMOTE_SCAN.L_QUANTITY"
+    Plans:
+      - Node Type: "Aggregate"
+        Strategy: "Hashed"
+        Partial Mode: "Simple"
+        Parallel Aware: false
+        Group Key:
+          - "REMOTE_SCAN.L_QUANTITY"
+        Plans:
+          - Node Type: "Custom Scan"
+            Custom Plan Provider: "UXmpp Adaptive"
+            Parallel Aware: false
+            Distributed Query:
+              Job:
+                Task Count: 16
+                Tasks Shown: "One of 16"
+                Tasks:
+                  - Node: "host=localhost port=xxxxx dbname=REGRESSION"
+                    Remote Plan:
+                      - Plan:
+                          Node Type: "Aggregate"
+                          Strategy: "Hashed"
+                          Partial Mode: "Simple"
+                          Parallel Aware: false
+                          Group Key:
+                            - "L_QUANTITY"
+                          Plans:
+                            - Node Type: "Seq Scan"
+                              Parallel Aware: false
+                              Relation Name: "LINEITEM_MX_1220052"
+                              Alias: "LINEITEM_MX"
+
+-- Test Text format
+EXPLAIN (COSTS FALSE, FORMAT TEXT)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem_mx
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  HashAggregate
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 16
+              Tasks Shown: One of 16
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+\c - - - :WORKER_2_PORT
+-- Test verbose
+EXPLAIN (COSTS FALSE, VERBOSE TRUE)
+	SELECT sum(l_quantity) / avg(l_quantity) FROM lineitem_mx;
+Aggregate
+  Output: (SUM(REMOTE_SCAN."?COLUMN?") / (SUM(REMOTE_SCAN."?COLUMN?_1") / UX_CATALOG.SUM(REMOTE_SCAN."?COLUMN?_2")))
+  ->  Custom Scan (UXmpp Adaptive)
+        Output: REMOTE_SCAN."?COLUMN?", REMOTE_SCAN."?COLUMN?_1", REMOTE_SCAN."?COLUMN?_2"
+        Task Count: 16
+        Tasks Shown: One of 16
+        ->  Task
+              Query: SELECT SUM(L_QUANTITY) AS "?COLUMN?", SUM(L_QUANTITY) AS "?COLUMN?", COUNT(L_QUANTITY) AS "?COLUMN?" FROM PUBLIC.LINEITEM_MX_1220052 LINEITEM_MX WHERE true
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    Output: SUM(L_QUANTITY), SUM(L_QUANTITY), COUNT(L_QUANTITY)
+                    ->  Seq Scan on PUBLIC.LINEITEM_MX_1220052 LINEITEM_MX
+                          Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Test join
+EXPLAIN (COSTS FALSE)
+	SELECT * FROM lineitem_mx
+	JOIN orders_mx ON l_orderkey = o_orderkey AND l_quantity < 5.0
+	ORDER BY l_quantity LIMIT 10;
+Limit
+  ->  Sort
+        Sort Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 16
+              Tasks Shown: One of 16
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Limit
+                          ->  Sort
+                                Sort Key: LINEITEM_MX.L_QUANTITY
+                                ->  Hash Join
+                                      Hash Cond: (LINEITEM_MX.L_ORDERKEY = ORDERS_MX.O_ORDERKEY)
+                                      ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                                            Filter: (L_QUANTITY < 5.0)
+                                      ->  Hash
+                                            ->  Seq Scan on ORDERS_MX_1220068 ORDERS_MX
+-- Test insert
+EXPLAIN (COSTS FALSE)
+	INSERT INTO lineitem_mx VALUES(1,0);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on LINEITEM_MX_1220052
+              ->  Result
+-- Test update
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem_mx
+	SET l_suppkey = 12
+	WHERE l_orderkey = 1 AND l_partkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_MX_1220052 LINEITEM_MX
+              ->  Bitmap Heap Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                    Recheck Cond: (L_ORDERKEY = 1)
+                    Filter: (L_PARTKEY = 0)
+                    ->  Bitmap Index Scan on LINEITEM_MX_PKEY_1220052
+                          Index Cond: (L_ORDERKEY = 1)
+-- Test delete
+EXPLAIN (COSTS FALSE)
+	DELETE FROM lineitem_mx
+	WHERE l_orderkey = 1 AND l_partkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_MX_1220052 LINEITEM_MX
+              ->  Bitmap Heap Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                    Recheck Cond: (L_ORDERKEY = 1)
+                    Filter: (L_PARTKEY = 0)
+                    ->  Bitmap Index Scan on LINEITEM_MX_PKEY_1220052
+                          Index Cond: (L_ORDERKEY = 1)
+-- make the outputs more consistent
+VACUUM ANALYZE lineitem_mx;
+VACUUM ANALYZE orders_mx;
+VACUUM ANALYZE customer_mx;
+VACUUM ANALYZE supplier_mx;
+-- Test single-shard SELECT
+EXPLAIN (COSTS FALSE)
+	SELECT l_quantity FROM lineitem_mx WHERE l_orderkey = 5;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Bitmap Heap Scan on LINEITEM_MX_1220055 LINEITEM_MX
+              Recheck Cond: (L_ORDERKEY = 5)
+              ->  Bitmap Index Scan on LINEITEM_MX_PKEY_1220055
+                    Index Cond: (L_ORDERKEY = 5)
+SELECT true AS valid FROM explain_xml($$
+	SELECT l_quantity FROM lineitem_mx WHERE l_orderkey = 5$$);
+t
+SELECT true AS valid FROM explain_json($$
+	SELECT l_quantity FROM lineitem_mx WHERE l_orderkey = 5$$);
+t
+-- Test CREATE TABLE ... AS
+EXPLAIN (COSTS FALSE)
+	CREATE TABLE explain_result AS
+	SELECT * FROM lineitem_mx;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 16
+  Tasks Shown: One of 16
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+-- Test all tasks output
+SET uxmpp.explain_all_tasks TO on;
+EXPLAIN (COSTS FALSE)
+	SELECT avg(l_linenumber) FROM lineitem_mx WHERE l_orderkey > 9030;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 16
+        Tasks Shown: All
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220053 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220054 on LINEITEM_MX_1220054 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220055 on LINEITEM_MX_1220055 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220056 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220057 on LINEITEM_MX_1220057 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220058 on LINEITEM_MX_1220058 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220059 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220060 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220061 on LINEITEM_MX_1220061 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220062 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220063 on LINEITEM_MX_1220063 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220064 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220065 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220066 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_MX_PKEY_1220067 on LINEITEM_MX_1220067 LINEITEM_MX
+                          Index Cond: (L_ORDERKEY > 9030)
+SELECT true AS valid FROM explain_xml($$
+	SELECT avg(l_linenumber) FROM lineitem_mx WHERE l_orderkey > 9030$$);
+t
+SELECT true AS valid FROM explain_json($$
+	SELECT avg(l_linenumber) FROM lineitem_mx WHERE l_orderkey > 9030$$);
+t
+-- Test track tracker
+SET uxmpp.explain_all_tasks TO off;
+EXPLAIN (COSTS FALSE)
+	SELECT avg(l_linenumber) FROM lineitem_mx WHERE l_orderkey > 9030;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 16
+        Tasks Shown: One of 16
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                          Filter: (L_ORDERKEY > 9030)
+-- Test re-partition join
+EXPLAIN (COSTS FALSE)
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 16
+        Tasks Shown: One of 16
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Hash Join
+                          Hash Cond: (LINEITEM_MX.L_ORDERKEY = ORDERS_MX.O_ORDERKEY)
+                          ->  Hash Join
+                                Hash Cond: (SUPPLIER_MX.S_SUPPKEY = LINEITEM_MX.L_SUPPKEY)
+                                ->  Seq Scan on SUPPLIER_MX_1220087 SUPPLIER_MX
+                                ->  Hash
+                                      ->  Seq Scan on LINEITEM_MX_1220052 LINEITEM_MX
+                          ->  Hash
+                                ->  Hash Join
+                                      Hash Cond: (CUSTOMER_MX.C_CUSTKEY = ORDERS_MX.O_CUSTKEY)
+                                      ->  Seq Scan on CUSTOMER_MX_1220084 CUSTOMER_MX
+                                      ->  Hash
+                                            ->  Seq Scan on ORDERS_MX_1220068 ORDERS_MX
+EXPLAIN (COSTS FALSE, FORMAT JSON)
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Plain",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Plans": [
+        {
+          "Node Type": "Custom Scan",
+          "Custom Plan Provider": "UXmpp Adaptive",
+          "Parallel Aware": false,
+          "Distributed Query": {
+            "Job": {
+              "Task Count": 16,
+              "Tasks Shown": "One of 16",
+              "Tasks": [
+                {
+                  "Node": "host=localhost port=xxxxx dbname=REGRESSION",
+                  "Remote Plan": [
+                    [
+                      {
+                        "Plan": {
+                          "Node Type": "Aggregate",
+                          "Strategy": "Plain",
+                          "Partial Mode": "Simple",
+                          "Parallel Aware": false,
+                          "Plans": [
+                            {
+                              "Node Type": "Hash Join",
+                              "Parallel Aware": false,
+                              "Join Type": "Inner",
+                              "Inner Unique": false,
+                              "Hash Cond": "(LINEITEM_MX.L_ORDERKEY = ORDERS_MX.O_ORDERKEY)",
+                              "Plans": [
+                                {
+                                  "Node Type": "Hash Join",
+                                  "Parallel Aware": false,
+                                  "Join Type": "Inner",
+                                  "Inner Unique": false,
+                                  "Hash Cond": "(SUPPLIER_MX.S_SUPPKEY = LINEITEM_MX.L_SUPPKEY)",
+                                  "Plans": [
+                                    {
+                                      "Node Type": "Seq Scan",
+                                      "Parallel Aware": false,
+                                      "Relation Name": "SUPPLIER_MX_1220087",
+                                      "Alias": "SUPPLIER_MX"
+                                    },
+                                    {
+                                      "Node Type": "Hash",
+                                      "Parallel Aware": false,
+                                      "Plans": [
+                                        {
+                                          "Node Type": "Seq Scan",
+                                          "Parallel Aware": false,
+                                          "Relation Name": "LINEITEM_MX_1220052",
+                                          "Alias": "LINEITEM_MX"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "Node Type": "Hash",
+                                  "Parallel Aware": false,
+                                  "Plans": [
+                                    {
+                                      "Node Type": "Hash Join",
+                                      "Parallel Aware": false,
+                                      "Join Type": "Inner",
+                                      "Inner Unique": false,
+                                      "Hash Cond": "(CUSTOMER_MX.C_CUSTKEY = ORDERS_MX.O_CUSTKEY)",
+                                      "Plans": [
+                                        {
+                                          "Node Type": "Seq Scan",
+                                          "Parallel Aware": false,
+                                          "Relation Name": "CUSTOMER_MX_1220084",
+                                          "Alias": "CUSTOMER_MX"
+                                        },
+                                        {
+                                          "Node Type": "Hash",
+                                          "Parallel Aware": false,
+                                          "Plans": [
+                                            {
+                                              "Node Type": "Seq Scan",
+                                              "Parallel Aware": false,
+                                              "Relation Name": "ORDERS_MX_1220068",
+                                              "Alias": "ORDERS_MX"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+]
+SELECT true AS valid FROM explain_json($$
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey$$);
+t
+EXPLAIN (COSTS FALSE, FORMAT XML)
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Aggregate</Node-Type>
+      <Strategy>Plain</Strategy>
+      <Partial-Mode>Simple</Partial-Mode>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Plans>
+        <Plan>
+          <Node-Type>Custom Scan</Node-Type>
+          <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+          <Parallel-Aware>false</Parallel-Aware>
+          <Distributed-Query>
+            <Job>
+              <Task-Count>16</Task-Count>
+              <Tasks-Shown>One of 16</Tasks-Shown>
+              <Tasks>
+                <Task>
+                  <Node>host=localhost port=xxxxx dbname=REGRESSION</Node>
+                  <Remote-Plan>
+                    <explain xmlns="http://www.uxsino.com/2009/explain">
+                      <Query>
+                        <Plan>
+                          <Node-Type>Aggregate</Node-Type>
+                          <Strategy>Plain</Strategy>
+                          <Partial-Mode>Simple</Partial-Mode>
+                          <Parallel-Aware>false</Parallel-Aware>
+                          <Plans>
+                            <Plan>
+                              <Node-Type>Hash Join</Node-Type>
+                              <Parallel-Aware>false</Parallel-Aware>
+                              <Join-Type>Inner</Join-Type>
+                              <Inner-Unique>false</Inner-Unique>
+                              <Hash-Cond>(LINEITEM_MX.L_ORDERKEY = ORDERS_MX.O_ORDERKEY)</Hash-Cond>
+                              <Plans>
+                                <Plan>
+                                  <Node-Type>Hash Join</Node-Type>
+                                  <Parallel-Aware>false</Parallel-Aware>
+                                  <Join-Type>Inner</Join-Type>
+                                  <Inner-Unique>false</Inner-Unique>
+                                  <Hash-Cond>(SUPPLIER_MX.S_SUPPKEY = LINEITEM_MX.L_SUPPKEY)</Hash-Cond>
+                                  <Plans>
+                                    <Plan>
+                                      <Node-Type>Seq Scan</Node-Type>
+                                      <Parallel-Aware>false</Parallel-Aware>
+                                      <Relation-Name>SUPPLIER_MX_1220087</Relation-Name>
+                                      <Alias>SUPPLIER_MX</Alias>
+                                    </Plan>
+                                    <Plan>
+                                      <Node-Type>Hash</Node-Type>
+                                      <Parallel-Aware>false</Parallel-Aware>
+                                      <Plans>
+                                        <Plan>
+                                          <Node-Type>Seq Scan</Node-Type>
+                                          <Parallel-Aware>false</Parallel-Aware>
+                                          <Relation-Name>LINEITEM_MX_1220052</Relation-Name>
+                                          <Alias>LINEITEM_MX</Alias>
+                                        </Plan>
+                                      </Plans>
+                                    </Plan>
+                                  </Plans>
+                                </Plan>
+                                <Plan>
+                                  <Node-Type>Hash</Node-Type>
+                                  <Parallel-Aware>false</Parallel-Aware>
+                                  <Plans>
+                                    <Plan>
+                                      <Node-Type>Hash Join</Node-Type>
+                                      <Parallel-Aware>false</Parallel-Aware>
+                                      <Join-Type>Inner</Join-Type>
+                                      <Inner-Unique>false</Inner-Unique>
+                                      <Hash-Cond>(CUSTOMER_MX.C_CUSTKEY = ORDERS_MX.O_CUSTKEY)</Hash-Cond>
+                                      <Plans>
+                                        <Plan>
+                                          <Node-Type>Seq Scan</Node-Type>
+                                          <Parallel-Aware>false</Parallel-Aware>
+                                          <Relation-Name>CUSTOMER_MX_1220084</Relation-Name>
+                                          <Alias>CUSTOMER_MX</Alias>
+                                        </Plan>
+                                        <Plan>
+                                          <Node-Type>Hash</Node-Type>
+                                          <Parallel-Aware>false</Parallel-Aware>
+                                          <Plans>
+                                            <Plan>
+                                              <Node-Type>Seq Scan</Node-Type>
+                                              <Parallel-Aware>false</Parallel-Aware>
+                                              <Relation-Name>ORDERS_MX_1220068</Relation-Name>
+                                              <Alias>ORDERS_MX</Alias>
+                                            </Plan>
+                                          </Plans>
+                                        </Plan>
+                                      </Plans>
+                                    </Plan>
+                                  </Plans>
+                                </Plan>
+                              </Plans>
+                            </Plan>
+                          </Plans>
+                        </Plan>
+                      </Query>
+                    </explain>
+                  </Remote-Plan>
+                </Task>
+              </Tasks>
+            </Job>
+          </Distributed-Query>
+        </Plan>
+      </Plans>
+    </Plan>
+  </Query>
+</explain>
+SELECT true AS valid FROM explain_xml($$
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey$$);
+t
+EXPLAIN (COSTS FALSE, FORMAT YAML)
+	SELECT count(*)
+	FROM lineitem_mx, orders_mx, customer_mx, supplier_mx
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+- Plan:
+    Node Type: "Aggregate"
+    Strategy: "Plain"
+    Partial Mode: "Simple"
+    Parallel Aware: false
+    Plans:
+      - Node Type: "Custom Scan"
+        Custom Plan Provider: "UXmpp Adaptive"
+        Parallel Aware: false
+        Distributed Query:
+          Job:
+            Task Count: 16
+            Tasks Shown: "One of 16"
+            Tasks:
+              - Node: "host=localhost port=xxxxx dbname=REGRESSION"
+                Remote Plan:
+                  - Plan:
+                      Node Type: "Aggregate"
+                      Strategy: "Plain"
+                      Partial Mode: "Simple"
+                      Parallel Aware: false
+                      Plans:
+                        - Node Type: "Hash Join"
+                          Parallel Aware: false
+                          Join Type: "Inner"
+                          Inner Unique: false
+                          Hash Cond: "(LINEITEM_MX.L_ORDERKEY = ORDERS_MX.O_ORDERKEY)"
+                          Plans:
+                            - Node Type: "Hash Join"
+                              Parallel Aware: false
+                              Join Type: "Inner"
+                              Inner Unique: false
+                              Hash Cond: "(SUPPLIER_MX.S_SUPPKEY = LINEITEM_MX.L_SUPPKEY)"
+                              Plans:
+                                - Node Type: "Seq Scan"
+                                  Parallel Aware: false
+                                  Relation Name: "SUPPLIER_MX_1220087"
+                                  Alias: "SUPPLIER_MX"
+                                - Node Type: "Hash"
+                                  Parallel Aware: false
+                                  Plans:
+                                    - Node Type: "Seq Scan"
+                                      Parallel Aware: false
+                                      Relation Name: "LINEITEM_MX_1220052"
+                                      Alias: "LINEITEM_MX"
+                            - Node Type: "Hash"
+                              Parallel Aware: false
+                              Plans:
+                                - Node Type: "Hash Join"
+                                  Parallel Aware: false
+                                  Join Type: "Inner"
+                                  Inner Unique: false
+                                  Hash Cond: "(CUSTOMER_MX.C_CUSTKEY = ORDERS_MX.O_CUSTKEY)"
+                                  Plans:
+                                    - Node Type: "Seq Scan"
+                                      Parallel Aware: false
+                                      Relation Name: "CUSTOMER_MX_1220084"
+                                      Alias: "CUSTOMER_MX"
+                                    - Node Type: "Hash"
+                                      Parallel Aware: false
+                                      Plans:
+                                        - Node Type: "Seq Scan"
+                                          Parallel Aware: false
+                                          Relation Name: "ORDERS_MX_1220068"
+                                          Alias: "ORDERS_MX"
+

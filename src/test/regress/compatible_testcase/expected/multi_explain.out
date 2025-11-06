@@ -1,0 +1,3144 @@
+--
+-- MULTI_EXPLAIN
+--
+SET uxmpp.next_shard_id TO 570000;
+\a\t
+SET uxmpp.explain_distributed_queries TO on;
+SET uxmpp.enable_repartition_joins to ON;
+-- Ensure tuple data in explain analyze output is the same on all UX versions
+SET uxmpp.enable_binary_protocol = TRUE;
+-- Function that parses explain output as JSON
+CREATE FUNCTION explain_json(query text)
+RETURNS jsonb
+AS $BODY$
+DECLARE
+  result jsonb;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT JSON) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+CREATE FUNCTION explain_analyze_json(query text)
+RETURNS jsonb
+AS $BODY$
+DECLARE
+  result jsonb;
+BEGIN
+  EXECUTE format('EXPLAIN (ANALYZE TRUE, FORMAT JSON) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+-- Function that parses explain output as XML
+CREATE FUNCTION explain_xml(query text)
+RETURNS xml
+AS $BODY$
+DECLARE
+  result xml;
+BEGIN
+  EXECUTE format('EXPLAIN (FORMAT XML) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+-- Function that parses explain output as XML
+CREATE FUNCTION explain_analyze_xml(query text)
+RETURNS xml
+AS $BODY$
+DECLARE
+  result xml;
+BEGIN
+  EXECUTE format('EXPLAIN (ANALYZE true, FORMAT XML) %s', query) INTO result;
+  RETURN result;
+END;
+$BODY$ LANGUAGE pluxsql;
+-- VACUMM related tables to ensure test outputs are stable
+VACUUM ANALYZE lineitem;
+VACUUM ANALYZE orders;
+-- Test Text format
+EXPLAIN (COSTS FALSE, FORMAT TEXT)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  HashAggregate
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 2
+              Tasks Shown: One of 2
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_360000 LINEITEM
+-- Test disable hash aggregate
+SET enable_hashagg TO off;
+EXPLAIN (COSTS FALSE, FORMAT TEXT)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  GroupAggregate
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Sort
+              Sort Key: REMOTE_SCAN.L_QUANTITY
+              ->  Custom Scan (UXmpp Adaptive)
+                    Task Count: 2
+                    Tasks Shown: One of 2
+                    ->  Task
+                          Node: host=localhost port=xxxxx dbname=REGRESSION
+                          ->  HashAggregate
+                                Group Key: L_QUANTITY
+                                ->  Seq Scan on LINEITEM_360000 LINEITEM
+SET enable_hashagg TO on;
+-- Test JSON format
+EXPLAIN (COSTS FALSE, FORMAT JSON)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Sort Key": ["(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))", "REMOTE_SCAN.L_QUANTITY"],
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Hashed",
+          "Partial Mode": "Simple",
+          "Parallel Aware": false,
+          "Group Key": ["REMOTE_SCAN.L_QUANTITY"],
+          "Plans": [
+            {
+              "Node Type": "Custom Scan",
+              "Custom Plan Provider": "UXmpp Adaptive",
+              "Parallel Aware": false,
+              "Distributed Query": {
+                "Job": {
+                  "Task Count": 2,
+                  "Tasks Shown": "One of 2",
+                  "Tasks": [
+                    {
+                      "Node": "host=localhost port=xxxxx dbname=REGRESSION",
+                      "Remote Plan": [
+                        [
+                          {
+                            "Plan": {
+                              "Node Type": "Aggregate",
+                              "Strategy": "Hashed",
+                              "Partial Mode": "Simple",
+                              "Parallel Aware": false,
+                              "Group Key": ["L_QUANTITY"],
+                              "Plans": [
+                                {
+                                  "Node Type": "Seq Scan",
+                                  "Parallel Aware": false,
+                                  "Relation Name": "LINEITEM_360000",
+                                  "Alias": "LINEITEM"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+-- Validate JSON format
+SELECT true AS valid FROM explain_json($$
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity$$);
+t
+SELECT true AS valid FROM explain_analyze_json($$
+	WITH a AS (
+		SELECT l_quantity, count(*) count_quantity FROM lineitem
+		GROUP BY l_quantity ORDER BY count_quantity, l_quantity LIMIT 10)
+	SELECT count(*) FROM a
+$$);
+t
+-- Test XML format
+EXPLAIN (COSTS FALSE, FORMAT XML)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Sort</Node-Type>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Sort-Key>
+        <Item>(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))</Item>
+        <Item>REMOTE_SCAN.L_QUANTITY</Item>
+      </Sort-Key>
+      <Plans>
+        <Plan>
+          <Node-Type>Aggregate</Node-Type>
+          <Strategy>Hashed</Strategy>
+          <Partial-Mode>Simple</Partial-Mode>
+          <Parallel-Aware>false</Parallel-Aware>
+          <Group-Key>
+            <Item>REMOTE_SCAN.L_QUANTITY</Item>
+          </Group-Key>
+          <Plans>
+            <Plan>
+              <Node-Type>Custom Scan</Node-Type>
+              <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+              <Parallel-Aware>false</Parallel-Aware>
+              <Distributed-Query>
+                <Job>
+                  <Task-Count>2</Task-Count>
+                  <Tasks-Shown>One of 2</Tasks-Shown>
+                  <Tasks>
+                    <Task>
+                      <Node>host=localhost port=xxxxx dbname=REGRESSION</Node>
+                      <Remote-Plan>
+                        <explain xmlns="http://www.uxsino.com/2009/explain">
+                          <Query>
+                            <Plan>
+                              <Node-Type>Aggregate</Node-Type>
+                              <Strategy>Hashed</Strategy>
+                              <Partial-Mode>Simple</Partial-Mode>
+                              <Parallel-Aware>false</Parallel-Aware>
+                              <Group-Key>
+                                <Item>L_QUANTITY</Item>
+                              </Group-Key>
+                              <Plans>
+                                <Plan>
+                                  <Node-Type>Seq Scan</Node-Type>
+                                  <Parallel-Aware>false</Parallel-Aware>
+                                  <Relation-Name>LINEITEM_360000</Relation-Name>
+                                  <Alias>LINEITEM</Alias>
+                                </Plan>
+                              </Plans>
+                            </Plan>
+                          </Query>
+                        </explain>
+                      </Remote-Plan>
+                    </Task>
+                  </Tasks>
+                </Job>
+              </Distributed-Query>
+            </Plan>
+          </Plans>
+        </Plan>
+      </Plans>
+    </Plan>
+  </Query>
+</explain>
+-- Validate XML format
+SELECT true AS valid FROM explain_xml($$
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity$$);
+t
+SELECT true AS valid FROM explain_analyze_xml($$
+	WITH a AS (
+		SELECT l_quantity, count(*) count_quantity FROM lineitem
+		GROUP BY l_quantity ORDER BY count_quantity, l_quantity LIMIT 10)
+	SELECT count(*) FROM a
+$$);
+t
+-- Test YAML format
+EXPLAIN (COSTS FALSE, FORMAT YAML)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+- Plan:
+    Node Type: "Sort"
+    Parallel Aware: false
+    Sort Key:
+      - "(COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))"
+      - "REMOTE_SCAN.L_QUANTITY"
+    Plans:
+      - Node Type: "Aggregate"
+        Strategy: "Hashed"
+        Partial Mode: "Simple"
+        Parallel Aware: false
+        Group Key:
+          - "REMOTE_SCAN.L_QUANTITY"
+        Plans:
+          - Node Type: "Custom Scan"
+            Custom Plan Provider: "UXmpp Adaptive"
+            Parallel Aware: false
+            Distributed Query:
+              Job:
+                Task Count: 2
+                Tasks Shown: "One of 2"
+                Tasks:
+                  - Node: "host=localhost port=xxxxx dbname=REGRESSION"
+                    Remote Plan:
+                      - Plan:
+                          Node Type: "Aggregate"
+                          Strategy: "Hashed"
+                          Partial Mode: "Simple"
+                          Parallel Aware: false
+                          Group Key:
+                            - "L_QUANTITY"
+                          Plans:
+                            - Node Type: "Seq Scan"
+                              Parallel Aware: false
+                              Relation Name: "LINEITEM_360000"
+                              Alias: "LINEITEM"
+
+-- Test Text format
+EXPLAIN (COSTS FALSE, FORMAT TEXT)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  HashAggregate
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 2
+              Tasks Shown: One of 2
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_360000 LINEITEM
+-- Test analyze (with TIMING FALSE and SUMMARY FALSE for consistent output)
+SELECT public.plan_normalize_memory($Q$
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+$Q$);
+Sort (actual rows=xxxx loops=1)
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  Sort Method: quicksort  Memory: xxx
+  ->  HashAggregate (actual rows=xxxx loops=1)
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 2
+              Tuple data received from nodes: 1800 bytes
+              Tasks Shown: One of 2
+              ->  Task
+                    Tuple data received from node: 900 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate (actual rows=xxxx loops=1)
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+-- EXPLAIN ANALYZE doesn't show worker tasks for repartition joins yet
+SET uxmpp.shard_count TO 3;
+CREATE TABLE t1(a int, b int);
+CREATE TABLE t2(a int, b int);
+SELECT create_distributed_table('T1', 'A'), create_distributed_table('T2', 'A');
+|
+BEGIN;
+SET LOCAL uxmpp.enable_repartition_joins TO true;
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off) SELECT count(*) FROM t1, t2 WHERE t1.a=t2.b;
+Aggregate (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        Task Count: 4
+        Tuple data received from nodes: 32 bytes
+        Tasks Shown: None, not supported for re-partition queries
+        ->  MapMergeJob
+              Map Task Count: 3
+              Merge Task Count: 4
+        ->  MapMergeJob
+              Map Task Count: 3
+              Merge Task Count: 4
+-- Confirm repartiton join in distributed subplan works
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off)
+WITH repartition AS (SELECT count(*) FROM t1, t2 WHERE t1.a=t2.b)
+SELECT count(*) from repartition;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  ->  Distributed Subplan XXX_1
+        Intermediate Data Size: 14 bytes
+        Result destination: Write locally
+        ->  Aggregate (actual rows=xxxx loops=1)
+              ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+                    Task Count: 4
+                    Tuple data received from nodes: 32 bytes
+                    Tasks Shown: None, not supported for re-partition queries
+                    ->  MapMergeJob
+                          Map Task Count: 3
+                          Merge Task Count: 4
+                    ->  MapMergeJob
+                          Map Task Count: 3
+                          Merge Task Count: 4
+  Task Count: 1
+  Tuple data received from nodes: 8 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 8 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Aggregate (actual rows=xxxx loops=1)
+              ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+END;
+DROP TABLE t1, t2;
+-- Test query text output, with ANALYZE ON
+SELECT public.plan_normalize_memory($Q$
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE, VERBOSE TRUE)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+$Q$);
+Sort (actual rows=xxxx loops=1)
+  Output: REMOTE_SCAN.L_QUANTITY, (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  Sort Method: quicksort  Memory: xxx
+  ->  HashAggregate (actual rows=xxxx loops=1)
+        Output: REMOTE_SCAN.L_QUANTITY, COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Output: REMOTE_SCAN.L_QUANTITY, REMOTE_SCAN.COUNT_QUANTITY
+              Task Count: 2
+              Tuple data received from nodes: 1800 bytes
+              Tasks Shown: One of 2
+              ->  Task
+                    Query: SELECT L_QUANTITY, COUNT(*) AS COUNT_QUANTITY FROM PUBLIC.LINEITEM_360000 LINEITEM WHERE true GROUP BY L_QUANTITY
+                    Tuple data received from node: 900 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate (actual rows=xxxx loops=1)
+                          Output: L_QUANTITY, COUNT(*)
+                          Group Key: LINEITEM.L_QUANTITY
+                          ->  Seq Scan on PUBLIC.LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+                                Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Test query text output, with ANALYZE OFF
+EXPLAIN (COSTS FALSE, ANALYZE FALSE, TIMING FALSE, SUMMARY FALSE, VERBOSE TRUE)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+Sort
+  Output: REMOTE_SCAN.L_QUANTITY, (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT))
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  ->  HashAggregate
+        Output: REMOTE_SCAN.L_QUANTITY, COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Output: REMOTE_SCAN.L_QUANTITY, REMOTE_SCAN.COUNT_QUANTITY
+              Task Count: 2
+              Tasks Shown: One of 2
+              ->  Task
+                    Query: SELECT L_QUANTITY, COUNT(*) AS COUNT_QUANTITY FROM PUBLIC.LINEITEM_360000 LINEITEM WHERE true GROUP BY L_QUANTITY
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate
+                          Output: L_QUANTITY, COUNT(*)
+                          Group Key: LINEITEM.L_QUANTITY
+                          ->  Seq Scan on PUBLIC.LINEITEM_360000 LINEITEM
+                                Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Test verbose
+EXPLAIN (COSTS FALSE, VERBOSE TRUE)
+	SELECT sum(l_quantity) / avg(l_quantity) FROM lineitem;
+Aggregate
+  Output: (SUM(REMOTE_SCAN."?COLUMN?") / (SUM(REMOTE_SCAN."?COLUMN?_1") / UX_CATALOG.SUM(REMOTE_SCAN."?COLUMN?_2")))
+  ->  Custom Scan (UXmpp Adaptive)
+        Output: REMOTE_SCAN."?COLUMN?", REMOTE_SCAN."?COLUMN?_1", REMOTE_SCAN."?COLUMN?_2"
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Query: SELECT SUM(L_QUANTITY) AS "?COLUMN?", SUM(L_QUANTITY) AS "?COLUMN?", COUNT(L_QUANTITY) AS "?COLUMN?" FROM PUBLIC.LINEITEM_360000 LINEITEM WHERE true
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    Output: SUM(L_QUANTITY), SUM(L_QUANTITY), COUNT(L_QUANTITY)
+                    ->  Seq Scan on PUBLIC.LINEITEM_360000 LINEITEM
+                          Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Test join
+EXPLAIN (COSTS FALSE)
+	SELECT * FROM lineitem
+	JOIN orders ON l_orderkey = o_orderkey AND l_quantity < 5.0
+	ORDER BY l_quantity LIMIT 10;
+Limit
+  ->  Sort
+        Sort Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 2
+              Tasks Shown: One of 2
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Limit
+                          ->  Sort
+                                Sort Key: LINEITEM.L_QUANTITY
+                                ->  Hash Join
+                                      Hash Cond: (LINEITEM.L_ORDERKEY = ORDERS.O_ORDERKEY)
+                                      ->  Seq Scan on LINEITEM_360000 LINEITEM
+                                            Filter: (L_QUANTITY < 5.0)
+                                      ->  Hash
+                                            ->  Seq Scan on ORDERS_360002 ORDERS
+-- Test insert
+EXPLAIN (COSTS FALSE)
+	INSERT INTO lineitem VALUES (1,0), (2, 0), (3, 0), (4, 0);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on LINEITEM_360000 UXMPP_TABLE_ALIAS
+              ->  Values Scan on "*VALUES*"
+-- Test update
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem
+	SET l_suppkey = 12
+	WHERE l_orderkey = 1 AND l_partkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_360000 LINEITEM
+              ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                    Index Cond: (L_ORDERKEY = 1)
+                    Filter: (L_PARTKEY = 0)
+-- Test analyze (with TIMING FALSE and SUMMARY FALSE for consistent output)
+BEGIN;
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE)
+	UPDATE lineitem
+	SET l_suppkey = 12
+	WHERE l_orderkey = 1 AND l_partkey = 0;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+              ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+                    Index Cond: (L_ORDERKEY = 1)
+                    Filter: (L_PARTKEY = 0)
+                    Rows Removed by Filter: 6
+ROLLBACk;
+-- Test delete
+EXPLAIN (COSTS FALSE)
+	DELETE FROM lineitem
+	WHERE l_orderkey = 1 AND l_partkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_360000 LINEITEM
+              ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                    Index Cond: (L_ORDERKEY = 1)
+                    Filter: (L_PARTKEY = 0)
+-- Test zero-shard update
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem
+	SET l_suppkey = 12
+	WHERE l_orderkey = 1 AND l_orderkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 0
+  Tasks Shown: All
+-- Test zero-shard delete
+EXPLAIN (COSTS FALSE)
+	DELETE FROM lineitem
+	WHERE l_orderkey = 1 AND l_orderkey = 0;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 0
+  Tasks Shown: All
+-- Test single-shard SELECT
+EXPLAIN (COSTS FALSE)
+	SELECT l_quantity FROM lineitem WHERE l_orderkey = 5;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+              Index Cond: (L_ORDERKEY = 5)
+SELECT true AS valid FROM explain_xml($$
+	SELECT l_quantity FROM lineitem WHERE l_orderkey = 5$$);
+t
+SELECT true AS valid FROM explain_json($$
+	SELECT l_quantity FROM lineitem WHERE l_orderkey = 5$$);
+t
+-- Test CREATE TABLE ... AS
+EXPLAIN (COSTS FALSE)
+	CREATE TABLE explain_result AS
+	SELECT * FROM lineitem;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on LINEITEM_360000 LINEITEM
+-- Test having
+EXPLAIN (COSTS FALSE, VERBOSE TRUE)
+	SELECT sum(l_quantity) / avg(l_quantity) FROM lineitem
+	HAVING sum(l_quantity) > 100;
+Aggregate
+  Output: (SUM(REMOTE_SCAN."?COLUMN?") / (SUM(REMOTE_SCAN."?COLUMN?_1") / UX_CATALOG.SUM(REMOTE_SCAN."?COLUMN?_2")))
+  Filter: (SUM(REMOTE_SCAN.WORKER_COLUMN_4) > '100'::NUMERIC)
+  ->  Custom Scan (UXmpp Adaptive)
+        Output: REMOTE_SCAN."?COLUMN?", REMOTE_SCAN."?COLUMN?_1", REMOTE_SCAN."?COLUMN?_2", REMOTE_SCAN.WORKER_COLUMN_4
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Query: SELECT SUM(L_QUANTITY) AS "?COLUMN?", SUM(L_QUANTITY) AS "?COLUMN?", COUNT(L_QUANTITY) AS "?COLUMN?", SUM(L_QUANTITY) AS WORKER_COLUMN_4 FROM PUBLIC.LINEITEM_360000 LINEITEM WHERE true
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    Output: SUM(L_QUANTITY), SUM(L_QUANTITY), COUNT(L_QUANTITY), SUM(L_QUANTITY)
+                    ->  Seq Scan on PUBLIC.LINEITEM_360000 LINEITEM
+                          Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Test having without aggregate
+EXPLAIN (COSTS FALSE, VERBOSE TRUE)
+	SELECT l_quantity FROM lineitem
+	GROUP BY l_quantity
+	HAVING l_quantity > (100 * random());
+HashAggregate
+  Output: REMOTE_SCAN.L_QUANTITY
+  Group Key: REMOTE_SCAN.L_QUANTITY
+  Filter: ((REMOTE_SCAN.WORKER_COLUMN_2)::DOUBLE PRECISION > ('100'::DOUBLE PRECISION * RANDOM()))
+  ->  Custom Scan (UXmpp Adaptive)
+        Output: REMOTE_SCAN.L_QUANTITY, REMOTE_SCAN.WORKER_COLUMN_2
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Query: SELECT L_QUANTITY, L_QUANTITY AS WORKER_COLUMN_2 FROM PUBLIC.LINEITEM_360000 LINEITEM WHERE true GROUP BY L_QUANTITY
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  HashAggregate
+                    Output: L_QUANTITY, L_QUANTITY
+                    Group Key: LINEITEM.L_QUANTITY
+                    ->  Seq Scan on PUBLIC.LINEITEM_360000 LINEITEM
+                          Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+-- Subquery pushdown tests with explain
+EXPLAIN (COSTS OFF)
+SELECT
+	avg(array_length(events, 1)) AS event_average
+FROM
+	(SELECT
+		tenant_id,
+		user_id,
+		array_agg(event_type ORDER BY event_time) AS events
+	FROM
+		(SELECT
+			(users.composite_id).tenant_id,
+			(users.composite_id).user_id,
+			event_type,
+			events.event_time
+		FROM
+			users,
+			events
+		WHERE
+			(users.composite_id) = (events.composite_id) AND
+			users.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			users.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type IN ('CLICK', 'SUBMIT', 'PAY')) AS subquery
+	GROUP BY
+		tenant_id,
+		user_id) AS subquery;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 4
+        Tasks Shown: One of 4
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  GroupAggregate
+                          Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID)
+                          ->  Sort
+                                Sort Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID)
+                                ->  Hash Join
+                                      Hash Cond: (USERS.COMPOSITE_ID = EVENTS.COMPOSITE_ID)
+                                      ->  Seq Scan on USERS_1400289 USERS
+                                            Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                      ->  Hash
+                                            ->  Seq Scan on EVENTS_1400285 EVENTS
+                                                  Filter: ((EVENT_TYPE)::TEXT = ANY ('{CLICK,SUBMIT,PAY}'::TEXT[]))
+-- Union and left join subquery pushdown
+EXPLAIN (COSTS OFF)
+SELECT
+	avg(array_length(events, 1)) AS event_average,
+	hasdone
+FROM
+	(SELECT
+		subquery_1.tenant_id,
+		subquery_1.user_id,
+		array_agg(event ORDER BY event_time) AS events,
+		COALESCE(hasdone, 'Has not done paying') AS hasdone
+	FROM
+	(
+		(SELECT
+			(users.composite_id).tenant_id,
+			(users.composite_id).user_id,
+			(users.composite_id) as composite_id,
+			'ACTION=>1'AS event,
+			events.event_time
+		FROM
+			users,
+			events
+		WHERE
+			(users.composite_id) = (events.composite_id) AND
+			users.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			users.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type = 'CLICK')
+		UNION
+		(SELECT
+			(users.composite_id).tenant_id,
+			(users.composite_id).user_id,
+			(users.composite_id) as composite_id,
+			'ACTION=>2'AS event,
+			events.event_time
+		FROM
+			users,
+			events
+		WHERE
+			(users.composite_id) = (events.composite_id) AND
+			users.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			users.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type = 'SUBMIT')
+	) AS subquery_1
+	LEFT JOIN
+	(SELECT
+		DISTINCT ON ((composite_id).tenant_id, (composite_id).user_id) composite_id,
+		(composite_id).tenant_id,
+		(composite_id).user_id,
+		'Has done paying'::TEXT AS hasdone
+	FROM
+		events
+	WHERE
+		events.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+		events.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+		event_type = 'PAY') AS subquery_2
+	ON
+		subquery_1.composite_id = subquery_2.composite_id
+	GROUP BY
+		subquery_1.tenant_id,
+		subquery_1.user_id,
+		hasdone) AS subquery_top
+GROUP BY
+	hasdone;
+HashAggregate
+  Group Key: REMOTE_SCAN.HASDONE
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 4
+        Tasks Shown: One of 4
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  GroupAggregate
+                    Group Key: SUBQUERY_TOP.HASDONE
+                    ->  Sort
+                          Sort Key: SUBQUERY_TOP.HASDONE
+                          ->  Subquery Scan on SUBQUERY_TOP
+                                ->  GroupAggregate
+                                      Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), SUBQUERY_2.HASDONE
+                                      ->  Sort
+                                            Sort Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), SUBQUERY_2.HASDONE
+                                            ->  Hash Left Join
+                                                  Hash Cond: (USERS.COMPOSITE_ID = SUBQUERY_2.COMPOSITE_ID)
+                                                  ->  HashAggregate
+                                                        Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), USERS.COMPOSITE_ID, ('ACTION=>1'::TEXT), EVENTS.EVENT_TIME
+                                                        ->  Append
+                                                              ->  Hash Join
+                                                                    Hash Cond: (USERS.COMPOSITE_ID = EVENTS.COMPOSITE_ID)
+                                                                    ->  Seq Scan on USERS_1400289 USERS
+                                                                          Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                                                    ->  Hash
+                                                                          ->  Seq Scan on EVENTS_1400285 EVENTS
+                                                                                Filter: ((EVENT_TYPE)::TEXT = 'CLICK'::TEXT)
+                                                              ->  Hash Join
+                                                                    Hash Cond: (USERS_1.COMPOSITE_ID = EVENTS_1.COMPOSITE_ID)
+                                                                    ->  Seq Scan on USERS_1400289 USERS_1
+                                                                          Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                                                    ->  Hash
+                                                                          ->  Seq Scan on EVENTS_1400285 EVENTS_1
+                                                                                Filter: ((EVENT_TYPE)::TEXT = 'SUBMIT'::TEXT)
+                                                  ->  Hash
+                                                        ->  Subquery Scan on SUBQUERY_2
+                                                              ->  Unique
+                                                                    ->  Sort
+                                                                          Sort Key: ((EVENTS_2.COMPOSITE_ID).TENANT_ID), ((EVENTS_2.COMPOSITE_ID).USER_ID)
+                                                                          ->  Seq Scan on EVENTS_1400285 EVENTS_2
+                                                                                Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE) AND ((EVENT_TYPE)::TEXT = 'PAY'::TEXT))
+-- Union, left join and having subquery pushdown
+EXPLAIN (COSTS OFF)
+  SELECT
+	avg(array_length(events, 1)) AS event_average,
+	count_pay
+	FROM (
+  SELECT
+	subquery_1.tenant_id,
+	subquery_1.user_id,
+	array_agg(event ORDER BY event_time) AS events,
+	COALESCE(count_pay, 0) AS count_pay
+  FROM
+	(
+		(SELECT
+			(users.composite_id).tenant_id,
+			(users.composite_id).user_id,
+			(users.composite_id),
+			'ACTION=>1'AS event,
+			events.event_time
+		FROM
+			users,
+			events
+		WHERE
+			(users.composite_id) = (events.composite_id) AND
+			users.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			users.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type = 'CLICK')
+		UNION
+		(SELECT
+			(users.composite_id).tenant_id,
+			(users.composite_id).user_id,
+			(users.composite_id),
+			'ACTION=>2'AS event,
+			events.event_time
+		FROM
+			users,
+			events
+		WHERE
+			(users.composite_id) = (events.composite_id) AND
+			users.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			users.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type = 'SUBMIT')
+	) AS subquery_1
+	LEFT JOIN
+		(SELECT
+			(composite_id).tenant_id,
+			(composite_id).user_id,
+			composite_id,
+			COUNT(*) AS count_pay
+		FROM
+			events
+		WHERE
+			events.composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			events.composite_id <= '(1, 9223372036854775807)'::user_composite_type AND
+			event_type = 'PAY'
+		GROUP BY
+			composite_id
+		HAVING
+			COUNT(*) > 2) AS subquery_2
+	ON
+		subquery_1.composite_id = subquery_2.composite_id
+	GROUP BY
+		subquery_1.tenant_id,
+		subquery_1.user_id,
+		count_pay) AS subquery_top
+WHERE
+	array_ndims(events) > 0
+GROUP BY
+	count_pay
+ORDER BY
+	count_pay;
+Sort
+  Sort Key: REMOTE_SCAN.COUNT_PAY
+  ->  HashAggregate
+        Group Key: REMOTE_SCAN.COUNT_PAY
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 4
+              Tasks Shown: One of 4
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  GroupAggregate
+                          Group Key: SUBQUERY_TOP.COUNT_PAY
+                          ->  Sort
+                                Sort Key: SUBQUERY_TOP.COUNT_PAY
+                                ->  Subquery Scan on SUBQUERY_TOP
+                                      ->  GroupAggregate
+                                            Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), SUBQUERY_2.COUNT_PAY
+                                            Filter: (ARRAY_NDIMS(ARRAY_AGG(('ACTION=>1'::TEXT) ORDER BY EVENTS.EVENT_TIME)) > 0)
+                                            ->  Sort
+                                                  Sort Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), SUBQUERY_2.COUNT_PAY
+                                                  ->  Hash Left Join
+                                                        Hash Cond: (USERS.COMPOSITE_ID = SUBQUERY_2.COMPOSITE_ID)
+                                                        ->  HashAggregate
+                                                              Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID), USERS.COMPOSITE_ID, ('ACTION=>1'::TEXT), EVENTS.EVENT_TIME
+                                                              ->  Append
+                                                                    ->  Hash Join
+                                                                          Hash Cond: (USERS.COMPOSITE_ID = EVENTS.COMPOSITE_ID)
+                                                                          ->  Seq Scan on USERS_1400289 USERS
+                                                                                Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                                                          ->  Hash
+                                                                                ->  Seq Scan on EVENTS_1400285 EVENTS
+                                                                                      Filter: ((EVENT_TYPE)::TEXT = 'CLICK'::TEXT)
+                                                                    ->  Hash Join
+                                                                          Hash Cond: (USERS_1.COMPOSITE_ID = EVENTS_1.COMPOSITE_ID)
+                                                                          ->  Seq Scan on USERS_1400289 USERS_1
+                                                                                Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                                                          ->  Hash
+                                                                                ->  Seq Scan on EVENTS_1400285 EVENTS_1
+                                                                                      Filter: ((EVENT_TYPE)::TEXT = 'SUBMIT'::TEXT)
+                                                        ->  Hash
+                                                              ->  Subquery Scan on SUBQUERY_2
+                                                                    ->  GroupAggregate
+                                                                          Group Key: EVENTS_2.COMPOSITE_ID
+                                                                          Filter: (COUNT(*) > 2)
+                                                                          ->  Sort
+                                                                                Sort Key: EVENTS_2.COMPOSITE_ID
+                                                                                ->  Seq Scan on EVENTS_1400285 EVENTS_2
+                                                                                      Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE) AND ((EVENT_TYPE)::TEXT = 'PAY'::TEXT))
+-- Lateral join subquery pushdown
+-- set subquery_pushdown due to limit in the query
+SET uxmpp.subquery_pushdown to ON;
+NOTICE:  Setting uxmpp.subquery_pushdown flag is discouraged becuase it forces the planner to pushdown certain queries, skipping relevant correctness checks.
+DETAIL:  When enabled, the planner skips many correctness checks for subqueries and pushes down the queries to shards as-is. It means that the queries are likely to return wrong results unless the user is absolutely sure that pushing down the subquery is safe. This GUC is maintained only for backward compatibility, no new users are supposed to use it. The planner is capable of pushing down as much computation as possible to the shards depending on the query.
+EXPLAIN (COSTS OFF)
+SELECT
+	tenant_id,
+	user_id,
+	user_lastseen,
+	event_array
+FROM
+	(SELECT
+		tenant_id,
+		user_id,
+		max(lastseen) as user_lastseen,
+		array_agg(event_type ORDER BY event_time) AS event_array
+	FROM
+		(SELECT
+			(composite_id).tenant_id,
+			(composite_id).user_id,
+			composite_id,
+			lastseen
+		FROM
+			users
+		WHERE
+			composite_id >= '(1, -9223372036854775808)'::user_composite_type AND
+			composite_id <= '(1, 9223372036854775807)'::user_composite_type
+		ORDER BY
+			lastseen DESC
+		LIMIT
+			10
+		) AS subquery_top
+		LEFT JOIN LATERAL
+			(SELECT
+				event_type,
+				event_time
+			FROM
+				events
+			WHERE
+				(composite_id) = subquery_top.composite_id
+			ORDER BY
+				event_time DESC
+			LIMIT
+				99) AS subquery_lateral
+		ON
+			true
+		GROUP BY
+			tenant_id,
+			user_id
+	) AS shard_union
+ORDER BY
+	user_lastseen DESC
+LIMIT
+	10;
+Limit
+  ->  Sort
+        Sort Key: REMOTE_SCAN.USER_LASTSEEN DESC
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 4
+              Tasks Shown: One of 4
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Limit
+                          ->  Sort
+                                Sort Key: (MAX(USERS.LASTSEEN)) DESC
+                                ->  GroupAggregate
+                                      Group Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID)
+                                      ->  Sort
+                                            Sort Key: ((USERS.COMPOSITE_ID).TENANT_ID), ((USERS.COMPOSITE_ID).USER_ID)
+                                            ->  Nested Loop Left Join
+                                                  ->  Limit
+                                                        ->  Sort
+                                                              Sort Key: USERS.LASTSEEN DESC
+                                                              ->  Seq Scan on USERS_1400289 USERS
+                                                                    Filter: ((COMPOSITE_ID >= '(1,-9223372036854775808)'::USER_COMPOSITE_TYPE) AND (COMPOSITE_ID <= '(1,9223372036854775807)'::USER_COMPOSITE_TYPE))
+                                                  ->  Limit
+                                                        ->  Sort
+                                                              Sort Key: EVENTS.EVENT_TIME DESC
+                                                              ->  Seq Scan on EVENTS_1400285 EVENTS
+                                                                    Filter: (COMPOSITE_ID = USERS.COMPOSITE_ID)
+RESET uxmpp.subquery_pushdown;
+-- Test all tasks output
+SET uxmpp.explain_all_tasks TO on;
+EXPLAIN (COSTS FALSE)
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 2
+        Tasks Shown: All
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                          Index Cond: (L_ORDERKEY > 9030)
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_PKEY_360001 on LINEITEM_360001 LINEITEM
+                          Index Cond: (L_ORDERKEY > 9030)
+SELECT true AS valid FROM explain_xml($$
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030$$);
+t
+SELECT true AS valid FROM explain_json($$
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030$$);
+t
+-- Test multi shard update
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem_hash_part
+	SET l_suppkey = 12;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 4
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360043 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360043 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360044 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360044 LINEITEM_HASH_PART
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem_hash_part
+	SET l_suppkey = 12
+	WHERE l_orderkey = 1 OR l_orderkey = 3;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                    Filter: ((L_ORDERKEY = 1) OR (L_ORDERKEY = 3))
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+                    Filter: ((L_ORDERKEY = 1) OR (L_ORDERKEY = 3))
+-- Test multi shard delete
+EXPLAIN (COSTS FALSE)
+	DELETE FROM lineitem_hash_part;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 4
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360042 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_HASH_PART_360043 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360043 LINEITEM_HASH_PART
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_HASH_PART_360044 LINEITEM_HASH_PART
+              ->  Seq Scan on LINEITEM_HASH_PART_360044 LINEITEM_HASH_PART
+-- Test analyze (with TIMING FALSE and SUMMARY FALSE for consistent output)
+SELECT public.plan_normalize_memory($Q$
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE)
+	SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity;
+$Q$);
+Sort (actual rows=xxxx loops=1)
+  Sort Key: (COALESCE((UX_CATALOG.SUM(REMOTE_SCAN.COUNT_QUANTITY))::BIGINT, '0'::BIGINT)), REMOTE_SCAN.L_QUANTITY
+  Sort Method: quicksort  Memory: xxx
+  ->  HashAggregate (actual rows=xxxx loops=1)
+        Group Key: REMOTE_SCAN.L_QUANTITY
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 2
+              Tuple data received from nodes: 1800 bytes
+              Tasks Shown: All
+              ->  Task
+                    Tuple data received from node: 900 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate (actual rows=xxxx loops=1)
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+              ->  Task
+                    Tuple data received from node: 900 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  HashAggregate (actual rows=xxxx loops=1)
+                          Group Key: L_QUANTITY
+                          ->  Seq Scan on LINEITEM_360001 LINEITEM (actual rows=xxxx loops=1)
+SET uxmpp.explain_all_tasks TO off;
+-- Test update with subquery
+EXPLAIN (COSTS FALSE)
+	UPDATE lineitem_hash_part
+	SET l_suppkey = 12
+	FROM orders_hash_part
+	WHERE orders_hash_part.o_orderkey = lineitem_hash_part.l_orderkey;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 4
+  Tasks Shown: One of 4
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+              ->  Hash Join
+                    Hash Cond: (LINEITEM_HASH_PART.L_ORDERKEY = ORDERS_HASH_PART.O_ORDERKEY)
+                    ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                    ->  Hash
+                          ->  Seq Scan on ORDERS_HASH_PART_360045 ORDERS_HASH_PART
+-- Test delete with subquery
+EXPLAIN (COSTS FALSE)
+	DELETE FROM lineitem_hash_part
+	USING orders_hash_part
+	WHERE orders_hash_part.o_orderkey = lineitem_hash_part.l_orderkey;
+Custom Scan (UXmpp Adaptive)
+  Task Count: 4
+  Tasks Shown: One of 4
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+              ->  Hash Join
+                    Hash Cond: (LINEITEM_HASH_PART.L_ORDERKEY = ORDERS_HASH_PART.O_ORDERKEY)
+                    ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                    ->  Hash
+                          ->  Seq Scan on ORDERS_HASH_PART_360045 ORDERS_HASH_PART
+-- Test track tracker
+EXPLAIN (COSTS FALSE)
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                          Index Cond: (L_ORDERKEY > 9030)
+-- Test re-partition join
+EXPLAIN (COSTS FALSE)
+	SELECT count(*)
+	FROM lineitem, orders, customer_append, supplier_single_shard
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 4
+        Tasks Shown: None, not supported for re-partition queries
+        ->  MapMergeJob
+              Map Task Count: 4
+              Merge Task Count: 4
+              ->  MapMergeJob
+                    Map Task Count: 2
+                    Merge Task Count: 4
+              ->  MapMergeJob
+                    Map Task Count: 1
+                    Merge Task Count: 4
+        ->  MapMergeJob
+              Map Task Count: 1
+              Merge Task Count: 4
+EXPLAIN (COSTS FALSE, FORMAT JSON)
+	SELECT count(*)
+	FROM lineitem, orders, customer_append, supplier_single_shard
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Plain",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Plans": [
+        {
+          "Node Type": "Custom Scan",
+          "Custom Plan Provider": "UXmpp Adaptive",
+          "Parallel Aware": false,
+          "Distributed Query": {
+            "Job": {
+              "Task Count": 4,
+              "Tasks Shown": "None, not supported for re-partition queries",
+              "Dependent Jobs": [
+                {
+                  "Map Task Count": 4,
+                  "Merge Task Count": 4,
+                  "Dependent Jobs": [
+                    {
+                      "Map Task Count": 2,
+                      "Merge Task Count": 4
+                    },
+                    {
+                      "Map Task Count": 1,
+                      "Merge Task Count": 4
+                    }
+                  ]
+                },
+                {
+                  "Map Task Count": 1,
+                  "Merge Task Count": 4
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+]
+SELECT true AS valid FROM explain_json($$
+	SELECT count(*)
+	FROM lineitem, orders, customer_append, supplier_single_shard
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey$$);
+t
+EXPLAIN (COSTS FALSE, FORMAT XML)
+	SELECT count(*)
+	FROM lineitem, orders, customer_append, supplier_single_shard
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Aggregate</Node-Type>
+      <Strategy>Plain</Strategy>
+      <Partial-Mode>Simple</Partial-Mode>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Plans>
+        <Plan>
+          <Node-Type>Custom Scan</Node-Type>
+          <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+          <Parallel-Aware>false</Parallel-Aware>
+          <Distributed-Query>
+            <Job>
+              <Task-Count>4</Task-Count>
+              <Tasks-Shown>None, not supported for re-partition queries</Tasks-Shown>
+              <Dependent-Jobs>
+                <MapMergeJob>
+                  <Map-Task-Count>4</Map-Task-Count>
+                  <Merge-Task-Count>4</Merge-Task-Count>
+                  <Dependent-Jobs>
+                    <MapMergeJob>
+                      <Map-Task-Count>2</Map-Task-Count>
+                      <Merge-Task-Count>4</Merge-Task-Count>
+                    </MapMergeJob>
+                    <MapMergeJob>
+                      <Map-Task-Count>1</Map-Task-Count>
+                      <Merge-Task-Count>4</Merge-Task-Count>
+                    </MapMergeJob>
+                  </Dependent-Jobs>
+                </MapMergeJob>
+                <MapMergeJob>
+                  <Map-Task-Count>1</Map-Task-Count>
+                  <Merge-Task-Count>4</Merge-Task-Count>
+                </MapMergeJob>
+              </Dependent-Jobs>
+            </Job>
+          </Distributed-Query>
+        </Plan>
+      </Plans>
+    </Plan>
+  </Query>
+</explain>
+SELECT true AS valid FROM explain_xml($$
+	SELECT count(*)
+	FROM lineitem, orders, customer_append, supplier
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey$$);
+t
+-- make sure that EXPLAIN works without
+-- problems for queries that inlvolves only
+-- reference tables
+SELECT true AS valid FROM explain_xml($$
+	SELECT count(*)
+	FROM nation
+	WHERE n_name = 'CHINA'$$);
+t
+SELECT true AS valid FROM explain_xml($$
+	SELECT count(*)
+	FROM nation, supplier
+	WHERE nation.n_nationkey = supplier.s_nationkey$$);
+t
+EXPLAIN (COSTS FALSE, FORMAT YAML)
+	SELECT count(*)
+	FROM lineitem, orders, customer, supplier_single_shard
+	WHERE l_orderkey = o_orderkey
+	AND o_custkey = c_custkey
+	AND l_suppkey = s_suppkey;
+- Plan:
+    Node Type: "Aggregate"
+    Strategy: "Plain"
+    Partial Mode: "Simple"
+    Parallel Aware: false
+    Plans:
+      - Node Type: "Custom Scan"
+        Custom Plan Provider: "UXmpp Adaptive"
+        Parallel Aware: false
+        Distributed Query:
+          Job:
+            Task Count: 4
+            Tasks Shown: "None, not supported for re-partition queries"
+            Dependent Jobs:
+              - Map Task Count: 2
+                Merge Task Count: 4
+              - Map Task Count: 1
+                Merge Task Count: 4
+-- ensure local plans display correctly
+CREATE TABLE lineitem_clone (LIKE lineitem);
+EXPLAIN (COSTS FALSE) SELECT avg(l_linenumber) FROM lineitem_clone;
+Aggregate
+  ->  Seq Scan on LINEITEM_CLONE
+-- ensure distributed plans don't break
+EXPLAIN (COSTS FALSE) SELECT avg(l_linenumber) FROM lineitem;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Seq Scan on LINEITEM_360000 LINEITEM
+-- ensure EXPLAIN EXECUTE doesn't crash
+PREPARE task_tracker_query AS
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030;
+EXPLAIN (COSTS FALSE) EXECUTE task_tracker_query;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                          Index Cond: (L_ORDERKEY > 9030)
+PREPARE router_executor_query AS SELECT l_quantity FROM lineitem WHERE l_orderkey = 5;
+EXPLAIN EXECUTE router_executor_query;
+Custom Scan (UXmpp Adaptive)  (cost=xxxx rows=xxxx width=0)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM  (cost=xxxx rows=xxxx width=5)
+              Index Cond: (L_ORDERKEY = 5)
+PREPARE real_time_executor_query AS
+	SELECT avg(l_linenumber) FROM lineitem WHERE l_orderkey > 9030;
+EXPLAIN (COSTS FALSE) EXECUTE real_time_executor_query;
+Aggregate
+  ->  Custom Scan (UXmpp Adaptive)
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate
+                    ->  Index Only Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM
+                          Index Cond: (L_ORDERKEY > 9030)
+-- EXPLAIN EXECUTE of parametrized prepared statements is broken, but
+-- at least make sure to fail without crashing
+PREPARE router_executor_query_param(int) AS SELECT l_quantity FROM lineitem WHERE l_orderkey = $1;
+EXPLAIN EXECUTE router_executor_query_param(5);
+Custom Scan (UXmpp Adaptive)  (cost=xxxx rows=xxxx width=0)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM  (cost=xxxx rows=xxxx width=5)
+              Index Cond: (L_ORDERKEY = 5)
+EXPLAIN (ANALYZE ON, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE router_executor_query_param(5);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 30 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 30 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Index Scan using LINEITEM_PKEY_360000 on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+              Index Cond: (L_ORDERKEY = 5)
+\set VERBOSITY TERSE
+PREPARE multi_shard_query_param(int) AS UPDATE lineitem SET l_quantity = $1;
+BEGIN;
+EXPLAIN (COSTS OFF) EXECUTE multi_shard_query_param(5);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_360000 LINEITEM
+              ->  Seq Scan on LINEITEM_360000 LINEITEM
+ROLLBACK;
+BEGIN;
+EXPLAIN (ANALYZE ON, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE multi_shard_query_param(5);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+              ->  Seq Scan on LINEITEM_360000 LINEITEM (actual rows=xxxx loops=1)
+ROLLBACK;
+\set VERBOSITY DEFAULT
+-- test explain in a transaction with alter table to test we use right connections
+BEGIN;
+CREATE TABLE explain_table(id int);
+SELECT create_distributed_table('EXPLAIN_TABLE', 'ID');
+
+ALTER TABLE explain_table ADD COLUMN value int;
+ROLLBACK;
+-- test explain with local INSERT ... SELECT
+EXPLAIN (COSTS OFF)
+INSERT INTO lineitem_hash_part
+SELECT o_orderkey FROM orders_hash_part LIMIT 3;
+Custom Scan (UXmpp INSERT ... SELECT)
+  INSERT/SELECT method: pull to coordinator
+  ->  Limit
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 4
+              Tasks Shown: One of 4
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Limit
+                          ->  Seq Scan on ORDERS_HASH_PART_360045 ORDERS_HASH_PART
+SELECT true AS valid FROM explain_json($$
+  INSERT INTO lineitem_hash_part (l_orderkey)
+  SELECT o_orderkey FROM orders_hash_part LIMIT 3;
+$$);
+t
+EXPLAIN (COSTS OFF)
+INSERT INTO lineitem_hash_part (l_orderkey, l_quantity)
+SELECT o_orderkey, 5 FROM orders_hash_part LIMIT 3;
+Custom Scan (UXmpp INSERT ... SELECT)
+  INSERT/SELECT method: pull to coordinator
+  ->  Limit
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 4
+              Tasks Shown: One of 4
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Limit
+                          ->  Seq Scan on ORDERS_HASH_PART_360045 ORDERS_HASH_PART
+EXPLAIN (COSTS OFF)
+INSERT INTO lineitem_hash_part (l_orderkey)
+SELECT s FROM generate_series(1,5) s;
+Custom Scan (UXmpp INSERT ... SELECT)
+  INSERT/SELECT method: pull to coordinator
+  ->  Function Scan on GENERATE_SERIES S
+-- WHERE EXISTS forces ux12 to materialize cte
+EXPLAIN (COSTS OFF)
+WITH cte1 AS (SELECT s FROM generate_series(1,10) s)
+INSERT INTO lineitem_hash_part
+WITH cte1 AS (SELECT * FROM cte1 WHERE EXISTS (SELECT * FROM cte1) LIMIT 5)
+SELECT s FROM cte1 WHERE EXISTS (SELECT * FROM cte1);
+Custom Scan (UXmpp INSERT ... SELECT)
+  INSERT/SELECT method: pull to coordinator
+  ->  Result
+        One-Time Filter: $3
+        CTE CTE1
+          ->  Function Scan on GENERATE_SERIES S
+        CTE CTE1
+          ->  Limit
+                InitPlan 2 (returns $1)
+                  ->  CTE Scan on CTE1 CTE1_1
+                ->  Result
+                      One-Time Filter: $1
+                      ->  CTE Scan on CTE1 CTE1_2
+        InitPlan 4 (returns $3)
+          ->  CTE Scan on CTE1 CTE1_3
+        ->  CTE Scan on CTE1
+EXPLAIN (COSTS OFF)
+INSERT INTO lineitem_hash_part
+( SELECT s FROM generate_series(1,5) s) UNION
+( SELECT s FROM generate_series(5,10) s);
+Custom Scan (UXmpp INSERT ... SELECT)
+  INSERT/SELECT method: pull to coordinator
+  ->  Subquery Scan on "uxmpp_insert_select_subquery"
+        ->  HashAggregate
+              Group Key: S.S
+              ->  Append
+                    ->  Function Scan on GENERATE_SERIES S
+                    ->  Function Scan on GENERATE_SERIES S_1
+-- explain with recursive planning
+EXPLAIN (COSTS OFF, VERBOSE true)
+WITH keys AS MATERIALIZED (
+  SELECT DISTINCT l_orderkey FROM lineitem_hash_part
+),
+series AS  MATERIALIZED (
+  SELECT s FROM generate_series(1,10) s
+)
+SELECT l_orderkey FROM series JOIN keys ON (s = l_orderkey)
+ORDER BY s;
+Custom Scan (UXmpp Adaptive)
+  Output: REMOTE_SCAN.L_ORDERKEY
+  ->  Distributed Subplan XXX_1
+        ->  HashAggregate
+              Output: REMOTE_SCAN.L_ORDERKEY
+              Group Key: REMOTE_SCAN.L_ORDERKEY
+              ->  Custom Scan (UXmpp Adaptive)
+                    Output: REMOTE_SCAN.L_ORDERKEY
+                    Task Count: 4
+                    Tasks Shown: One of 4
+                    ->  Task
+                          Query: SELECT DISTINCT L_ORDERKEY FROM PUBLIC.LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART WHERE true
+                          Node: host=localhost port=xxxxx dbname=REGRESSION
+                          ->  HashAggregate
+                                Output: L_ORDERKEY
+                                Group Key: LINEITEM_HASH_PART.L_ORDERKEY
+                                ->  Seq Scan on PUBLIC.LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                                      Output: L_ORDERKEY, L_PARTKEY, L_SUPPKEY, L_LINENUMBER, L_QUANTITY, L_EXTENDEDPRICE, L_DISCOUNT, L_TAX, L_RETURNFLAG, L_LINESTATUS, L_SHIPDATE, L_COMMITDATE, L_RECEIPTDATE, L_SHIPINSTRUCT, L_SHIPMODE, L_COMMENT
+  ->  Distributed Subplan XXX_2
+        ->  Function Scan on UX_CATALOG.GENERATE_SERIES S
+              Output: S
+              Function Call: GENERATE_SERIES(1, 10)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Query: SELECT KEYS.L_ORDERKEY FROM ((SELECT "intermediate_result".S FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(S INTEGER)) SERIES JOIN (SELECT "intermediate_result".L_ORDERKEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(L_ORDERKEY BIGINT)) KEYS ON ((SERIES.S OPERATOR(UX_CATALOG.=) KEYS.L_ORDERKEY))) ORDER BY SERIES.S
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Merge Join
+              Output: "intermediate_result_1".L_ORDERKEY, "intermediate_result".S
+              Merge Cond: ("intermediate_result".S = "intermediate_result_1".L_ORDERKEY)
+              ->  Sort
+                    Output: "intermediate_result".S
+                    Sort Key: "intermediate_result".S
+                    ->  Function Scan on UX_CATALOG.READ_INTERMEDIATE_RESULT "intermediate_result"
+                          Output: "intermediate_result".S
+                          Function Call: READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT)
+              ->  Sort
+                    Output: "intermediate_result_1".L_ORDERKEY
+                    Sort Key: "intermediate_result_1".L_ORDERKEY
+                    ->  Function Scan on UX_CATALOG.READ_INTERMEDIATE_RESULT "intermediate_result_1"
+                          Output: "intermediate_result_1".L_ORDERKEY
+                          Function Call: READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT)
+SELECT true AS valid FROM explain_json($$
+  WITH result AS (
+    SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity
+  ),
+  series AS (
+    SELECT s FROM generate_series(1,10) s
+  )
+  SELECT * FROM result JOIN series ON (s = count_quantity) JOIN orders_hash_part ON (s = o_orderkey)
+$$);
+t
+SELECT true AS valid FROM explain_xml($$
+  WITH result AS (
+    SELECT l_quantity, count(*) count_quantity FROM lineitem
+	GROUP BY l_quantity ORDER BY count_quantity, l_quantity
+  ),
+  series AS (
+    SELECT s FROM generate_series(1,10) s
+  )
+  SELECT * FROM result JOIN series ON (s = l_quantity) JOIN orders_hash_part ON (s = o_orderkey)
+$$);
+t
+--
+-- Test EXPLAIN ANALYZE udfs
+--
+\a\t
+\set default_opts '''{"costs": false, "timing": false, "summary": false}'''::jsonb
+CREATE TABLE explain_analyze_test(a int, b text);
+INSERT INTO explain_analyze_test VALUES (1, 'value 1'), (2, 'value 2'), (3, 'value 3'), (4, 'value 4');
+-- simple select
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', :default_opts) as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+     EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Result (actual rows=xxxx loops=1)+
+
+(1 row)
+
+END;
+-- insert into select
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze($Q$
+       INSERT INTO explain_analyze_test SELECT i, i::text FROM generate_series(1, 5) i $Q$,
+	   :default_opts) as (a int);
+ A
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                      EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Insert on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)          +
+   ->  Function Scan on GENERATE_SERIES I (actual rows=xxxx loops=1)+
+
+(1 row)
+
+ROLLBACK;
+-- select from table
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze($Q$SELECT * FROM explain_analyze_test$Q$,
+	   											:default_opts) as (a int, b text);
+ A |    B
+---------------------------------------------------------------------
+ 1 | value 1
+ 2 | value 2
+ 3 | value 3
+ 4 | value 4
+(4 rows)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                  EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Seq Scan on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)+
+
+(1 row)
+
+ROLLBACK;
+-- insert into with returning
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze($Q$
+       INSERT INTO explain_analyze_test SELECT i, i::text FROM generate_series(1, 5) i
+	   RETURNING a, b$Q$,
+	   :default_opts) as (a int, b text);
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 2
+ 3 | 3
+ 4 | 4
+ 5 | 5
+(5 rows)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                      EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Insert on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)          +
+   ->  Function Scan on GENERATE_SERIES I (actual rows=xxxx loops=1)+
+
+(1 row)
+
+ROLLBACK;
+-- delete with returning
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze($Q$
+       DELETE FROM explain_analyze_test WHERE a % 2 = 0
+	   RETURNING a, b$Q$,
+	   :default_opts) as (a int, b text);
+ A |    B
+---------------------------------------------------------------------
+ 2 | value 2
+ 4 | value 4
+(2 rows)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                     EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Delete on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)        +
+   ->  Seq Scan on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)+
+         Filter: ((A % 2) = 0)                                 +
+         Rows Removed by Filter: 2                             +
+
+(1 row)
+
+ROLLBACK;
+-- delete without returning
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze($Q$
+       DELETE FROM explain_analyze_test WHERE a % 2 = 0$Q$,
+	   :default_opts) as (a int);
+ A
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                     EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Delete on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)        +
+   ->  Seq Scan on EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)+
+         Filter: ((A % 2) = 0)                                 +
+         Rows Removed by Filter: 2                             +
+
+(1 row)
+
+ROLLBACK;
+-- multiple queries (should ERROR)
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1; SELECT 2', :default_opts) as (a int);
+ERROR:  cannot EXPLAIN ANALYZE multiple queries
+-- error in query
+SELECT * FROM worker_save_query_explain_analyze('SELECT x', :default_opts) as (a int);
+ERROR:  column "X" does not exist
+-- error in format string
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"format": "invlaid_format"}') as (a int);
+ERROR:  Invalid explain analyze format: "invlaid_format"
+-- test formats
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"format": "text", "costs": false}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+     EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ Result (actual rows=xxxx loops=1)+
+
+(1 row)
+
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"format": "json", "costs": false}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+     EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ [                             +
+   {                           +
+     "Plan": {                 +
+       "Node Type": "Result",  +
+       "Parallel Aware": false,+
+       "Actual Rows": 1,       +
+       "Actual Loops": 1       +
+     },                        +
+     "Triggers": [             +
+     ]                         +
+   }                           +
+ ]
+(1 row)
+
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"format": "xml", "costs": false}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+                EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ <explain xmlns="http://www.uxsino.com/2009/explain">+
+   <Query>                                           +
+     <Plan>                                          +
+       <Node-Type>Result</Node-Type>                 +
+       <Parallel-Aware>false</Parallel-Aware>        +
+       <Actual-Rows>1</Actual-Rows>                  +
+       <Actual-Loops>1</Actual-Loops>                +
+     </Plan>                                         +
+     <Triggers>                                      +
+     </Triggers>                                     +
+   </Query>                                          +
+ </explain>
+(1 row)
+
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"format": "yaml", "costs": false}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output FROM worker_last_saved_explain_analyze();
+  EXPLAIN_ANALYZE_OUTPUT
+---------------------------------------------------------------------
+ - Plan:                  +
+     Node Type: "Result"  +
+     Parallel Aware: false+
+     Actual Rows: 1       +
+     Actual Loops: 1      +
+   Triggers:
+(1 row)
+
+END;
+-- costs on, timing off
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT * FROM explain_analyze_test', '{"timing": false, "costs": true}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT explain_analyze_output ~ 'Seq Scan.*\(cost=0.00.*\) \(actual rows.*\)' FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+END;
+-- costs off, timing on
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT * FROM explain_analyze_test', '{"timing": true, "costs": false}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT explain_analyze_output ~ 'Seq Scan on explain_analyze_test \(actual time=.* rows=.* loops=1\)' FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ f
+(1 row)
+
+END;
+-- summary on
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{"timing": false, "costs": false, "summary": true}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT explain_analyze_output ~ 'Planning Time:.*Execution Time:.*' FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+END;
+-- buffers on
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT * FROM explain_analyze_test', '{"timing": false, "costs": false, "buffers": true}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT explain_analyze_output ~ 'Buffers:' FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+END;
+-- verbose on
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('SELECT * FROM explain_analyze_test', '{"timing": false, "costs": false, "verbose": true}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT explain_analyze_output ~ 'Output: a, b' FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ f
+(1 row)
+
+END;
+-- make sure deleted at transaction end
+SELECT * FROM worker_save_query_explain_analyze('SELECT 1', '{}') as (a int);
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+SELECT count(*) FROM worker_last_saved_explain_analyze();
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- should be deleted at the end of prepare commit
+BEGIN;
+SELECT * FROM worker_save_query_explain_analyze('UPDATE explain_analyze_test SET a=6 WHERE a=4', '{}') as (a int);
+ A
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT count(*) FROM worker_last_saved_explain_analyze();
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+PREPARE TRANSACTION 'UXMPP_0_1496350_7_0';
+SELECT count(*) FROM worker_last_saved_explain_analyze();
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+COMMIT PREPARED 'UXMPP_0_1496350_7_0';
+-- verify execution time makes sense
+BEGIN;
+SELECT count(*) FROM worker_save_query_explain_analyze('SELECT ux_sleep(0.05)', :default_opts) as (a int);
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT execution_duration BETWEEN 30 AND 200 FROM worker_last_saved_explain_analyze();
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+END;
+--
+-- verify we handle parametrized queries properly
+--
+CREATE TABLE t(a int);
+INSERT INTO t VALUES (1), (2), (3);
+-- simple case
+PREPARE save_explain AS
+SELECT $1, * FROM worker_save_query_explain_analyze('SELECT $1::int', :default_opts) as (a int);
+EXECUTE save_explain(1);
+ ?COLUMN? | A
+---------------------------------------------------------------------
+ 1        | 1
+(1 row)
+
+deallocate save_explain;
+-- Call a UDF first to make sure that we handle stacks of executorBoundParams properly.
+--
+-- The prepared statement will first call f() which will force new executor run with new
+-- set of parameters. Then it will call worker_save_query_explain_analyze with a
+-- parametrized query. If we don't have the correct set of parameters here, it will fail.
+CREATE FUNCTION f() RETURNS INT
+AS $$
+PREPARE pp1 AS SELECT $1 WHERE $2 = $3;
+EXECUTE pp1(4, 5, 5);
+deallocate pp1;
+SELECT 1$$ LANGUAGE sql volatile;
+PREPARE save_explain AS
+ SELECT $1, CASE WHEN i < 2 THEN
+             f() = 1
+		    ELSE
+			 EXISTS(SELECT * FROM worker_save_query_explain_analyze('SELECT $1::int', :default_opts) as (a int)
+			        WHERE a = 1)
+			END
+ FROM generate_series(1, 4) i;
+EXECUTE save_explain(1);
+ ?COLUMN? | EXISTS
+---------------------------------------------------------------------
+ 1        | t
+ 1        | t
+ 1        | t
+ 1        | t
+(4 rows)
+
+deallocate save_explain;
+DROP FUNCTION f();
+DROP TABLE t;
+SELECT * FROM explain_analyze_test ORDER BY a;
+ A |    B
+---------------------------------------------------------------------
+ 1 | value 1
+ 2 | value 2
+ 3 | value 3
+ 6 | value 4
+(4 rows)
+
+\a\t
+--
+-- Test different cases of EXPLAIN ANALYZE
+--
+SET uxmpp.shard_count TO 4;
+SET client_min_messages TO WARNING;
+SELECT create_distributed_table('EXPLAIN_ANALYZE_TEST', 'A');
+
+\set default_analyze_flags '(ANALYZE on, COSTS off, TIMING off, SUMMARY off)'
+\set default_explain_flags '(ANALYZE off, COSTS off, TIMING off, SUMMARY off)'
+-- router SELECT
+EXPLAIN :default_analyze_flags SELECT * FROM explain_analyze_test WHERE a = 1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 11 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 11 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+-- multi-shard SELECT
+EXPLAIN :default_analyze_flags SELECT count(*) FROM explain_analyze_test;
+Aggregate (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        Task Count: 4
+        Tuple data received from nodes: 32 bytes
+        Tasks Shown: One of 4
+        ->  Task
+              Tuple data received from node: 8 bytes
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate (actual rows=xxxx loops=1)
+                    ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+-- empty router SELECT
+EXPLAIN :default_analyze_flags SELECT * FROM explain_analyze_test WHERE a = 10000;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570012 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              Filter: (A = 10000)
+              Rows Removed by Filter: 1
+-- empty multi-shard SELECT
+EXPLAIN :default_analyze_flags SELECT * FROM explain_analyze_test WHERE b = 'DOES NOT EXIST';
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 4
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: One of 4
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              Filter: (B = 'DOES NOT EXIST'::TEXT)
+              Rows Removed by Filter: 1
+-- router DML
+BEGIN;
+EXPLAIN :default_analyze_flags DELETE FROM explain_analyze_test WHERE a = 1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (A = 1)
+EXPLAIN :default_analyze_flags UPDATE explain_analyze_test SET b = 'B' WHERE a = 2;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on EXPLAIN_ANALYZE_TEST_570012 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570012 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (A = 2)
+SELECT * FROM explain_analyze_test ORDER BY a;
+2|B
+3|value 3
+6|value 4
+ROLLBACK;
+-- multi-shard DML
+BEGIN;
+EXPLAIN :default_analyze_flags UPDATE explain_analyze_test SET b = 'B' WHERE a IN (1, 2);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (A = ANY ('{1,2}'::INTEGER[]))
+EXPLAIN :default_analyze_flags DELETE FROM explain_analyze_test;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 4
+  Tasks Shown: One of 4
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+SELECT * FROM explain_analyze_test ORDER BY a;
+ROLLBACK;
+-- router DML with RETURNING with empty result
+EXPLAIN :default_analyze_flags UPDATE explain_analyze_test SET b = 'SOMETHING' WHERE a = 10000 RETURNING *;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on EXPLAIN_ANALYZE_TEST_570012 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570012 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (A = 10000)
+                    Rows Removed by Filter: 1
+-- multi-shard DML with RETURNING with empty result
+EXPLAIN :default_analyze_flags UPDATE explain_analyze_test SET b = 'SOMETHING' WHERE b = 'DOES NOT EXIST' RETURNING *;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 4
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: One of 4
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (B = 'DOES NOT EXIST'::TEXT)
+                    Rows Removed by Filter: 1
+-- single-row insert
+BEGIN;
+EXPLAIN :default_analyze_flags INSERT INTO explain_analyze_test VALUES (5, 'value 5');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on EXPLAIN_ANALYZE_TEST_570009 (actual rows=xxxx loops=1)
+              ->  Result (actual rows=xxxx loops=1)
+ROLLBACK;
+-- multi-row insert
+BEGIN;
+EXPLAIN :default_analyze_flags INSERT INTO explain_analyze_test VALUES (5, 'value 5'), (6, 'value 6');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on EXPLAIN_ANALYZE_TEST_570009 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Result (actual rows=xxxx loops=1)
+ROLLBACK;
+-- distributed insert/select
+BEGIN;
+EXPLAIN :default_analyze_flags INSERT INTO explain_analyze_test SELECT * FROM explain_analyze_test;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 4
+  Tasks Shown: One of 4
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on EXPLAIN_ANALYZE_TEST_570009 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Seq Scan on EXPLAIN_ANALYZE_TEST_570009 EXPLAIN_ANALYZE_TEST (actual rows=xxxx loops=1)
+                    Filter: (A IS NOT NULL)
+ROLLBACK;
+DROP TABLE explain_analyze_test;
+-- test EXPLAIN ANALYZE works fine with primary keys
+CREATE TABLE explain_pk(a int primary key, b int);
+SELECT create_distributed_table('EXPLAIN_PK', 'A');
+
+BEGIN;
+EXPLAIN :default_analyze_flags INSERT INTO explain_pk VALUES (1, 2), (2, 3);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on EXPLAIN_PK_570013 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Result (actual rows=xxxx loops=1)
+SELECT * FROM explain_pk ORDER BY 1;
+1|2
+2|3
+ROLLBACK;
+-- test EXPLAIN ANALYZE with non-text output formats
+BEGIN;
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off, FORMAT JSON) INSERT INTO explain_pk VALUES (1, 2), (2, 3);
+[
+  {
+    "Plan": {
+      "Node Type": "Custom Scan",
+      "Custom Plan Provider": "UXmpp Adaptive",
+      "Parallel Aware": false,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Distributed Query": {
+        "Job": {
+          "Task Count": 2,
+          "Tasks Shown": "One of 2",
+          "Tasks": [
+            {
+              "Node": "host=localhost port=xxxxx dbname=REGRESSION",
+              "Remote Plan": [
+                [
+                  {
+                    "Plan": {
+                      "Node Type": "ModifyTable",
+                      "Operation": "Insert",
+                      "Parallel Aware": false,
+                      "Relation Name": "EXPLAIN_PK_570013",
+                      "Alias": "UXMPP_TABLE_ALIAS",
+                      "Actual Rows": 0,
+                      "Actual Loops": 1,
+                      "Plans": [
+                        {
+                          "Node Type": "Result",
+                          "Parallel Aware": false,
+                          "Actual Rows": 1,
+                          "Actual Loops": 1
+                        }
+                      ]
+                    },
+                    "Triggers": [
+                    ]
+                  }
+                ]
+
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Triggers": [
+    ]
+  }
+]
+ROLLBACK;
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off, FORMAT JSON) SELECT * FROM explain_pk;
+[
+  {
+    "Plan": {
+      "Node Type": "Custom Scan",
+      "Custom Plan Provider": "UXmpp Adaptive",
+      "Parallel Aware": false,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Distributed Query": {
+        "Job": {
+          "Task Count": 4,
+          "Tuple data received from nodes": "0 bytes",
+          "Tasks Shown": "One of 4",
+          "Tasks": [
+            {
+              "Tuple data received from node": "0 bytes",
+              "Node": "host=localhost port=xxxxx dbname=REGRESSION",
+              "Remote Plan": [
+                [
+                  {
+                    "Plan": {
+                      "Node Type": "Seq Scan",
+                      "Parallel Aware": false,
+                      "Relation Name": "EXPLAIN_PK_570013",
+                      "Alias": "EXPLAIN_PK",
+                      "Actual Rows": 0,
+                      "Actual Loops": 1
+                    },
+                    "Triggers": [
+                    ]
+                  }
+                ]
+
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Triggers": [
+    ]
+  }
+]
+BEGIN;
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off, FORMAT XML) INSERT INTO explain_pk VALUES (1, 2), (2, 3);
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Custom Scan</Node-Type>
+      <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Actual-Rows>0</Actual-Rows>
+      <Actual-Loops>1</Actual-Loops>
+      <Distributed-Query>
+        <Job>
+          <Task-Count>2</Task-Count>
+          <Tasks-Shown>One of 2</Tasks-Shown>
+          <Tasks>
+            <Task>
+              <Node>host=localhost port=xxxxx dbname=REGRESSION</Node>
+              <Remote-Plan>
+                <explain xmlns="http://www.uxsino.com/2009/explain">
+                  <Query>
+                    <Plan>
+                      <Node-Type>ModifyTable</Node-Type>
+                      <Operation>Insert</Operation>
+                      <Parallel-Aware>false</Parallel-Aware>
+                      <Relation-Name>EXPLAIN_PK_570013</Relation-Name>
+                      <Alias>UXMPP_TABLE_ALIAS</Alias>
+                      <Actual-Rows>0</Actual-Rows>
+                      <Actual-Loops>1</Actual-Loops>
+                      <Plans>
+                        <Plan>
+                          <Node-Type>Result</Node-Type>
+                          <Parallel-Aware>false</Parallel-Aware>
+                          <Actual-Rows>1</Actual-Rows>
+                          <Actual-Loops>1</Actual-Loops>
+                        </Plan>
+                      </Plans>
+                    </Plan>
+                    <Triggers>
+                    </Triggers>
+                  </Query>
+                </explain>
+              </Remote-Plan>
+            </Task>
+          </Tasks>
+        </Job>
+      </Distributed-Query>
+    </Plan>
+    <Triggers>
+    </Triggers>
+  </Query>
+</explain>
+ROLLBACK;
+EXPLAIN (COSTS off, ANALYZE on, TIMING off, SUMMARY off, FORMAT XML) SELECT * FROM explain_pk;
+<explain xmlns="http://www.uxsino.com/2009/explain">
+  <Query>
+    <Plan>
+      <Node-Type>Custom Scan</Node-Type>
+      <Custom-Plan-Provider>UXmpp Adaptive</Custom-Plan-Provider>
+      <Parallel-Aware>false</Parallel-Aware>
+      <Actual-Rows>0</Actual-Rows>
+      <Actual-Loops>1</Actual-Loops>
+      <Distributed-Query>
+        <Job>
+          <Task-Count>4</Task-Count>
+          <Tuple-data-received-from-nodes>0 bytes</Tuple-data-received-from-nodes>
+          <Tasks-Shown>One of 4</Tasks-Shown>
+          <Tasks>
+            <Task>
+              <Tuple-data-received-from-node>0 bytes</Tuple-data-received-from-node>
+              <Node>host=localhost port=xxxxx dbname=REGRESSION</Node>
+              <Remote-Plan>
+                <explain xmlns="http://www.uxsino.com/2009/explain">
+                  <Query>
+                    <Plan>
+                      <Node-Type>Seq Scan</Node-Type>
+                      <Parallel-Aware>false</Parallel-Aware>
+                      <Relation-Name>EXPLAIN_PK_570013</Relation-Name>
+                      <Alias>EXPLAIN_PK</Alias>
+                      <Actual-Rows>0</Actual-Rows>
+                      <Actual-Loops>1</Actual-Loops>
+                    </Plan>
+                    <Triggers>
+                    </Triggers>
+                  </Query>
+                </explain>
+              </Remote-Plan>
+            </Task>
+          </Tasks>
+        </Job>
+      </Distributed-Query>
+    </Plan>
+    <Triggers>
+    </Triggers>
+  </Query>
+</explain>
+DROP TABLE explain_pk;
+-- test EXPLAIN ANALYZE with CTEs and subqueries
+CREATE TABLE dist_table(a int, b int);
+SELECT create_distributed_table('DIST_TABLE', 'A');
+
+CREATE TABLE ref_table(a int);
+SELECT create_reference_table('REF_TABLE');
+
+INSERT INTO dist_table SELECT i, i*i FROM generate_series(1, 10) i;
+INSERT INTO ref_table SELECT i FROM generate_series(1, 10) i;
+EXPLAIN :default_analyze_flags
+WITH r AS (
+	SELECT GREATEST(random(), 2) r, a FROM dist_table
+)
+SELECT count(distinct a) from r NATURAL JOIN ref_table;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  ->  Distributed Subplan XXX_1
+        Intermediate Data Size: 220 bytes
+        Result destination: Send to 2 nodes
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 4
+              Tuple data received from nodes: 120 bytes
+              Tasks Shown: One of 4
+              ->  Task
+                    Tuple data received from node: 48 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Seq Scan on DIST_TABLE_570017 DIST_TABLE (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 8 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 8 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Aggregate (actual rows=xxxx loops=1)
+              ->  Hash Join (actual rows=xxxx loops=1)
+                    Hash Cond: (REF_TABLE.A = "intermediate_result".A)
+                    ->  Seq Scan on REF_TABLE_570021 REF_TABLE (actual rows=xxxx loops=1)
+                    ->  Hash (actual rows=xxxx loops=1)
+                          ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags
+SELECT count(distinct a) FROM (SELECT GREATEST(random(), 2) r, a FROM dist_table) t NATURAL JOIN ref_table;
+Aggregate (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        Task Count: 4
+        Tuple data received from nodes: 32 bytes
+        Tasks Shown: One of 4
+        ->  Task
+              Tuple data received from node: 8 bytes
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate (actual rows=xxxx loops=1)
+                    ->  Merge Join (actual rows=xxxx loops=1)
+                          Merge Cond: (T.A = REF_TABLE.A)
+                          ->  Sort (actual rows=xxxx loops=1)
+                                Sort Key: T.A
+                                Sort Method: quicksort  Memory: 25kB
+                                ->  Subquery Scan on T (actual rows=xxxx loops=1)
+                                      ->  Seq Scan on DIST_TABLE_570017 DIST_TABLE (actual rows=xxxx loops=1)
+                          ->  Sort (actual rows=xxxx loops=1)
+                                Sort Key: REF_TABLE.A
+                                Sort Method: quicksort  Memory: 25kB
+                                ->  Seq Scan on REF_TABLE_570021 REF_TABLE (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags
+SELECT count(distinct a) FROM dist_table
+WHERE EXISTS(SELECT random() < 2 FROM dist_table NATURAL JOIN ref_table);
+Aggregate (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        ->  Distributed Subplan XXX_1
+              Intermediate Data Size: 70 bytes
+              Result destination: Send to 2 nodes
+              ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+                    Task Count: 4
+                    Tuple data received from nodes: 10 bytes
+                    Tasks Shown: One of 4
+                    ->  Task
+                          Tuple data received from node: 4 bytes
+                          Node: host=localhost port=xxxxx dbname=REGRESSION
+                          ->  Merge Join (actual rows=xxxx loops=1)
+                                Merge Cond: (DIST_TABLE.A = REF_TABLE.A)
+                                ->  Sort (actual rows=xxxx loops=1)
+                                      Sort Key: DIST_TABLE.A
+                                      Sort Method: quicksort  Memory: 25kB
+                                      ->  Seq Scan on DIST_TABLE_570017 DIST_TABLE (actual rows=xxxx loops=1)
+                                ->  Sort (actual rows=xxxx loops=1)
+                                      Sort Key: REF_TABLE.A
+                                      Sort Method: quicksort  Memory: 25kB
+                                      ->  Seq Scan on REF_TABLE_570021 REF_TABLE (actual rows=xxxx loops=1)
+        Task Count: 4
+        Tuple data received from nodes: 32 bytes
+        Tasks Shown: One of 4
+        ->  Task
+              Tuple data received from node: 8 bytes
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Aggregate (actual rows=xxxx loops=1)
+                    InitPlan 1 (returns $0)
+                      ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+                    ->  Result (actual rows=xxxx loops=1)
+                          One-Time Filter: $0
+                          ->  Seq Scan on DIST_TABLE_570017 DIST_TABLE (actual rows=xxxx loops=1)
+BEGIN;
+EXPLAIN :default_analyze_flags
+WITH r AS (
+	INSERT INTO dist_table SELECT a, a * a FROM dist_table
+	RETURNING a
+), s AS (
+	SELECT random() < 2, a * a a2 FROM r
+)
+SELECT count(distinct a2) FROM s;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  ->  Distributed Subplan XXX_1
+        Intermediate Data Size: 100 bytes
+        Result destination: Write locally
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 4
+              Tuple data received from nodes: 160 bytes
+              Tasks Shown: One of 4
+              ->  Task
+                    Tuple data received from node: 64 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Insert on DIST_TABLE_570017 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+                          ->  Seq Scan on DIST_TABLE_570017 DIST_TABLE (actual rows=xxxx loops=1)
+                                Filter: (A IS NOT NULL)
+  ->  Distributed Subplan XXX_2
+        Intermediate Data Size: 150 bytes
+        Result destination: Write locally
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 1
+              Tuple data received from nodes: 50 bytes
+              Tasks Shown: All
+              ->  Task
+                    Tuple data received from node: 50 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 8 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 8 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Aggregate (actual rows=xxxx loops=1)
+              ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+ROLLBACK;
+-- https://github.com/uxmppdata/uxmpp/issues/4074
+prepare ref_select(int) AS select * from ref_table where 1 = $1;
+explain :default_analyze_flags execute ref_select(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 40 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 40 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Result (actual rows=xxxx loops=1)
+              One-Time Filter: (1 = $1)
+              ->  Seq Scan on REF_TABLE_570021 REF_TABLE (actual rows=xxxx loops=1)
+deallocate ref_select;
+DROP TABLE ref_table, dist_table;
+-- test EXPLAIN ANALYZE with different replication factors
+SET uxmpp.shard_count = 2;
+SET uxmpp.shard_replication_factor = 1;
+CREATE TABLE dist_table_rep1(a int);
+SELECT create_distributed_table('DIST_TABLE_REP1', 'A');
+
+SET uxmpp.shard_replication_factor = 2;
+CREATE TABLE dist_table_rep2(a int);
+SELECT create_distributed_table('DIST_TABLE_REP2', 'A');
+
+EXPLAIN :default_analyze_flags INSERT INTO dist_table_rep1 VALUES(1), (2), (3), (4), (10), (100) RETURNING *;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on DIST_TABLE_REP1_570022 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Values Scan on "*VALUES*" (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags SELECT * from dist_table_rep1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags INSERT INTO dist_table_rep2 VALUES(1), (2), (3), (4), (10), (100) RETURNING *;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 48 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 32 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on DIST_TABLE_REP2_570024 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Values Scan on "*VALUES*" (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags SELECT * from dist_table_rep2;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP2_570024 DIST_TABLE_REP2 (actual rows=xxxx loops=1)
+prepare p1 as SELECT * FROM dist_table_rep1;
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags EXECUTE p1;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 24 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 16 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+prepare p2 AS SELECT * FROM dist_table_rep1 WHERE a = $1;
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '1'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(10);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '10'::BIGINT)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p2(100);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570023 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = '100'::BIGINT)
+              Rows Removed by Filter: 1
+prepare p3 AS SELECT * FROM dist_table_rep1 WHERE a = 1;
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+EXPLAIN :default_analyze_flags EXECUTE p3;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DIST_TABLE_REP1_570022 DIST_TABLE_REP1 (actual rows=xxxx loops=1)
+              Filter: (A = 1)
+              Rows Removed by Filter: 3
+DROP TABLE dist_table_rep1, dist_table_rep2;
+-- https://github.com/uxmppdata/uxmpp/issues/2009
+CREATE TABLE simple (id integer, name text);
+SELECT create_distributed_table('SIMPLE', 'ID');
+
+PREPARE simple_router AS SELECT *, $1 FROM simple WHERE id = 1;
+EXPLAIN :default_explain_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+EXPLAIN :default_analyze_flags EXECUTE simple_router(1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              Filter: (ID = 1)
+deallocate simple_router;
+-- prepared multi-row insert
+PREPARE insert_query AS INSERT INTO simple VALUES ($1, 2), (2, $2);
+EXPLAIN :default_explain_flags EXECUTE insert_query(3, 4);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on SIMPLE_570026 UXMPP_TABLE_ALIAS
+              ->  Result
+EXPLAIN :default_analyze_flags EXECUTE insert_query(3, 4);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on SIMPLE_570026 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Result (actual rows=xxxx loops=1)
+deallocate insert_query;
+-- prepared updates
+PREPARE update_query AS UPDATE simple SET name=$1 WHERE name=$2;
+EXPLAIN :default_explain_flags EXECUTE update_query('X', 'Y');
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on SIMPLE_570026 SIMPLE
+              ->  Seq Scan on SIMPLE_570026 SIMPLE
+                    Filter: (NAME = 'Y'::TEXT)
+EXPLAIN :default_analyze_flags EXECUTE update_query('X', 'Y');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Update on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+                    Filter: (NAME = $2)
+                    Rows Removed by Filter: 1
+deallocate update_query;
+-- prepared deletes
+PREPARE delete_query AS DELETE FROM simple WHERE name=$1 OR name=$2;
+EXPLAIN (COSTS OFF) EXECUTE delete_query('X', 'Y');
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on SIMPLE_570026 SIMPLE
+              ->  Seq Scan on SIMPLE_570026 SIMPLE
+                    Filter: ((NAME = 'X'::TEXT) OR (NAME = 'Y'::TEXT))
+EXPLAIN :default_analyze_flags EXECUTE delete_query('X', 'Y');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Delete on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+              ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+                    Filter: ((NAME = $1) OR (NAME = $2))
+                    Rows Removed by Filter: 1
+deallocate delete_query;
+-- prepared distributed insert/select
+-- we don't support EXPLAIN for prepared insert/selects of other types.
+PREPARE distributed_insert_select AS INSERT INTO simple SELECT * FROM simple WHERE name IN ($1, $2);
+EXPLAIN :default_explain_flags EXECUTE distributed_insert_select('X', 'Y');
+Custom Scan (UXmpp Adaptive)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on SIMPLE_570026 UXMPP_TABLE_ALIAS
+              ->  Seq Scan on SIMPLE_570026 SIMPLE
+                    Filter: ((ID IS NOT NULL) AND (NAME = ANY ('{X,Y}'::TEXT[])))
+EXPLAIN :default_analyze_flags EXECUTE distributed_insert_select('X', 'Y');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on SIMPLE_570026 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              ->  Seq Scan on SIMPLE_570026 SIMPLE (actual rows=xxxx loops=1)
+                    Filter: ((ID IS NOT NULL) AND (NAME = ANY (ARRAY[$1, $2])))
+                    Rows Removed by Filter: 1
+deallocate distributed_insert_select;
+-- prepared cte
+BEGIN;
+PREPARE cte_query AS
+WITH keys AS (
+  SELECT count(*) FROM
+   (SELECT DISTINCT l_orderkey, GREATEST(random(), 2) FROM lineitem_hash_part WHERE l_quantity > $1) t
+),
+series AS (
+  SELECT s FROM generate_series(1, $2) s
+),
+delete_result AS (
+  DELETE FROM lineitem_hash_part WHERE l_quantity < $3 RETURNING *
+)
+SELECT s FROM series;
+EXPLAIN :default_explain_flags EXECUTE cte_query(2, 10, -1);
+Custom Scan (UXmpp Adaptive)
+  ->  Distributed Subplan XXX_1
+        ->  Custom Scan (UXmpp Adaptive)
+              Task Count: 4
+              Tasks Shown: One of 4
+              ->  Task
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Delete on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                          ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART
+                                Filter: (L_QUANTITY < '-1'::NUMERIC)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Function Scan on GENERATE_SERIES S
+EXPLAIN :default_analyze_flags EXECUTE cte_query(2, 10, -1);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  ->  Distributed Subplan XXX_1
+        Intermediate Data Size: 0 bytes
+        Result destination: Send to 0 nodes
+        ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+              Task Count: 4
+              Tuple data received from nodes: 0 bytes
+              Tasks Shown: One of 4
+              ->  Task
+                    Tuple data received from node: 0 bytes
+                    Node: host=localhost port=xxxxx dbname=REGRESSION
+                    ->  Delete on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART (actual rows=xxxx loops=1)
+                          ->  Seq Scan on LINEITEM_HASH_PART_360041 LINEITEM_HASH_PART (actual rows=xxxx loops=1)
+                                Filter: (L_QUANTITY < '-1'::NUMERIC)
+                                Rows Removed by Filter: 2885
+  Task Count: 1
+  Tuple data received from nodes: 40 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 40 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Function Scan on GENERATE_SERIES S (actual rows=xxxx loops=1)
+ROLLBACK;
+-- https://github.com/uxmppdata/uxmpp/issues/2009#issuecomment-653036502
+CREATE TABLE users_table_2 (user_id int primary key, time timestamp, value_1 int, value_2 int, value_3 float, value_4 bigint);
+SELECT create_reference_table('USERS_TABLE_2');
+
+PREPARE p4 (int, int) AS insert into users_table_2 ( value_1, user_id) select value_1, user_id + $2  FROM users_table_2 ON CONFLICT (user_id) DO UPDATE SET value_2 = EXCLUDED.value_1 + $1;
+EXPLAIN :default_explain_flags execute p4(20,20);
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on USERS_TABLE_2_570028 UXMPP_TABLE_ALIAS
+              Conflict Resolution: UPDATE
+              Conflict Arbiter Indexes: USERS_TABLE_2_PKEY_570028
+              ->  Seq Scan on USERS_TABLE_2_570028 USERS_TABLE_2
+EXPLAIN :default_analyze_flags execute p4(20,20);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Insert on USERS_TABLE_2_570028 UXMPP_TABLE_ALIAS (actual rows=xxxx loops=1)
+              Conflict Resolution: UPDATE
+              Conflict Arbiter Indexes: USERS_TABLE_2_PKEY_570028
+              Tuples Inserted: 0
+              Conflicting Tuples: 0
+              ->  Seq Scan on USERS_TABLE_2_570028 USERS_TABLE_2 (actual rows=xxxx loops=1)
+-- simple test to confirm we can fetch long (>4KB) plans
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) SELECT * FROM users_table_2 WHERE value_1::text = '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000X';
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on USERS_TABLE_2_570028 USERS_TABLE_2 (actual rows=xxxx loops=1)
+              Filter: ((VALUE_1)::TEXT = '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000X'::TEXT)
+-- sorted explain analyze output
+CREATE TABLE explain_analyze_execution_time (a int);
+INSERT INTO explain_analyze_execution_time VALUES (2);
+SELECT create_distributed_table('EXPLAIN_ANALYZE_EXECUTION_TIME', 'A');
+
+-- show that we can sort the output wrt execution time
+-- we do the following hack to make the test outputs
+-- be consistent. First, ingest a single row then add
+-- ux_sleep() call on the query. Uxdb will only
+-- sleep for the shard that has the single row, so that
+-- will definitely be slower
+set uxmpp.explain_analyze_sort_method to "TASKID";
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE) select a, CASE WHEN ux_sleep(0.4) IS NULL THEN  'X' END from explain_analyze_execution_time;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on EXPLAIN_ANALYZE_EXECUTION_TIME_570029 EXPLAIN_ANALYZE_EXECUTION_TIME (actual rows=xxxx loops=1)
+set uxmpp.explain_analyze_sort_method to "EXECUTION-TIME";
+EXPLAIN (COSTS FALSE, ANALYZE TRUE, TIMING FALSE, SUMMARY FALSE) select a, CASE WHEN ux_sleep(0.4) IS NULL THEN  'X' END from explain_analyze_execution_time;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 4 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 4 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on EXPLAIN_ANALYZE_EXECUTION_TIME_570030 EXPLAIN_ANALYZE_EXECUTION_TIME (actual rows=xxxx loops=1)
+-- reset back
+reset uxmpp.explain_analyze_sort_method;
+DROP TABLE explain_analyze_execution_time;
+CREATE SCHEMA multi_explain;
+SET search_path TO multi_explain;
+-- test EXPLAIN ANALYZE when original query returns no columns
+CREATE TABLE reference_table(a int);
+SELECT create_reference_table('REFERENCE_TABLE');
+
+INSERT INTO reference_table VALUES (1);
+EXPLAIN :default_analyze_flags SELECT FROM reference_table;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on REFERENCE_TABLE_570031 REFERENCE_TABLE (actual rows=xxxx loops=1)
+CREATE TABLE distributed_table_1(a int, b int);
+SELECT create_distributed_table('DISTRIBUTED_TABLE_1','A');
+
+INSERT INTO distributed_table_1 values (1,1);
+EXPLAIN :default_analyze_flags SELECT row_number() OVER() AS r FROM distributed_table_1;
+WindowAgg (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        Task Count: 2
+        Tasks Shown: One of 2
+        ->  Task
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Seq Scan on DISTRIBUTED_TABLE_1_570032 DISTRIBUTED_TABLE_1 (actual rows=xxxx loops=1)
+CREATE TABLE distributed_table_2(a int, b int);
+SELECT create_distributed_table('DISTRIBUTED_TABLE_2','A');
+
+INSERT INTO distributed_table_2 VALUES (1,1);
+EXPLAIN :default_analyze_flags
+WITH r AS (SELECT row_number() OVER () AS r FROM distributed_table_1)
+SELECT * FROM distributed_table_2
+JOIN r ON (r = distributed_table_2.b)
+LIMIT 3;
+Limit (actual rows=xxxx loops=1)
+  ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+        ->  Distributed Subplan XXX_1
+              Intermediate Data Size: 14 bytes
+              Result destination: Send to 2 nodes
+              ->  WindowAgg (actual rows=xxxx loops=1)
+                    ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+                          Task Count: 2
+                          Tasks Shown: One of 2
+                          ->  Task
+                                Node: host=localhost port=xxxxx dbname=REGRESSION
+                                ->  Seq Scan on DISTRIBUTED_TABLE_1_570032 DISTRIBUTED_TABLE_1 (actual rows=xxxx loops=1)
+        Task Count: 2
+        Tuple data received from nodes: 16 bytes
+        Tasks Shown: One of 2
+        ->  Task
+              Tuple data received from node: 16 bytes
+              Node: host=localhost port=xxxxx dbname=REGRESSION
+              ->  Limit (actual rows=xxxx loops=1)
+                    ->  Nested Loop (actual rows=xxxx loops=1)
+                          Join Filter: (DISTRIBUTED_TABLE_2.B = "intermediate_result".R)
+                          ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+                          ->  Seq Scan on DISTRIBUTED_TABLE_2_570034 DISTRIBUTED_TABLE_2 (actual rows=xxxx loops=1)
+EXPLAIN :default_analyze_flags SELECT FROM (SELECT * FROM reference_table) subquery;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on REFERENCE_TABLE_570031 REFERENCE_TABLE (actual rows=xxxx loops=1)
+PREPARE dummy_prep_stmt(int) AS SELECT FROM distributed_table_1;
+EXPLAIN :default_analyze_flags EXECUTE dummy_prep_stmt(50);
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tasks Shown: One of 2
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on DISTRIBUTED_TABLE_1_570032 DISTRIBUTED_TABLE_1 (actual rows=xxxx loops=1)
+CREATE TYPE multi_explain.int_wrapper_type AS (int_field int);
+CREATE TABLE tbl (a int, b multi_explain.int_wrapper_type);
+SELECT create_distributed_table('TBL', 'A');
+
+EXPLAIN :default_analyze_flags SELECT * FROM tbl;
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 2
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: One of 2
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on TBL_570036 TBL (actual rows=xxxx loops=1)
+PREPARE q1(int_wrapper_type) AS WITH a AS (SELECT * FROM tbl WHERE b = $1 AND a = 1 OFFSET 0) SELECT * FROM a;
+EXPLAIN (COSTS false) EXECUTE q1('(1)');
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on TBL_570036 TBL
+              Filter: ((B = '(1)'::MULTI_EXPLAIN.INT_WRAPPER_TYPE) AND (A = 1))
+EXPLAIN :default_analyze_flags EXECUTE q1('(1)');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  Seq Scan on TBL_570036 TBL (actual rows=xxxx loops=1)
+              Filter: ((B = $1) AND (A = 1))
+PREPARE q2(int_wrapper_type) AS WITH a AS (UPDATE tbl SET b = $1 WHERE a = 1 RETURNING *) SELECT * FROM a;
+EXPLAIN (COSTS false) EXECUTE q2('(1)');
+Custom Scan (UXmpp Adaptive)
+  Task Count: 1
+  Tasks Shown: All
+  ->  Task
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  CTE Scan on A
+              CTE A
+                ->  Update on TBL_570036 TBL
+                      ->  Seq Scan on TBL_570036 TBL
+                            Filter: (A = 1)
+EXPLAIN :default_analyze_flags EXECUTE q2('(1)');
+Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+  Task Count: 1
+  Tuple data received from nodes: 0 bytes
+  Tasks Shown: All
+  ->  Task
+        Tuple data received from node: 0 bytes
+        Node: host=localhost port=xxxxx dbname=REGRESSION
+        ->  CTE Scan on A (actual rows=xxxx loops=1)
+              CTE A
+                ->  Update on TBL_570036 TBL (actual rows=xxxx loops=1)
+                      ->  Seq Scan on TBL_570036 TBL (actual rows=xxxx loops=1)
+                            Filter: (A = 1)
+SET client_min_messages TO ERROR;
+DROP SCHEMA multi_explain CASCADE;

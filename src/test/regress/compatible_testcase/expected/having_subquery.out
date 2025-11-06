@@ -1,0 +1,60 @@
+-- TESTING A HAVING CLAUSE THAT COULD HAVE BEEN A WHERE CLAUSE BETWEEN A DISTRIBUTED TABLE
+-- AND A REFERENCE TABLE. THIS QUERY WAS THE CAUSE FOR INTERMEDIATE RESULTS NOT BEING
+-- AVAILABLE DURING THE REPLACE OF THE PLANNER FOR THE MASTER QUERY WITH THE STANDARD
+-- PLANNER.
+-- SINCE THE HAVING CLAUSE COULD HAVE BEEN A WHERE CLAUSE THE HAVING CLAUSE ON THE GROUPING
+-- ON THE COORDINATOR IS REPLACED WITH A RESULT NODE CONTAINING A ONE-TIME FILTER IF THE
+-- HAVING QUAL (ONE-TIME FILTER WORKS BECAUSE THE QUERY DOESN'T CHANGE WITH THE TUPLES
+-- RETURNED FROM BELOW).
+SELECT COUNT(*),
+       O_ORDERSTATUS
+FROM ORDERS
+GROUP BY 2
+HAVING (
+           SELECT COUNT(*)
+           FROM CUSTOMER
+       ) > 0;
+ COUNT | O_ORDERSTATUS
+---------------------------------------------------------------------
+  1461 | O
+    75 | P
+  1449 | F
+(3 rows)
+
+-- LETS PIN THE PLAN IN THE TEST AS WELL
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*),
+       O_ORDERSTATUS
+FROM ORDERS
+GROUP BY 2
+HAVING (
+           SELECT COUNT(*)
+           FROM CUSTOMER
+       ) > 0;
+                                    QUERY PLAN
+---------------------------------------------------------------------
+ HashAggregate
+   Group Key: REMOTE_SCAN.O_ORDERSTATUS
+   InitPlan 1 (returns $0)
+     ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result"
+   ->  Result
+         One-Time Filter: ($0 > 0)
+         ->  Custom Scan (UXmpp Adaptive)
+               Filter: ($0 > 0)
+               ->  Distributed Subplan XXX_1
+                     ->  Custom Scan (UXmpp Adaptive)
+                           Task Count: 1
+                           Tasks Shown: All
+                           ->  Task
+                                 Node: host=localhost port=xxxxx dbname=REGRESSION
+                                 ->  Aggregate
+                                       ->  Seq Scan on CUSTOMER_360005 CUSTOMER
+               Task Count: 2
+               Tasks Shown: One of 2
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  HashAggregate
+                           Group Key: ORDERS.O_ORDERSTATUS
+                           ->  Seq Scan on ORDERS_360002 ORDERS
+(23 rows)
+

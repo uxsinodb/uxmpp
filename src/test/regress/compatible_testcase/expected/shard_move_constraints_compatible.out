@@ -1,0 +1,483 @@
+CREATE SCHEMA "shard Move Fkeys Indexes";
+SET search_path TO "shard Move Fkeys Indexes";
+SET uxmpp.next_shard_id TO 8970000;
+SET uxmpp.next_placement_id TO 8770000;
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+-- contrib module required to havve GIST exclude constraints
+CREATE EXTENSION btree_gist;
+-- create a non-superuser role
+CREATE ROLE mx_rebalancer_role_ent WITH LOGIN;
+GRANT ALL ON SCHEMA "shard Move Fkeys Indexes" TO mx_rebalancer_role_ent;
+-- connect with this new role
+\c - mx_rebalancer_role_ent - :MASTER_PORT
+SET search_path TO "shard Move Fkeys Indexes";
+SET uxmpp.next_shard_id TO 8970000;
+SET uxmpp.next_placement_id TO 8770000;
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE TABLE sensors(
+measureid         integer,
+eventdatetime     date,
+measure_data      jsonb,
+PRIMARY KEY (measureid, eventdatetime, measure_data))
+PARTITION BY RANGE(eventdatetime);
+CREATE TABLE sensors_old PARTITION OF sensors FOR VALUES FROM ('2000-01-01') TO ('2020-01-01');
+CREATE TABLE sensors_2020_01_01 PARTITION OF sensors FOR VALUES FROM ('2020-01-01') TO ('2020-02-01');
+CREATE TABLE sensors_news PARTITION OF sensors FOR VALUES FROM ('2020-05-01') TO ('2025-01-01');
+CREATE INDEX index_on_parent ON sensors(lower(measureid::text));
+CREATE INDEX index_on_child ON sensors_2020_01_01(lower(measure_data::text));
+CREATE INDEX hash_index ON sensors USING HASH((measure_data->'IsFailed'));
+CREATE INDEX index_with_include ON sensors ((measure_data->'IsFailed')) INCLUDE (measure_data, eventdatetime);
+CREATE STATISTICS s1 (dependencies) ON measureid, eventdatetime FROM sensors;
+CREATE STATISTICS s2 (dependencies) ON measureid, eventdatetime FROM sensors_2020_01_01;
+ALTER INDEX index_on_parent ALTER COLUMN 1 SET STATISTICS 1000;
+ALTER INDEX index_on_child ALTER COLUMN 1 SET STATISTICS 1000;
+CLUSTER sensors_2020_01_01 USING index_on_child;
+SELECT create_distributed_table('SENSORS', 'MEASUREID', colocate_with:='none');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- due to https://github.com/uxmppdata/uxmpp/issues/5121
+\c - uxdb - :MASTER_PORT
+SET search_path TO "shard Move Fkeys Indexes";
+SELECT update_distributed_table_colocation('SENSORS_OLD', 'SENSORS');
+ UPDATE_DISTRIBUTED_TABLE_COLOCATION 
+-------------------------------------
+ 
+(1 row)
+
+SELECT update_distributed_table_colocation('SENSORS_2020_01_01', 'SENSORS');
+ UPDATE_DISTRIBUTED_TABLE_COLOCATION 
+-------------------------------------
+ 
+(1 row)
+
+SELECT update_distributed_table_colocation('SENSORS_NEWS', 'SENSORS');
+ UPDATE_DISTRIBUTED_TABLE_COLOCATION 
+-------------------------------------
+ 
+(1 row)
+
+\c - mx_rebalancer_role_ent - :MASTER_PORT
+SET search_path TO "shard Move Fkeys Indexes";
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.next_shard_id TO 8970016;
+SET uxmpp.next_placement_id TO 8770016;
+-- create a colocated distributed tables and create foreign keys FROM/TO
+-- the partitions
+CREATE TABLE colocated_dist_table (measureid integer PRIMARY KEY);
+SELECT create_distributed_table('COLOCATED_DIST_TABLE', 'MEASUREID', colocate_with:='SENSORS');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CLUSTER colocated_dist_table USING colocated_dist_table_pkey;
+CREATE TABLE colocated_partitioned_table(
+	measureid         integer,
+	eventdatetime     date,
+	PRIMARY KEY (measureid, eventdatetime))
+PARTITION BY RANGE(eventdatetime);
+CREATE TABLE colocated_partitioned_table_2020_01_01 PARTITION OF colocated_partitioned_table FOR VALUES FROM ('2020-01-01') TO ('2020-02-01');
+SELECT create_distributed_table('COLOCATED_PARTITIONED_TABLE', 'MEASUREID', colocate_with:='SENSORS');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CLUSTER colocated_partitioned_table_2020_01_01 USING colocated_partitioned_table_2020_01_01_pkey;
+CREATE TABLE reference_table (measureid integer PRIMARY KEY);
+SELECT create_reference_table('reference_table');
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+-- this table is used to make sure that index backed
+-- replica identites can have clustered indexes
+-- and no index statistics
+CREATE TABLE index_backed_rep_identity(key int NOT NULL);
+CREATE UNIQUE INDEX uqx ON index_backed_rep_identity(key);
+ALTER TABLE index_backed_rep_identity REPLICA IDENTITY USING INDEX uqx;
+CLUSTER index_backed_rep_identity USING uqx;
+SELECT create_distributed_table('INDEX_BACKED_REP_IDENTITY', 'KEY', colocate_with:='SENSORS');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- from parent to regular dist
+ALTER TABLE sensors ADD CONSTRAINT fkey_from_parent_to_dist FOREIGN KEY (measureid) REFERENCES colocated_dist_table(measureid);
+-- from parent to parent
+ALTER TABLE sensors ADD CONSTRAINT fkey_from_parent_to_parent FOREIGN KEY (measureid, eventdatetime) REFERENCES colocated_partitioned_table(measureid, eventdatetime);
+-- from parent to child
+ALTER TABLE sensors ADD CONSTRAINT fkey_from_parent_to_child FOREIGN KEY (measureid, eventdatetime) REFERENCES colocated_partitioned_table_2020_01_01(measureid, eventdatetime);
+-- from parent to reference table
+-- enable this test when https://github.com/uxmppdata/uxmpp-enterprise/issues/284 is fixed
+-- ALTER TABLE sensors ADD CONSTRAINT fkey_from_parent_to_ref FOREIGN KEY (measureid) REFERENCES reference_table(measureid);
+-- from child to regular dist
+ALTER TABLE sensors_2020_01_01 ADD CONSTRAINT fkey_from_child_to_dist FOREIGN KEY (measureid) REFERENCES colocated_dist_table(measureid);
+-- from child to parent
+ALTER TABLE sensors_2020_01_01 ADD CONSTRAINT fkey_from_child_to_parent FOREIGN KEY (measureid,eventdatetime) REFERENCES colocated_partitioned_table(measureid,eventdatetime);
+-- from child to child
+ALTER TABLE sensors_2020_01_01 ADD CONSTRAINT fkey_from_child_to_child FOREIGN KEY (measureid,eventdatetime) REFERENCES colocated_partitioned_table_2020_01_01(measureid,eventdatetime);
+-- from child to reference table
+-- enable this test when https://github.com/uxmppdata/uxmpp-enterprise/issues/284 is fixed
+-- ALTER TABLE sensors_2020_01_01 ADD CONSTRAINT fkey_from_child_to_ref FOREIGN KEY (measureid) REFERENCES reference_table(measureid);
+-- load some data
+INSERT INTO reference_table SELECT i FROM generate_series(0,1000)i;
+INSERT INTO colocated_dist_table SELECT i FROM generate_series(0,1000)i;
+INSERT INTO colocated_partitioned_table SELECT i, '2020-01-05' FROM generate_series(0,1000)i;
+INSERT INTO sensors SELECT i, '2020-01-05', '{}' FROM generate_series(0,1000)i;
+\c - uxdb - :WORKER_1_PORT
+SET search_path TO "shard Move Fkeys Indexes", public, ux_catalog;
+-- show the current state of the constraints
+SELECT "CONSTRAINT", "DEFINITION" FROM table_fkeys WHERE relid='SENSORS_8970000'::regclass ORDER BY 1,2;
+                  CONSTRAINT                  |                                                         DEFINITION                                                         
+----------------------------------------------+----------------------------------------------------------------------------------------------------------------------------
+ FKEY_FROM_PARENT_TO_CHILD_8970000            | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_DIST_8970000             | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_PARENT_TO_PARENT_8970000           | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ SENSORS_8970000_MEASUREID_EVENTDATETIME_FKEY | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+(4 rows)
+
+SELECT "CONSTRAINT", "DEFINITION" FROM table_fkeys WHERE relid='SENSORS_2020_01_01_8970008'::regclass ORDER BY 1,2;
+                       CONSTRAINT                        |                                                         DEFINITION                                                         
+---------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------
+ FKEY_FROM_CHILD_TO_CHILD_8970008                        | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_CHILD_TO_DIST_8970008                         | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_CHILD_TO_PARENT_8970008                       | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_CHILD_8970000                       | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_DIST_8970000                        | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_PARENT_TO_PARENT_8970000                      | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ SENSORS_2020_01_01_8970008_MEASUREID_EVENTDATETIME_FKEY | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+(7 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='SENSORS_8970000' ORDER BY 1,2;
+    TABLENAME    |                                                                                      INDEXDEF                                                                                       
+-----------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ SENSORS_8970000 | CREATE INDEX HASH_INDEX_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING HASH (((MEASURE_DATA -> 'IsFailed'::TEXT)))
+ SENSORS_8970000 | CREATE INDEX INDEX_ON_PARENT_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (LOWER((MEASUREID)::TEXT))
+ SENSORS_8970000 | CREATE INDEX INDEX_WITH_INCLUDE_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (((MEASURE_DATA -> 'IsFailed'::TEXT))) INCLUDE (MEASURE_DATA, EVENTDATETIME)
+ SENSORS_8970000 | CREATE UNIQUE INDEX SENSORS_PKEY_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (MEASUREID, EVENTDATETIME, MEASURE_DATA)
+(4 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='SENSORS_2020_01_01_8970008' ORDER BY 1,2;
+         TABLENAME          |                                                                                                           INDEXDEF                                                                                                            
+----------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ SENSORS_2020_01_01_8970008 | CREATE INDEX INDEX_ON_CHILD_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (LOWER((MEASURE_DATA)::TEXT))
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_EXPR_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING HASH (((MEASURE_DATA -> 'IsFailed'::TEXT)))
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_EXPR_MEASURE_DATA_EVENTDATETIME_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (((MEASURE_DATA -> 'IsFailed'::TEXT))) INCLUDE (MEASURE_DATA, EVENTDATETIME)
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_LOWER_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (LOWER((MEASUREID)::TEXT))
+ SENSORS_2020_01_01_8970008 | CREATE UNIQUE INDEX SENSORS_2020_01_01_PKEY_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (MEASUREID, EVENTDATETIME, MEASURE_DATA)
+(5 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='INDEX_BACKED_REP_IDENTITY_8970029' ORDER BY 1,2;
+             TABLENAME             |                                                     INDEXDEF                                                      
+-----------------------------------+-------------------------------------------------------------------------------------------------------------------
+ INDEX_BACKED_REP_IDENTITY_8970029 | CREATE UNIQUE INDEX UQX_8970029 ON "shard Move Fkeys Indexes".INDEX_BACKED_REP_IDENTITY_8970029 USING BTREE (KEY)
+(1 row)
+
+SELECT indisclustered FROM ux_index where indisclustered AND indrelid = 'INDEX_BACKED_REP_IDENTITY_8970029'::regclass;
+ INDISCLUSTERED 
+----------------
+ t
+(1 row)
+
+SELECT stxname FROM ux_statistic_ext
+WHERE stxnamespace IN (
+	SELECT oid
+	FROM ux_namespace
+	WHERE nspname IN ('shard Move Fkeys Indexes')
+)
+ORDER BY stxname ASC;
+  STXNAME   
+------------
+ S1
+ S1_8970000
+ S1_8970002
+ S2
+ S2_8970008
+ S2_8970010
+(6 rows)
+
+SELECT count(*) FROM ux_index
+WHERE indisclustered
+	and
+indrelid IN
+('SENSORS_2020_01_01_8970008'::regclass, 'COLOCATED_DIST_TABLE_8970016'::regclass, 'COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024'::regclass);
+ COUNT 
+-------
+     3
+(1 row)
+
+\c - - - :MASTER_PORT
+-- make sure that constrainst are moved sanely with logical replication
+SELECT uxmpp_move_shard_placement(8970000, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP 
+---------------------------
+ 
+(1 row)
+
+\c - uxdb - :WORKER_2_PORT
+SET search_path TO "shard Move Fkeys Indexes", public, ux_catalog;
+SELECT "CONSTRAINT", "DEFINITION" FROM table_fkeys WHERE relid='SENSORS_8970000'::regclass ORDER BY 1,2;
+                  CONSTRAINT                  |                                                         DEFINITION                                                         
+----------------------------------------------+----------------------------------------------------------------------------------------------------------------------------
+ FKEY_FROM_PARENT_TO_CHILD_8970000            | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_DIST_8970000             | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_PARENT_TO_PARENT_8970000           | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ SENSORS_8970000_MEASUREID_EVENTDATETIME_FKEY | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+(4 rows)
+
+SELECT "CONSTRAINT", "DEFINITION" FROM table_fkeys WHERE relid='SENSORS_2020_01_01_8970008'::regclass ORDER BY 1,2;
+                       CONSTRAINT                        |                                                         DEFINITION                                                         
+---------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------
+ FKEY_FROM_CHILD_TO_CHILD_8970008                        | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_CHILD_TO_DIST_8970008                         | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_CHILD_TO_PARENT_8970008                       | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_CHILD_8970000                       | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+ FKEY_FROM_PARENT_TO_DIST_8970000                        | FOREIGN KEY (MEASUREID) REFERENCES COLOCATED_DIST_TABLE_8970016(MEASUREID)
+ FKEY_FROM_PARENT_TO_PARENT_8970000                      | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_8970020(EVENTDATETIME, MEASUREID)
+ SENSORS_2020_01_01_8970008_MEASUREID_EVENTDATETIME_FKEY | FOREIGN KEY (EVENTDATETIME, MEASUREID) REFERENCES COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024(EVENTDATETIME, MEASUREID)
+(7 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='SENSORS_8970000' ORDER BY 1,2;
+    TABLENAME    |                                                                                      INDEXDEF                                                                                       
+-----------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ SENSORS_8970000 | CREATE INDEX HASH_INDEX_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING HASH (((MEASURE_DATA -> 'IsFailed'::TEXT)))
+ SENSORS_8970000 | CREATE INDEX INDEX_ON_PARENT_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (LOWER((MEASUREID)::TEXT))
+ SENSORS_8970000 | CREATE INDEX INDEX_WITH_INCLUDE_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (((MEASURE_DATA -> 'IsFailed'::TEXT))) INCLUDE (MEASURE_DATA, EVENTDATETIME)
+ SENSORS_8970000 | CREATE UNIQUE INDEX SENSORS_PKEY_8970000 ON ONLY "shard Move Fkeys Indexes".SENSORS_8970000 USING BTREE (MEASUREID, EVENTDATETIME, MEASURE_DATA)
+(4 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='SENSORS_2020_01_01_8970008' ORDER BY 1,2;
+         TABLENAME          |                                                                                                           INDEXDEF                                                                                                            
+----------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ SENSORS_2020_01_01_8970008 | CREATE INDEX INDEX_ON_CHILD_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (LOWER((MEASURE_DATA)::TEXT))
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_EXPR_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING HASH (((MEASURE_DATA -> 'IsFailed'::TEXT)))
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_EXPR_MEASURE_DATA_EVENTDATETIME_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (((MEASURE_DATA -> 'IsFailed'::TEXT))) INCLUDE (MEASURE_DATA, EVENTDATETIME)
+ SENSORS_2020_01_01_8970008 | CREATE INDEX SENSORS_2020_01_01_LOWER_IDX_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (LOWER((MEASUREID)::TEXT))
+ SENSORS_2020_01_01_8970008 | CREATE UNIQUE INDEX SENSORS_2020_01_01_PKEY_8970008 ON "shard Move Fkeys Indexes".SENSORS_2020_01_01_8970008 USING BTREE (MEASUREID, EVENTDATETIME, MEASURE_DATA)
+(5 rows)
+
+SELECT TABLENAME, INDEXDEF FROM ux_indexes WHERE tablename ='INDEX_BACKED_REP_IDENTITY_8970029' ORDER BY 1,2;
+             TABLENAME             |                                                     INDEXDEF                                                      
+-----------------------------------+-------------------------------------------------------------------------------------------------------------------
+ INDEX_BACKED_REP_IDENTITY_8970029 | CREATE UNIQUE INDEX UQX_8970029 ON "shard Move Fkeys Indexes".INDEX_BACKED_REP_IDENTITY_8970029 USING BTREE (KEY)
+(1 row)
+
+SELECT indisclustered FROM ux_index where indisclustered AND indrelid = 'INDEX_BACKED_REP_IDENTITY_8970029'::regclass;
+ INDISCLUSTERED 
+----------------
+ t
+(1 row)
+
+SELECT stxname FROM ux_statistic_ext
+WHERE stxnamespace IN (
+	SELECT oid
+	FROM ux_namespace
+	WHERE nspname IN ('shard Move Fkeys Indexes')
+)
+ORDER BY stxname ASC;
+  STXNAME   
+------------
+ S1
+ S1_8970000
+ S1_8970001
+ S1_8970003
+ S2
+ S2_8970008
+ S2_8970009
+ S2_8970011
+(8 rows)
+
+SELECT count(*) FROM ux_index
+WHERE indisclustered
+	and
+indrelid IN
+('SENSORS_2020_01_01_8970008'::regclass, 'COLOCATED_DIST_TABLE_8970016'::regclass, 'COLOCATED_PARTITIONED_TABLE_2020_01_01_8970024'::regclass);
+ COUNT 
+-------
+     3
+(1 row)
+
+\c - mx_rebalancer_role_ent - :MASTER_PORT
+-- verify that the data is consistent
+SET search_path TO "shard Move Fkeys Indexes";
+SELECT count(*) FROM reference_table;
+ COUNT 
+-------
+  1001
+(1 row)
+
+SELECT count(*) FROM colocated_partitioned_table;
+ COUNT 
+-------
+  1001
+(1 row)
+
+SELECT count(*) FROM colocated_dist_table;
+ COUNT 
+-------
+  1001
+(1 row)
+
+SELECT count(*) FROM sensors;
+ COUNT 
+-------
+  1001
+(1 row)
+
+-- we should be able to change/drop constraints
+ALTER INDEX index_on_parent RENAME TO index_on_parent_renamed;
+ALTER INDEX index_on_child RENAME TO index_on_child_renamed;
+ALTER INDEX index_on_parent_renamed ALTER COLUMN 1 SET STATISTICS 200;
+ALTER INDEX index_on_child_renamed ALTER COLUMN 1 SET STATISTICS 200;
+DROP STATISTICS s1,s2;
+DROP INDEX index_on_parent_renamed;
+DROP INDEX index_on_child_renamed;
+ALTER TABLE sensors DROP CONSTRAINT fkey_from_parent_to_dist;
+ALTER TABLE sensors DROP CONSTRAINT fkey_from_parent_to_parent;
+ALTER TABLE sensors DROP CONSTRAINT fkey_from_parent_to_child;
+ALTER TABLE sensors_2020_01_01 DROP CONSTRAINT fkey_from_child_to_dist;
+ALTER TABLE sensors_2020_01_01 DROP CONSTRAINT fkey_from_child_to_parent;
+ALTER TABLE sensors_2020_01_01 DROP CONSTRAINT fkey_from_child_to_child;
+-- another test with multiple constraints backed by indexes
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+create table multiple_unique_keys(
+	key int primary key, a int, b int, c int, d int, e int, f int, g int, h int, i int,
+	UNIQUE(key,a), UNIQUE(key,b),UNIQUE(key,c),UNIQUE(key,d),UNIQUE(key,e),UNIQUE(key,f),UNIQUE(key,g),UNIQUE(key,h),
+	UNIQUE(key,i),UNIQUE(key,a,b),UNIQUE(key,a,c),UNIQUE(key,a,d),UNIQUE(key,a,e),UNIQUE(key,a,f),UNIQUE(key,a,h),
+	UNIQUE(key,a,h),
+	EXCLUDE USING gist (a WITH =, key WITH =),
+	EXCLUDE USING gist (b WITH =, key WITH =),
+	EXCLUDE USING gist (c WITH =, key WITH =),
+	EXCLUDE USING gist (d WITH =, key WITH =),
+	EXCLUDE USING gist (e WITH =, key WITH =),
+	EXCLUDE USING gist (f WITH =, key WITH =),
+	EXCLUDE USING gist (g WITH =, key WITH =),
+	EXCLUDE USING gist (h WITH =, key WITH =),
+	EXCLUDE USING gist (i WITH =, key WITH =)
+);
+CREATE UNIQUE INDEX i1 ON multiple_unique_keys(key);
+CREATE UNIQUE INDEX i2 ON multiple_unique_keys(key,b);
+CREATE UNIQUE INDEX i3 ON multiple_unique_keys(key,c);
+CREATE UNIQUE INDEX i4 ON multiple_unique_keys(key,d);
+CREATE UNIQUE INDEX i5 ON multiple_unique_keys(key,a);
+CREATE UNIQUE INDEX i6 ON multiple_unique_keys(key,a);
+CREATE UNIQUE INDEX i7 ON multiple_unique_keys(key,a);
+CREATE UNIQUE INDEX i8 ON multiple_unique_keys(key,a);
+CREATE UNIQUE INDEX i9 ON multiple_unique_keys(key,a);
+CREATE UNIQUE INDEX i10 ON multiple_unique_keys(key,b,c);
+CREATE INDEX ii1 ON multiple_unique_keys(a);
+CREATE INDEX ii2 ON multiple_unique_keys(b);
+CREATE INDEX ii3 ON multiple_unique_keys(c);
+CREATE INDEX ii4 ON multiple_unique_keys(d);
+CREATE INDEX ii5 ON multiple_unique_keys(e);
+CREATE INDEX ii6 ON multiple_unique_keys(f);
+CREATE INDEX ii7 ON multiple_unique_keys(g);
+CREATE INDEX ii8 ON multiple_unique_keys(h);
+CREATE INDEX ii9 ON multiple_unique_keys(i);
+CREATE INDEX ii10 ON multiple_unique_keys(a,b,c);
+-- distribute table and load some data
+SELECT create_distributed_table('MULTIPLE_UNIQUE_KEYS', 'KEY', colocate_with:='SENSORS');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO multiple_unique_keys SELECT i,i,i,i,i,i,i,i,i FROM generate_series(0,1000)i;
+SELECT nodeid AS worker_1_node FROM ux_dist_node WHERE nodeport=:WORKER_1_PORT \gset
+SELECT nodeid AS worker_2_node FROM ux_dist_node WHERE nodeport=:WORKER_2_PORT \gset
+-- make sure that both online and offline rebalance operations succeed
+SELECT uxmpp_move_shard_placement(8970000, :WORKER_2_NODE, :WORKER_1_NODE, 'FORCE_LOGICAL');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+SELECT uxmpp_move_shard_placement(8970000, :WORKER_1_NODE, :WORKER_2_NODE, 'BLOCK_WRITES');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+-- even on another schema
+SET search_path TO public;
+SELECT uxmpp_move_shard_placement(8970000, :WORKER_2_NODE, :WORKER_1_NODE, 'FORCE_LOGICAL');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+SELECT uxmpp_move_shard_placement(8970000, :WORKER_1_NODE, :WORKER_2_NODE, 'BLOCK_WRITES');
+ UXMPP_MOVE_SHARD_PLACEMENT 
+----------------------------
+ 
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP 
+---------------------------
+ 
+(1 row)
+
+\c - uxdb - :MASTER_PORT
+-- create a fake cleanup record
+INSERT INTO ux_dist_cleanup
+    SELECT nextval('ux_dist_cleanup_recordid_seq'), 0, 1, shard_name(logicalrelid, shardid) AS object_name, -13 AS node_group_id, 0
+        FROM ux_dist_shard WHERE shardid = 8970000;
+-- make sure we error out if there's a cleanup record for the shard to be moved
+SELECT uxmpp_move_shard_placement(8970000, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+ERROR:  shard move failed as the orphaned shard "shard Move Fkeys Indexes".SENSORS_8970000 leftover from the previous move could not be cleaned up
+-- delete the fake record
+DELETE FROM ux_dist_cleanup WHERE node_group_id = -13;
+-- stop and re-sync the metadata to make sure all works fine
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+NOTICE:  dropping metadata on the node (localhost,57637)
+ STOP_METADATA_SYNC_TO_NODE 
+----------------------------
+ 
+(1 row)
+
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_2_PORT);
+NOTICE:  dropping metadata on the node (localhost,57638)
+ STOP_METADATA_SYNC_TO_NODE 
+----------------------------
+ 
+(1 row)
+
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ START_METADATA_SYNC_TO_NODE 
+-----------------------------
+ 
+(1 row)
+
+SELECT start_metadata_sync_to_node('localhost', :WORKER_2_PORT);
+ START_METADATA_SYNC_TO_NODE 
+-----------------------------
+ 
+(1 row)
+
+DROP SCHEMA "shard Move Fkeys Indexes" CASCADE;
+NOTICE:  drop cascades to 7 other objects
+DETAIL:  drop cascades to extension BTREE_GIST
+drop cascades to table "shard Move Fkeys Indexes".SENSORS
+drop cascades to table "shard Move Fkeys Indexes".COLOCATED_DIST_TABLE
+drop cascades to table "shard Move Fkeys Indexes".COLOCATED_PARTITIONED_TABLE
+drop cascades to table "shard Move Fkeys Indexes".REFERENCE_TABLE
+drop cascades to table "shard Move Fkeys Indexes".INDEX_BACKED_REP_IDENTITY
+drop cascades to table "shard Move Fkeys Indexes".MULTIPLE_UNIQUE_KEYS
+DROP ROLE mx_rebalancer_role_ent;

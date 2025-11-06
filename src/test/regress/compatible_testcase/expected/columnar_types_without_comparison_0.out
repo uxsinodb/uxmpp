@@ -1,0 +1,159 @@
+--
+-- TESTING DATA TYPES WITHOUT COMPARISON OPERATORS
+-- IF A DATA TYPE DOESN'T HAVE COMPARISON OPERATORS, WE SHOULD STORE NULL FOR MIN/MAX VALUES
+-- VERIFY THAT (1) MIN/MAX ENTRIES IN COLUMNAR.CHUNK IS NULL AS EXPECTED
+-- (2) WE CAN RUN QUERIES WHICH HAS EQUALITY CONDITIONS IN WHERE CLAUSE FOR THAT COLUMN WITH CORRECT RESULTS
+--
+-- VARCHAR
+CREATE TABLE TEST_VARCHAR (A VARCHAR) USING COLUMNAR;
+INSERT INTO TEST_VARCHAR VALUES ('HELLO');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_VARCHAR WHERE A = 'HELLO';
+   A
+---------------------------------------------------------------------
+ HELLO
+(1 row)
+
+DROP TABLE TEST_VARCHAR;
+-- CIDR
+CREATE TABLE TEST_CIDR (A CIDR) USING COLUMNAR;
+INSERT INTO TEST_CIDR VALUES ('192.168.100.128/25');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_CIDR WHERE A = '192.168.100.128/25';
+         A
+---------------------------------------------------------------------
+ 192.168.100.128/25
+(1 row)
+
+DROP TABLE TEST_CIDR;
+-- JSON
+CREATE TABLE TEST_JSON (A JSON) USING COLUMNAR;
+INSERT INTO TEST_JSON VALUES ('5'::JSON);
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_JSON WHERE A::TEXT = '5'::JSON::TEXT;
+ A
+---------------------------------------------------------------------
+ 5
+(1 row)
+
+DROP TABLE TEST_JSON;
+-- LINE
+CREATE TABLE TEST_LINE (A LINE) USING COLUMNAR;
+INSERT INTO TEST_LINE VALUES ('{1, 2, 3}');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_LINE WHERE A = '{1, 2, 3}';
+    A
+---------------------------------------------------------------------
+ {1,2,3}
+(1 row)
+
+DROP TABLE TEST_LINE;
+-- LSEG
+CREATE TABLE TEST_LSEG (A LSEG) USING COLUMNAR;
+INSERT INTO TEST_LSEG VALUES ('( 1 , 2 ) , ( 3 , 4 )');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+              |
+(1 row)
+
+SELECT * FROM TEST_LSEG WHERE A = '( 1 , 2 ) , ( 3 , 4 )';
+       A
+---------------------------------------------------------------------
+ [(1,2),(3,4)]
+(1 row)
+
+DROP TABLE TEST_LSEG;
+-- PATH
+CREATE TABLE TEST_PATH (A PATH) USING COLUMNAR;
+INSERT INTO TEST_PATH VALUES ('( 1 , 2 ) , ( 3 , 4 ) , ( 5 , 6 )');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_PATH WHERE A = '( 1 , 2 ) , ( 3 , 4 ) , ( 5 , 6 )';
+          A
+---------------------------------------------------------------------
+ ((1,2),(3,4),(5,6))
+(1 row)
+
+DROP TABLE TEST_PATH;
+-- TXID_SNAPSHOT
+CREATE TABLE TEST_TXID_SNAPSHOT (A TXID_SNAPSHOT) USING COLUMNAR;
+INSERT INTO TEST_TXID_SNAPSHOT VALUES ('10:20:10,14,15');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_TXID_SNAPSHOT WHERE A::TEXT = '10:20:10,14,15'::TXID_SNAPSHOT::TEXT;
+       A
+---------------------------------------------------------------------
+ 10:20:10,14,15
+(1 row)
+
+DROP TABLE TEST_TXID_SNAPSHOT;
+-- XML
+CREATE TABLE TEST_XML (A XML) USING COLUMNAR;
+INSERT INTO TEST_XML VALUES ('<FOO>BAR</FOO>'::XML);
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_XML WHERE A::TEXT = '<FOO>BAR</FOO>'::XML::TEXT;
+       A
+---------------------------------------------------------------------
+ <FOO>BAR</FOO>
+(1 row)
+
+DROP TABLE TEST_XML;
+-- USER DEFINED
+CREATE TYPE USER_DEFINED_COLOR AS ENUM ('RED', 'ORANGE', 'YELLOW',
+                                             'GREEN', 'BLUE', 'PURPLE');
+CREATE TABLE TEST_USER_DEFINED_COLOR (A USER_DEFINED_COLOR) USING COLUMNAR;
+INSERT INTO TEST_USER_DEFINED_COLOR VALUES ('RED');
+SELECT MINIMUM_VALUE, MAXIMUM_VALUE FROM COLUMNAR.CHUNK;
+ MINIMUM_VALUE | MAXIMUM_VALUE
+---------------------------------------------------------------------
+               |
+(1 row)
+
+SELECT * FROM TEST_USER_DEFINED_COLOR WHERE A = 'RED';
+  A
+---------------------------------------------------------------------
+ RED
+(1 row)
+
+DROP TABLE TEST_USER_DEFINED_COLOR;
+DROP TYPE USER_DEFINED_COLOR;
+SHOW SERVER_VERSION \gset
+SELECT SUBSTRING(:'server_version', '\D+')::INT > 12 AS SERVER_VERSION_ABOVE_TWELVE
+\gset
+\if :SERVER_VERSION_ABOVE_TWELVE
+\else
+\q

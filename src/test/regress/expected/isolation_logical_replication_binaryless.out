@@ -1,0 +1,48 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s3-acquire-advisory-lock s1-move-placement s2-insert s3-release-advisory-lock s1-select
+step s3-acquire-advisory-lock:
+    SELECT ux_advisory_lock(44000, 55152);
+
+ux_advisory_lock
+---------------------------------------------------------------------
+
+(1 row)
+
+step s1-move-placement:
+ SELECT uxmpp_move_shard_placement(45076800, 'localhost', 57637, 'localhost', 57638, shard_transfer_mode:='force_logical');
+ <waiting ...>
+step s2-insert: 
+ INSERT INTO t_nonbinary (SELECT i, 'user uxdb=r/uxdb' FROM generate_series(6, 10) i);
+
+step s3-release-advisory-lock:
+    SELECT ux_advisory_unlock(44000, 55152);
+
+ux_advisory_unlock
+---------------------------------------------------------------------
+t
+(1 row)
+
+step s1-move-placement: <... completed>
+uxmpp_move_shard_placement
+---------------------------------------------------------------------
+
+(1 row)
+
+step s1-select:
+  SELECT * FROM t_nonbinary order by id;
+
+id|nonbinary
+---------------------------------------------------------------------
+ 1|uxdb=r/uxdb
+ 2|uxdb=r/uxdb
+ 3|uxdb=r/uxdb
+ 4|uxdb=r/uxdb
+ 5|uxdb=r/uxdb
+ 6|uxdb=r/uxdb
+ 7|uxdb=r/uxdb
+ 8|uxdb=r/uxdb
+ 9|uxdb=r/uxdb
+10|uxdb=r/uxdb
+(10 rows)
+

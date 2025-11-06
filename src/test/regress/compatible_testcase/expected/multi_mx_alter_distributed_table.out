@@ -1,0 +1,476 @@
+CREATE SCHEMA mx_alter_distributed_table;
+SET search_path TO mx_alter_distributed_table;
+SET uxmpp.shard_replication_factor TO 1;
+ALTER SEQUENCE ux_catalog.ux_dist_colocationid_seq RESTART 1410000;
+-- test alter_distributed_table UDF
+CREATE TABLE adt_table (a INT, b INT);
+CREATE TABLE adt_col (a INT UNIQUE, b INT);
+CREATE TABLE adt_ref (a INT REFERENCES adt_col(a));
+SELECT create_distributed_table('ADT_TABLE', 'A', COLOCATE_WITH:='NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('ADT_COL', 'A', COLOCATE_WITH:='ADT_TABLE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT create_distributed_table('ADT_REF', 'A', COLOCATE_WITH:='ADT_TABLE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO adt_table VALUES (1, 2), (3, 4), (5, 6);
+INSERT INTO adt_col VALUES (3, 4), (5, 6), (7, 8);
+INSERT INTO adt_ref VALUES (3), (5);
+SELECT table_name, uxmpp_table_type, distribution_column, shard_count FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%';
+ TABLE_NAME | UXMPP_TABLE_TYPE | DISTRIBUTION_COLUMN | SHARD_COUNT
+---------------------------------------------------------------------
+ ADT_COL    | DISTRIBUTED      | A                   |           4
+ ADT_REF    | DISTRIBUTED      | A                   |           4
+ ADT_TABLE  | DISTRIBUTED      | A                   |           4
+(3 rows)
+
+SELECT STRING_AGG(table_name::text, ', ' ORDER BY 1) AS "Colocation Groups" FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%' GROUP BY colocation_id ORDER BY 1;
+      Colocation Groups
+---------------------------------------------------------------------
+ ADT_COL, ADT_REF, ADT_TABLE
+(1 row)
+
+SELECT conrelid::regclass::text AS "Referencing Table", ux_get_constraintdef(oid, true) AS "Definition" FROM  ux_constraint
+    WHERE (conrelid::regclass::text = 'ADT_COL' OR confrelid::regclass::text = 'ADT_COL') ORDER BY 1;
+ Referencing Table |              Definition
+---------------------------------------------------------------------
+ ADT_COL           | UNIQUE (A) ENABLE VALIDATE
+ ADT_REF           | FOREIGN KEY (A) REFERENCES ADT_COL(A)
+(2 rows)
+
+SET client_min_messages TO WARNING;
+SELECT alter_distributed_table('ADT_TABLE', SHARD_COUNT:=6, CASCADE_TO_COLOCATED:=TRUE);
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEFAULT;
+SELECT table_name, uxmpp_table_type, distribution_column, shard_count FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%';
+ TABLE_NAME | UXMPP_TABLE_TYPE | DISTRIBUTION_COLUMN | SHARD_COUNT
+---------------------------------------------------------------------
+ ADT_COL    | DISTRIBUTED      | A                   |           6
+ ADT_REF    | DISTRIBUTED      | A                   |           6
+ ADT_TABLE  | DISTRIBUTED      | A                   |           6
+(3 rows)
+
+SELECT STRING_AGG(table_name::text, ', ' ORDER BY 1) AS "Colocation Groups" FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%' GROUP BY colocation_id ORDER BY 1;
+      Colocation Groups
+---------------------------------------------------------------------
+ ADT_COL, ADT_REF, ADT_TABLE
+(1 row)
+
+SELECT conrelid::regclass::text AS "Referencing Table", ux_get_constraintdef(oid, true) AS "Definition" FROM  ux_constraint
+    WHERE (conrelid::regclass::text = 'ADT_COL' OR confrelid::regclass::text = 'ADT_COL') ORDER BY 1;
+ Referencing Table |              Definition
+---------------------------------------------------------------------
+ ADT_COL           | UNIQUE (A) ENABLE VALIDATE
+ ADT_REF           | FOREIGN KEY (A) REFERENCES ADT_COL(A)
+(2 rows)
+
+SELECT alter_distributed_table('ADT_TABLE', DISTRIBUTION_COLUMN:='B', COLOCATE_WITH:='none');
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT table_name, uxmpp_table_type, distribution_column, shard_count FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%';
+ TABLE_NAME | UXMPP_TABLE_TYPE | DISTRIBUTION_COLUMN | SHARD_COUNT
+---------------------------------------------------------------------
+ ADT_COL    | DISTRIBUTED      | A                   |           6
+ ADT_REF    | DISTRIBUTED      | A                   |           6
+ ADT_TABLE  | DISTRIBUTED      | B                   |           6
+(3 rows)
+
+SELECT STRING_AGG(table_name::text, ', ' ORDER BY 1) AS "Colocation Groups" FROM public.uxmpp_tables WHERE table_name::text LIKE 'ADT%' GROUP BY colocation_id ORDER BY 1;
+ Colocation Groups
+---------------------------------------------------------------------
+ ADT_COL, ADT_REF
+ ADT_TABLE
+(2 rows)
+
+SELECT conrelid::regclass::text AS "Referencing Table", ux_get_constraintdef(oid, true) AS "Definition" FROM  ux_constraint
+    WHERE (conrelid::regclass::text = 'ADT_COL' OR confrelid::regclass::text = 'ADT_COL') ORDER BY 1;
+ Referencing Table |              Definition
+---------------------------------------------------------------------
+ ADT_COL           | UNIQUE (A) ENABLE VALIDATE
+ ADT_REF           | FOREIGN KEY (A) REFERENCES ADT_COL(A)
+(2 rows)
+
+SELECT * FROM adt_table ORDER BY 1;
+ A | B
+---------------------------------------------------------------------
+ 1 | 2
+ 3 | 4
+ 5 | 6
+(3 rows)
+
+SELECT * FROM adt_col ORDER BY 1;
+ A | B
+---------------------------------------------------------------------
+ 3 | 4
+ 5 | 6
+ 7 | 8
+(3 rows)
+
+SELECT * FROM adt_ref ORDER BY 1;
+ A
+---------------------------------------------------------------------
+ 3
+ 5
+(2 rows)
+
+BEGIN;
+INSERT INTO adt_table SELECT x, x+1 FROM generate_series(1, 1000) x;
+SELECT alter_distributed_table('ADT_TABLE', distribution_column:='A');
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.ADT_TABLE
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT COUNT(*) FROM adt_table;
+ COUNT
+---------------------------------------------------------------------
+  1003
+(1 row)
+
+END;
+SELECT table_name, uxmpp_table_type, distribution_column, shard_count FROM public.uxmpp_tables WHERE table_name::text = 'ADT_TABLE';
+ TABLE_NAME | UXMPP_TABLE_TYPE | DISTRIBUTION_COLUMN | SHARD_COUNT
+---------------------------------------------------------------------
+ ADT_TABLE  | DISTRIBUTED      | A                   |           6
+(1 row)
+
+-- test procedure colocation is preserved with alter_distributed_table
+CREATE TABLE test_proc_colocation_0 (a float8);
+SELECT create_distributed_table('TEST_PROC_COLOCATION_0', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE OR REPLACE procedure proc_0(dist_key float8)
+LANGUAGE pluxsql
+AS $$
+DECLARE
+    res INT := 0;
+BEGIN
+    INSERT INTO mx_alter_distributed_table.test_proc_colocation_0 VALUES (dist_key);
+    SELECT count(*) INTO res FROM mx_alter_distributed_table.test_proc_colocation_0;
+    RAISE NOTICE 'Res: %', res;
+    COMMIT;
+END;$$;
+SELECT create_distributed_function('proc_0(float8)', 'DIST_KEY', 'TEST_PROC_COLOCATION_0' );
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410002
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0');
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410002
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 1
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+-- shardCount is not null && list_length(colocatedTableList) = 1
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 8);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 2
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410003
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0');
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410003
+(1 row)
+
+-- colocatewith is not null && list_length(colocatedTableList) = 1
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 4);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE test_proc_colocation_1 (a float8);
+SELECT create_distributed_table('TEST_PROC_COLOCATION_1', 'A', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', COLOCATE_WITH := 'TEST_PROC_COLOCATION_1');
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 3
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410005
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0');
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410005
+(1 row)
+
+-- shardCount is not null && cascade_to_colocated is true
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 8, cascade_to_colocated := true);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 4
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410006
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0');
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410006
+(1 row)
+
+-- colocatewith is not null && cascade_to_colocated is true
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 4, cascade_to_colocated := true);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE test_proc_colocation_2 (a float8);
+SELECT create_distributed_table('TEST_PROC_COLOCATION_2', 'A', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', COLOCATE_WITH := 'TEST_PROC_COLOCATION_2', cascade_to_colocated := true);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 5
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410008
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0');
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410008
+(1 row)
+
+-- try a case with more than one procedure
+CREATE OR REPLACE procedure proc_1(dist_key float8)
+LANGUAGE pluxsql
+AS $$
+DECLARE
+    res INT := 0;
+BEGIN
+    INSERT INTO mx_alter_distributed_table.test_proc_colocation_0 VALUES (dist_key);
+    SELECT count(*) INTO res FROM mx_alter_distributed_table.test_proc_colocation_0;
+    RAISE NOTICE 'Res: %', res;
+    COMMIT;
+END;$$;
+SELECT create_distributed_function('proc_1(float8)', 'DIST_KEY', 'TEST_PROC_COLOCATION_0' );
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410008
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0', 'PROC_1') ORDER BY proname;
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410008
+ PROC_1  |      1410008
+(2 rows)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 6
+DETAIL:  from localhost:xxxxx
+CALL proc_1(2.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 7
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 8, cascade_to_colocated := true);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_2
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_2
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_2
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_2
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_1
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEBUG1;
+CALL proc_0(1.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 8
+DETAIL:  from localhost:xxxxx
+CALL proc_1(2.0);
+DEBUG:  pushing down the procedure
+NOTICE:  Res: 9
+DETAIL:  from localhost:xxxxx
+RESET client_min_messages;
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410009
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0', 'PROC_1') ORDER BY proname;
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410009
+ PROC_1  |      1410009
+(2 rows)
+
+-- case which shouldn't preserve colocation for now
+-- shardCount is not null && cascade_to_colocated is false
+SELECT alter_distributed_table('TEST_PROC_COLOCATION_0', shard_count:= 18, cascade_to_colocated := false);
+NOTICE:  creating a new table for MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  moving the data of MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  dropping the old MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+NOTICE:  renaming the new table to MX_ALTER_DISTRIBUTED_TABLE.TEST_PROC_COLOCATION_0
+ ALTER_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT logicalrelid, colocationid FROM ux_dist_partition WHERE logicalrelid::regclass::text IN ('TEST_PROC_COLOCATION_0');
+      LOGICALRELID      | COLOCATIONID
+---------------------------------------------------------------------
+ TEST_PROC_COLOCATION_0 |      1410010
+(1 row)
+
+SELECT proname, colocationid FROM ux_proc JOIN ux_catalog.ux_dist_object ON ux_proc.oid = ux_catalog.ux_dist_object.objid WHERE proname IN ('PROC_0', 'PROC_1') ORDER BY proname;
+ PRONAME | COLOCATIONID
+---------------------------------------------------------------------
+ PROC_0  |      1410009
+ PROC_1  |      1410009
+(2 rows)
+
+SET client_min_messages TO WARNING;
+DROP SCHEMA mx_alter_distributed_table CASCADE;

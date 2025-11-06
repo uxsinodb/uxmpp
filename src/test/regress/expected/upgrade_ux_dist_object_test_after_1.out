@@ -1,0 +1,51 @@
+-- run this test only when old uxmpp version is earlier than 10.0
+\set upgrade_test_old_uxmpp_version `echo "$UXMPP_OLD_VERSION"`
+SELECT substring(:'upgrade_test_old_uxmpp_version', 'v(\d+)\.\d+\.\d+')::int < 10
+AS upgrade_test_old_uxmpp_version_lt_10_0;
+ upgrade_test_old_uxmpp_version_lt_10_0
+---------------------------------------------------------------------
+ t
+(1 row)
+
+\gset
+\if :upgrade_test_old_uxmpp_version_lt_10_0
+\else
+\q
+\endif
+-- drop objects from previous test (uprade_basic_after.sql) for a clean test
+-- drop upgrade_basic schema and switch back to public schema
+SET search_path to public;
+DROP SCHEMA upgrade_basic CASCADE;
+NOTICE:  drop cascades to 7 other objects
+DETAIL:  drop cascades to table upgrade_basic.t
+drop cascades to table upgrade_basic.tp
+drop cascades to table upgrade_basic.t_ab
+drop cascades to table upgrade_basic.t2
+drop cascades to table upgrade_basic.r
+drop cascades to table upgrade_basic.tr
+drop cascades to table upgrade_basic.t_range
+-- as we updated uxmpp to available version,
+--   "isn" extension
+--   "new_schema" schema
+--   "public" schema
+--   "fooschema" schema
+--   "footype" type (under schema 'fooschema')
+ -- will now be marked as distributed
+ -- but,
+ --   "seg" extension
+ -- will not be marked as distributed
+-- see underlying objects
+SELECT i.* FROM ux_catalog.ux_dist_object, ux_identify_object_as_address(classid, objid, objsubid) i ORDER BY 1, 2, 3;
+      type      | object_names | object_args
+---------------------------------------------------------------------
+  database                  | {uxdb}                                               | {}
+  role                      | {uxdb}                                               | {}
+  schema                    | {fooschema}                                              | {}
+  schema                    | {new_schema}                                             | {}
+  schema                    | {public}                                                 | {}
+  table                     | {fooschema,footable}                                     | {}
+  table                     | {new_schema,another_dist_table}                          | {}
+  table                     | {public,dist_table}                                      | {}
+  type                      | {fooschema.footype}                                      | {}
+ (9 rows)
+

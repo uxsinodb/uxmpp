@@ -1,0 +1,133 @@
+SET UXMPP.NEXT_SHARD_ID TO 20080000;
+CREATE SCHEMA ANONYMOUS_COLUMNS;
+SET SEARCH_PATH TO ANONYMOUS_COLUMNS;
+CREATE TABLE T0 (A INT PRIMARY KEY, B INT, "?COLUMN?" TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('T0', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO T0 VALUES (1, 2, 'HELLO'), (2, 4, 'WORLD');
+SELECT "?COLUMN?" FROM T0 ORDER BY 1;
+ ?COLUMN?
+---------------------------------------------------------------------
+ HELLO
+ WORLD
+(2 rows)
+
+WITH A AS (SELECT * FROM T0) SELECT "?COLUMN?" FROM A ORDER BY 1;
+ ?COLUMN?
+---------------------------------------------------------------------
+ HELLO
+ WORLD
+(2 rows)
+
+WITH A AS (SELECT '' FROM T0) SELECT * FROM A;
+ ?COLUMN?
+---------------------------------------------------------------------
+
+
+(2 rows)
+
+-- TEST CTE'S THAT COULD BE REWRITTEN AS SUBQUERY
+WITH A AS (SELECT '' FROM T0 GROUP BY A) SELECT * FROM A;
+ ?COLUMN?
+---------------------------------------------------------------------
+
+
+(2 rows)
+
+WITH A AS (SELECT '' FROM T0 GROUP BY B) SELECT * FROM A;
+ ?COLUMN?
+---------------------------------------------------------------------
+
+
+(2 rows)
+
+WITH A AS (SELECT '','' FROM T0 GROUP BY A) SELECT * FROM A;
+ ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+          |
+          |
+(2 rows)
+
+WITH A AS (SELECT '','' FROM T0 GROUP BY B) SELECT * FROM A;
+ ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+          |
+          |
+(2 rows)
+
+WITH A AS (SELECT 1, * FROM T0 WHERE A = 1) SELECT * FROM A;
+ ?COLUMN? | A | B | ?COLUMN?
+---------------------------------------------------------------------
+        1 | 1 | 2 | HELLO
+(1 row)
+
+-- TEST CTE'S THAT ARE REFERENCED MULTIPLE TIMES AND HENCE NEED TO STAY CTE'S
+WITH A AS (SELECT '' FROM T0 WHERE A = 1) SELECT * FROM A, A B;
+ ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+          |
+(1 row)
+
+WITH A AS (SELECT '','' FROM T0 WHERE A = 42) SELECT * FROM A, A B;
+ ?COLUMN? | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+(0 rows)
+
+-- TEST WITH EXPLICIT SUBQUERIES
+SELECT * FROM (SELECT A, '' FROM T0 GROUP BY A) AS FOO ORDER BY 1;
+ A | ?COLUMN?
+---------------------------------------------------------------------
+ 1 |
+ 2 |
+(2 rows)
+
+SELECT * FROM (SELECT A, '', '' FROM T0 GROUP BY A ) AS FOO ORDER BY 1;
+ A | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+ 1 |          |
+ 2 |          |
+(2 rows)
+
+SELECT * FROM (SELECT B, '' FROM T0 GROUP BY B ) AS FOO ORDER BY 1;
+ B | ?COLUMN?
+---------------------------------------------------------------------
+ 2 |
+ 4 |
+(2 rows)
+
+SELECT * FROM (SELECT B, '', '' FROM T0 GROUP BY B ) AS FOO ORDER BY 1;
+ B | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+ 2 |          |
+ 4 |          |
+(2 rows)
+
+-- SOME TESTS THAT FOLLOW VERY SIMILAR CODEOATHS
+SELECT A + 1 FROM T0 ORDER BY 1;
+ ?COLUMN?
+---------------------------------------------------------------------
+        2
+        3
+(2 rows)
+
+SELECT A + 1, A - 1 FROM T0 ORDER BY 1;
+ ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+        2 |        0
+        3 |        1
+(2 rows)
+
+WITH cte1 AS (SELECT ROW_TO_JSON(ROW(A))->'F1' FROM T0) SELECT * FROM cte1 ORDER BY "?COLUMN?"::TEXT;
+ ?COLUMN? 
+---------------------------------------------------------------------
+ 1
+ 2
+(2 rows)
+
+-- CLEAN UP AFTER TEST
+SET CLIENT_MIN_MESSAGES TO WARNING;
+DROP SCHEMA ANONYMOUS_COLUMNS CASCADE;

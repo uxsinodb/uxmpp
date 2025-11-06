@@ -1,0 +1,27 @@
+--
+-- MULTI_MASTER_PROTOCOL
+--
+-- Tests that check the metadata returned by the master node.
+SET uxmpp.next_shard_id TO 740000;
+SELECT * FROM master_get_table_ddl_events('LINEITEM') order by 1;
+                                                                                                                                                                                                                                                                              MASTER_GET_TABLE_DDL_EVENTS
+---------------------------------------------------------------------
+ ALTER TABLE PUBLIC.LINEITEM ADD CONSTRAINT LINEITEM_PKEY PRIMARY KEY (L_ORDERKEY, L_LINENUMBER) ENABLE VALIDATE
+ ALTER TABLE PUBLIC.LINEITEM OWNER TO UXDB
+ CREATE INDEX LINEITEM_TIME_INDEX ON PUBLIC.LINEITEM USING BTREE (L_SHIPDATE)
+ CREATE TABLE PUBLIC.LINEITEM (L_ORDERKEY BIGINT NOT NULL, L_PARTKEY INTEGER NOT NULL, L_SUPPKEY INTEGER NOT NULL, L_LINENUMBER INTEGER NOT NULL, L_QUANTITY NUMERIC(15,2) NOT NULL, L_EXTENDEDPRICE NUMERIC(15,2) NOT NULL, L_DISCOUNT NUMERIC(15,2) NOT NULL, L_TAX NUMERIC(15,2) NOT NULL, L_RETURNFLAG CHARACTER(1) NOT NULL, L_LINESTATUS CHARACTER(1) NOT NULL, L_SHIPDATE DATE NOT NULL, L_COMMITDATE DATE NOT NULL, L_RECEIPTDATE DATE NOT NULL, L_SHIPINSTRUCT CHARACTER(25) NOT NULL, L_SHIPMODE CHARACTER(10) NOT NULL, L_COMMENT CHARACTER VARYING(44) NOT NULL)
+(4 rows)
+
+SELECT * FROM master_get_new_shardid();
+ MASTER_GET_NEW_SHARDID
+---------------------------------------------------------------------
+                 740000
+(1 row)
+
+SELECT * FROM master_get_active_worker_nodes();
+ NODE_NAME | NODE_PORT
+---------------------------------------------------------------------
+ localhost |     57638
+ localhost |     57637
+(2 rows)
+

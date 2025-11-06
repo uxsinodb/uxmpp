@@ -1,0 +1,89 @@
+CREATE SCHEMA "object prop";
+SET search_path TO "object prop";
+CREATE OR REPLACE FUNCTION uxmpp_get_all_dependencies_for_object(classid oid, objid oid, objsubid int)
+    RETURNS SETOF RECORD
+    LANGUAGE C STRICT
+    AS 'uxmpp', $$uxmpp_get_all_dependencies_for_object$$;
+COMMENT ON FUNCTION uxmpp_get_all_dependencies_for_object(classid oid, objid oid, objsubid int)
+IS 'emulate what UXmpp would qualify as dependency when adding a new node';
+CREATE OR REPLACE FUNCTION uxmpp_get_dependencies_for_object(classid oid, objid oid, objsubid int)
+    RETURNS SETOF RECORD
+    LANGUAGE C STRICT
+    AS 'uxmpp', $$uxmpp_get_dependencies_for_object$$;
+COMMENT ON FUNCTION uxmpp_get_dependencies_for_object(classid oid, objid oid, objsubid int)
+IS 'emulate what UXmpp would qualify as dependency when creating the object';
+CREATE TYPE T1 AS (A INT);
+CREATE TABLE TEST(A INT, B T1);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE VIEW V1 AS SELECT * FROM TEST;
+-- find all the dependencies of table test
+SELECT
+	ux_identify_object(t.classid, t.objid, t.objsubid)
+FROM
+	(SELECT * FROM ux_get_object_address('table', '{TEST}', '{}')) as addr
+JOIN LATERAL
+	uxmpp_get_all_dependencies_for_object(addr.classid, addr.objid, addr.objsubid) as t(classid oid, objid oid, objsubid int)
+ON TRUE
+	ORDER BY 1;
+                      UX_IDENTIFY_OBJECT
+---------------------------------------------------------------------
+ ("composite type","""object prop""",T1,"""object prop"".T1")
+ (schema,,"""object prop""","""object prop""")
+ (sequence,"""object prop""",TEST_UXDB_ROWID_SEQ,"""object prop"".TEST_UXDB_ROWID_SEQ")
+ (type,"""object prop""",T1,"""object prop"".T1")
+(4 rows)
+
+-- find all the dependencies of view v1
+SELECT
+	ux_identify_object(t.classid, t.objid, t.objsubid)
+FROM
+	(SELECT * FROM ux_get_object_address('view', '{V1}', '{}')) as addr
+JOIN LATERAL
+	uxmpp_get_all_dependencies_for_object(addr.classid, addr.objid, addr.objsubid) as t(classid oid, objid oid, objsubid int)
+ON TRUE
+	ORDER BY 1;
+                      UX_IDENTIFY_OBJECT
+---------------------------------------------------------------------
+ ("composite type","""object prop""",T1,"""object prop"".T1")
+ (schema,,"""object prop""","""object prop""")
+ (sequence,"""object prop""",TEST_UXDB_ROWID_SEQ,"""object prop"".TEST_UXDB_ROWID_SEQ")
+ (table,"""object prop""",TEST,"""object prop"".TEST")
+ (type,"""object prop""",T1,"""object prop"".T1")
+(5 rows)
+
+-- find all the dependencies of type t1
+SELECT
+	ux_identify_object(t.classid, t.objid, t.objsubid)
+FROM
+	(SELECT * FROM ux_get_object_address('type', '{T1}', '{}')) as addr
+JOIN LATERAL
+	uxmpp_get_all_dependencies_for_object(addr.classid, addr.objid, addr.objsubid) as t(classid oid, objid oid, objsubid int)
+ON TRUE
+	ORDER BY 1;
+                      UX_IDENTIFY_OBJECT
+---------------------------------------------------------------------
+ ("composite type","""object prop""",T1,"""object prop"".T1")
+ (schema,,"""object prop""","""object prop""")
+(2 rows)
+
+-- find non-distributed dependencies of table test
+SELECT
+	ux_identify_object(t.classid, t.objid, t.objsubid)
+FROM
+	(SELECT * FROM ux_get_object_address('table', '{TEST}', '{}')) as addr
+JOIN LATERAL
+	uxmpp_get_dependencies_for_object(addr.classid, addr.objid, addr.objsubid) as t(classid oid, objid oid, objsubid int)
+ON TRUE
+	ORDER BY 1;
+                      UX_IDENTIFY_OBJECT
+---------------------------------------------------------------------
+ (sequence,"""object prop""",TEST_UXDB_ROWID_SEQ,"""object prop"".TEST_UXDB_ROWID_SEQ")
+(1 row)
+
+SET client_min_messages TO ERROR;
+DROP SCHEMA  "object prop" CASCADE;

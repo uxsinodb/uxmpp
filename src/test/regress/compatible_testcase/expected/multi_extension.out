@@ -1,0 +1,1758 @@
+--
+-- MULTI_EXTENSION
+--
+-- Tests around extension creation / upgrades
+--
+-- It'd be nice to script generation of this file, but alas, that's
+-- not done yet.
+--
+-- Upgrade tests verify the objects are added in uxmpp_finish_ux_upgrade()
+SET uxmpp.next_shard_id TO 580000;
+CREATE SCHEMA multi_extension;
+SELECT $definition$
+CREATE OR REPLACE FUNCTION test.maintenance_worker()
+    RETURNS ux_stat_activity
+    LANGUAGE pluxsql
+AS $$
+DECLARE
+   activity record;
+BEGIN
+    DO LANGUAGE PLUXSQL 'BEGIN END'; -- Force maintenance daemon to start
+    -- we don't want to wait forever; loop will exit after 20 seconds
+    FOR i IN 1 .. 200 LOOP
+        PERFORM ux_stat_clear_snapshot();
+        SELECT * INTO activity FROM ux_stat_activity
+        WHERE application_name = 'UXmpp Maintenance Daemon' AND datname = current_database();
+        IF activity.pid IS NOT NULL THEN
+            RETURN activity;
+        ELSE
+            PERFORM ux_sleep(0.1);
+        END IF ;
+    END LOOP;
+    -- fail if we reach the end of this loop
+    raise 'Waited too long for maintenance daemon to start';
+END;
+$$;
+$definition$ CREATE_FUNCTION_TEST_MAINTENANCE_WORKER
+\gset
+CREATE TABLE multi_extension.prev_objects(description text);
+CREATE TABLE multi_extension.extension_diff(previous_object text COLLATE "C",
+                            current_object text COLLATE "C");
+CREATE FUNCTION multi_extension.print_extension_changes()
+RETURNS TABLE(previous_object text, current_object text)
+AS $func$
+BEGIN
+    SET LOCAL search_path TO multi_extension;
+	TRUNCATE TABLE extension_diff;
+
+	CREATE TABLE current_objects AS
+	SELECT ux_catalog.ux_describe_object(classid, objid, 0)
+           || ' ' ||
+           coalesce(ux_catalog.ux_get_function_result(objid), '') AS description
+	FROM ux_catalog.ux_depend, ux_catalog.ux_extension e
+	WHERE refclassid = 'ux_catalog.ux_extension'::ux_catalog.regclass
+		AND refobjid = e.oid
+		AND deptype = 'e'
+		AND e.extname='UXMPP';
+
+	INSERT INTO extension_diff
+	SELECT p.description previous_object, c.description current_object
+	FROM current_objects c FULL JOIN prev_objects p
+	ON p.description = c.description
+	WHERE p.description is null OR c.description is null;
+
+	DROP TABLE prev_objects;
+	ALTER TABLE current_objects RENAME TO prev_objects;
+
+	RETURN QUERY SELECT * FROM extension_diff ORDER BY 1, 2;
+END
+$func$ LANGUAGE pluxsql;
+CREATE SCHEMA test;
+:CREATE_FUNCTION_TEST_MAINTENANCE_WORKER
+-- check maintenance daemon is started
+SELECT datname, current_database(),
+    usename, (SELECT extowner::regrole::text FROM ux_extension WHERE extname = 'UXMPP')
+FROM test.maintenance_worker();
+  DATNAME   | CURRENT_DATABASE | USENAME  | EXTOWNER
+---------------------------------------------------------------------
+ REGRESSION | REGRESSION       | UXDB | UXDB
+(1 row)
+
+-- ensure no unexpected objects were created outside ux_catalog
+SELECT uxio.type, uxio.identity
+FROM ux_depend AS uxd,
+	 ux_extension AS uxe,
+	 LATERAL ux_identify_object(uxd.classid, uxd.objid, uxd.objsubid) AS uxio
+WHERE uxd.refclassid = 'UX_EXTENSION'::regclass AND
+	  uxd.refobjid   = uxe.oid AND
+	  uxe.extname    = 'UXMPP' AND
+	  uxio.schema    NOT IN ('UX_CATALOG', 'UXMPP', 'UXMPP_INTERNAL', 'TEST', 'COLUMNAR', 'COLUMNAR_INTERNAL', 'UX_TOAST')
+ORDER BY 1, 2;
+ TYPE |      IDENTITY
+---------------------------------------------------------------------
+ view | PUBLIC.UXMPP_TABLES
+(1 row)
+
+-- DROP EXTENSION pre-created by the regression suite
+DROP EXTENSION uxmpp;
+DROP EXTENSION uxmpp_columnar;
+\c
+-- these tests switch between uxmpp versions and call ddl's that require ux_dist_object to be created
+SET uxmpp.enable_metadata_sync TO 'false';
+SET uxmpp.enable_version_checks TO 'false';
+SET columnar.enable_version_checks TO 'false';
+CREATE EXTENSION uxmpp VERSION '8.0-1';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-2';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-3';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-4';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-5';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-6';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-7';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-8';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-9';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-10';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-11';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-12';
+ALTER EXTENSION uxmpp UPDATE TO '8.0-13';
+ALTER EXTENSION uxmpp UPDATE TO '8.1-1';
+ALTER EXTENSION uxmpp UPDATE TO '8.2-1';
+ALTER EXTENSION uxmpp UPDATE TO '8.2-2';
+ALTER EXTENSION uxmpp UPDATE TO '8.2-3';
+ALTER EXTENSION uxmpp UPDATE TO '8.2-4';
+ALTER EXTENSION uxmpp UPDATE TO '8.3-1';
+ALTER EXTENSION uxmpp UPDATE TO '9.0-1';
+ALTER EXTENSION uxmpp UPDATE TO '9.0-2';
+ALTER EXTENSION uxmpp UPDATE TO '9.1-1';
+ALTER EXTENSION uxmpp UPDATE TO '9.2-1';
+ALTER EXTENSION uxmpp UPDATE TO '9.2-2';
+-- Snapshot of state at 9.2-2
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT |                                                                                                        CURRENT_OBJECT
+---------------------------------------------------------------------
+                 | event trigger UXMPP_CASCADE_TO_PARTITION 
+                 | function ALTER_ROLE_IF_EXISTS(TEXT,TEXT) BOOLEAN
+                 | function ANY_VALUE(ANYELEMENT) ANYELEMENT
+                 | function ANY_VALUE_AGG(ANYELEMENT,ANYELEMENT) ANYELEMENT
+                 | function ARRAY_CAT_AGG(ANYCOMPATIBLEARRAY) ANYCOMPATIBLEARRAY
+                 | function ASSIGN_DISTRIBUTED_TRANSACTION_ID(INTEGER,BIGINT,TIMESTAMP WITH TIME ZONE) VOID
+                 | function AUTHINFO_VALID(TEXT) BOOLEAN
+                 | function BROADCAST_INTERMEDIATE_RESULT(TEXT,TEXT) BIGINT
+                 | function CHECK_DISTRIBUTED_DEADLOCKS() BOOLEAN
+                 | function COLUMN_NAME_TO_COLUMN(REGCLASS,TEXT) TEXT
+                 | function COLUMN_TO_COLUMN_NAME(REGCLASS,TEXT) TEXT
+                 | function COORD_COMBINE_AGG(OID,CSTRING,ANYELEMENT) ANYELEMENT
+                 | function COORD_COMBINE_AGG_FFUNC(INTERNAL,OID,CSTRING,ANYELEMENT) ANYELEMENT
+                 | function COORD_COMBINE_AGG_SFUNC(INTERNAL,OID,CSTRING,ANYELEMENT) INTERNAL
+                 | function CREATE_DISTRIBUTED_FUNCTION(REGPROCEDURE,TEXT,TEXT) VOID
+                 | function CREATE_DISTRIBUTED_TABLE(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE,TEXT) VOID
+                 | function CREATE_INTERMEDIATE_RESULT(TEXT,TEXT) BIGINT
+                 | function CREATE_REFERENCE_TABLE(REGCLASS) VOID
+                 | function DISTRIBUTED_TABLES_COLOCATED(REGCLASS,REGCLASS) BOOLEAN
+                 | function DUMP_GLOBAL_WAIT_EDGES() SETOF RECORD
+                 | function DUMP_LOCAL_WAIT_EDGES() SETOF RECORD
+                 | function FETCH_INTERMEDIATE_RESULTS(TEXT[],TEXT,INTEGER) BIGINT
+                 | function GET_ALL_ACTIVE_TRANSACTIONS() SETOF RECORD
+                 | function GET_COLOCATED_SHARD_ARRAY(BIGINT) BIGINT[]
+                 | function GET_COLOCATED_TABLE_ARRAY(REGCLASS) REGCLASS[]
+                 | function GET_CURRENT_TRANSACTION_ID() RECORD
+                 | function GET_GLOBAL_ACTIVE_TRANSACTIONS() SETOF RECORD
+                 | function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT)
+                 | function GET_REBALANCE_TABLE_SHARDS_PLAN(REGCLASS,REAL,INTEGER,BIGINT[],BOOLEAN,NAME) TABLE(TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER)
+                 | function GET_SHARD_ID_FOR_DISTRIBUTION_COLUMN(REGCLASS,"ANY") BIGINT
+                 | function ISOLATE_TENANT_TO_NEW_SHARD(REGCLASS,"ANY",TEXT) BIGINT
+                 | function JSONB_CAT_AGG(JSONB) JSONB
+                 | function JSON_CAT_AGG(JSON) JSON
+                 | function LOCK_RELATION_IF_EXISTS(TEXT,TEXT) BOOLEAN
+                 | function LOCK_SHARD_METADATA(INTEGER,BIGINT[]) VOID
+                 | function LOCK_SHARD_RESOURCES(INTEGER,BIGINT[]) VOID
+                 | function MARK_TABLES_COLOCATED(REGCLASS,REGCLASS[]) VOID
+                 | function MASTER_ACTIVATE_NODE(TEXT,INTEGER) INTEGER
+                 | function MASTER_ADD_INACTIVE_NODE(TEXT,INTEGER,INTEGER,NODEROLE,NAME) INTEGER
+                 | function MASTER_ADD_NODE(TEXT,INTEGER,INTEGER,NODEROLE,NAME) INTEGER
+                 | function MASTER_ADD_SECONDARY_NODE(TEXT,INTEGER,TEXT,INTEGER,NAME) INTEGER
+                 | function MASTER_APPEND_TABLE_TO_SHARD(BIGINT,TEXT,TEXT,INTEGER) REAL
+                 | function MASTER_APPLY_DELETE_COMMAND(TEXT) INTEGER
+                 | function MASTER_CONNINFO_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_COPY_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,BOOLEAN,UXMPP.SHARD_TRANSFER_MODE) VOID
+                 | function MASTER_CREATE_DISTRIBUTED_TABLE(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE) VOID
+                 | function MASTER_CREATE_EMPTY_SHARD(TEXT) BIGINT
+                 | function MASTER_CREATE_WORKER_SHARDS(TEXT,INTEGER,INTEGER) VOID
+                 | function MASTER_DISABLE_NODE(TEXT,INTEGER) VOID
+                 | function MASTER_DIST_LOCAL_GROUP_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DIST_NODE_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DIST_OBJECT_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DIST_PARTITION_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DIST_PLACEMENT_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DIST_SHARD_CACHE_INVALIDATE() TRIGGER
+                 | function MASTER_DRAIN_NODE(TEXT,INTEGER,UXMPP.SHARD_TRANSFER_MODE,NAME) VOID
+                 | function MASTER_DROP_ALL_SHARDS(REGCLASS,TEXT,TEXT) INTEGER
+                 | function MASTER_DROP_SEQUENCES(TEXT[]) VOID
+                 | function MASTER_GET_ACTIVE_WORKER_NODES() SETOF RECORD
+                 | function MASTER_GET_NEW_PLACEMENTID() BIGINT
+                 | function MASTER_GET_NEW_SHARDID() BIGINT
+                 | function MASTER_GET_TABLE_DDL_EVENTS(TEXT) SETOF TEXT
+                 | function MASTER_GET_TABLE_METADATA(TEXT) RECORD
+                 | function MASTER_MODIFY_MULTIPLE_SHARDS(TEXT) INTEGER
+                 | function MASTER_MOVE_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,UXMPP.SHARD_TRANSFER_MODE) VOID
+                 | function MASTER_REMOVE_DISTRIBUTED_TABLE_METADATA_FROM_WORKERS(REGCLASS,TEXT,TEXT) VOID
+                 | function MASTER_REMOVE_NODE(TEXT,INTEGER) VOID
+                 | function MASTER_REMOVE_PARTITION_METADATA(REGCLASS,TEXT,TEXT) VOID
+                 | function MASTER_RUN_ON_WORKER(TEXT[],INTEGER[],TEXT[],BOOLEAN) SETOF RECORD
+                 | function MASTER_SET_NODE_PROPERTY(TEXT,INTEGER,TEXT,BOOLEAN) VOID
+                 | function MASTER_UNMARK_OBJECT_DISTRIBUTED(OID,OID,INTEGER) VOID
+                 | function MASTER_UPDATE_NODE(INTEGER,TEXT,INTEGER,BOOLEAN,INTEGER) VOID
+                 | function MASTER_UPDATE_SHARD_STATISTICS(BIGINT) BIGINT
+                 | function MASTER_UPDATE_TABLE_STATISTICS(REGCLASS) VOID
+                 | function POOLINFO_VALID(TEXT) BOOLEAN
+                 | function READ_INTERMEDIATE_RESULT(TEXT,UXMPP_COPY_FORMAT) SETOF RECORD
+                 | function READ_INTERMEDIATE_RESULTS(TEXT[],UXMPP_COPY_FORMAT) SETOF RECORD
+                 | function REBALANCE_TABLE_SHARDS(REGCLASS,REAL,INTEGER,BIGINT[],UXMPP.SHARD_TRANSFER_MODE,BOOLEAN,NAME) VOID
+                 | function RECOVER_PREPARED_TRANSACTIONS() INTEGER
+                 | function RELATION_IS_A_KNOWN_SHARD(REGCLASS) BOOLEAN
+                 | function REPLICATE_TABLE_SHARDS(REGCLASS,INTEGER,INTEGER,BIGINT[],UXMPP.SHARD_TRANSFER_MODE) VOID
+                 | function ROLE_EXISTS(NAME) BOOLEAN
+                 | function RUN_COMMAND_ON_COLOCATED_PLACEMENTS(REGCLASS,REGCLASS,TEXT,BOOLEAN) SETOF RECORD
+                 | function RUN_COMMAND_ON_PLACEMENTS(REGCLASS,TEXT,BOOLEAN) SETOF RECORD
+                 | function RUN_COMMAND_ON_SHARDS(REGCLASS,TEXT,BOOLEAN) SETOF RECORD
+                 | function RUN_COMMAND_ON_WORKERS(TEXT,BOOLEAN) SETOF RECORD
+                 | function SHARD_NAME(REGCLASS,BIGINT) TEXT
+                 | function START_METADATA_SYNC_TO_NODE(TEXT,INTEGER) VOID
+                 | function STOP_METADATA_SYNC_TO_NODE(TEXT,INTEGER) VOID
+                 | function TASK_TRACKER_ASSIGN_TASK(BIGINT,INTEGER,TEXT) VOID
+                 | function TASK_TRACKER_CLEANUP_JOB(BIGINT) VOID
+                 | function TASK_TRACKER_CONNINFO_CACHE_INVALIDATE() TRIGGER
+                 | function TASK_TRACKER_TASK_STATUS(BIGINT,INTEGER) INTEGER
+                 | function UPGRADE_TO_REFERENCE_TABLE(REGCLASS) VOID
+                 | function UXMPP_ADD_REBALANCE_STRATEGY(NAME,REGPROC,REGPROC,REGPROC,REAL,REAL) VOID
+                 | function UXMPP_BLOCKING_PIDS(INTEGER) INTEGER[]
+                 | function UXMPP_CREATE_RESTORE_POINT(TEXT) UX_LSN
+                 | function UXMPP_DIST_STAT_ACTIVITY() SETOF RECORD
+                 | function UXMPP_DROP_TRIGGER() EVENT_TRIGGER
+                 | function UXMPP_EXECUTOR_NAME(INTEGER) TEXT
+                 | function UXMPP_EXTRADATA_CONTAINER(INTERNAL) VOID
+                 | function UXMPP_FINISH_UX_UPGRADE() VOID
+                 | function UXMPP_INTERNAL.FIND_GROUPID_FOR_NODE(TEXT,INTEGER) INTEGER
+                 | function UXMPP_INTERNAL.REFRESH_ISOLATION_TESTER_PREPARED_STATEMENT() VOID
+                 | function UXMPP_INTERNAL.REPLACE_ISOLATION_TESTER_FUNC() VOID
+                 | function UXMPP_INTERNAL.RESTORE_ISOLATION_TESTER_FUNC() VOID
+                 | function UXMPP_INTERNAL.UX_DIST_NODE_TRIGGER_FUNC() TRIGGER
+                 | function UXMPP_INTERNAL.UX_DIST_REBALANCE_STRATEGY_ENTERPRISE_CHECK() TRIGGER
+                 | function UXMPP_INTERNAL.UX_DIST_REBALANCE_STRATEGY_TRIGGER_FUNC() TRIGGER
+                 | function UXMPP_INTERNAL.UX_DIST_SHARD_PLACEMENT_TRIGGER_FUNC() TRIGGER
+                 | function UXMPP_ISOLATION_TEST_SESSION_IS_BLOCKED(INTEGER,INTEGER[]) BOOLEAN
+                 | function UXMPP_JSONB_CONCATENATE(JSONB,JSONB) JSONB
+                 | function UXMPP_JSONB_CONCATENATE_FINAL(JSONB) JSONB
+                 | function UXMPP_JSON_CONCATENATE(JSON,JSON) JSON
+                 | function UXMPP_JSON_CONCATENATE_FINAL(JSON) JSON
+                 | function UXMPP_NODE_CAPACITY_1(INTEGER) REAL
+                 | function UXMPP_PREPARE_UX_UPGRADE() VOID
+                 | function UXMPP_QUERY_STATS() SETOF RECORD
+                 | function UXMPP_RELATION_SIZE(REGCLASS) BIGINT
+                 | function UXMPP_SERVER_ID() UUID
+                 | function UXMPP_SET_DEFAULT_REBALANCE_STRATEGY(TEXT) VOID
+                 | function UXMPP_SHARD_ALLOWED_ON_NODE_TRUE(BIGINT,INTEGER) BOOLEAN
+                 | function UXMPP_SHARD_COST_1(BIGINT) REAL
+                 | function UXMPP_SHARD_COST_BY_DISK_SIZE(BIGINT) REAL
+                 | function UXMPP_STAT_STATEMENTS() SETOF RECORD
+                 | function UXMPP_STAT_STATEMENTS_RESET() VOID
+                 | function UXMPP_TABLE_IS_VISIBLE(OID) BOOLEAN
+                 | function UXMPP_TABLE_SIZE(REGCLASS) BIGINT
+                 | function UXMPP_TEXT_SEND_AS_JSONB(TEXT) BYTEA
+                 | function UXMPP_TOTAL_RELATION_SIZE(REGCLASS) BIGINT
+                 | function UXMPP_TRUNCATE_TRIGGER() TRIGGER
+                 | function UXMPP_VALIDATE_REBALANCE_STRATEGY_FUNCTIONS(REGPROC,REGPROC,REGPROC) VOID
+                 | function UXMPP_VERSION() TEXT
+                 | function UXMPP_WORKER_STAT_ACTIVITY() SETOF RECORD
+                 | function WORKER_APPEND_TABLE_TO_SHARD(TEXT,TEXT,TEXT,INTEGER) VOID
+                 | function WORKER_APPLY_INTER_SHARD_DDL_COMMAND(BIGINT,TEXT,BIGINT,TEXT,TEXT) VOID
+                 | function WORKER_APPLY_SEQUENCE_COMMAND(TEXT) VOID
+                 | function WORKER_APPLY_SEQUENCE_COMMAND(TEXT,REGTYPE) VOID
+                 | function WORKER_APPLY_SHARD_DDL_COMMAND(BIGINT,TEXT) VOID
+                 | function WORKER_APPLY_SHARD_DDL_COMMAND(BIGINT,TEXT,TEXT) VOID
+                 | function WORKER_CLEANUP_JOB_SCHEMA_CACHE() VOID
+                 | function WORKER_CREATE_OR_REPLACE_OBJECT(TEXT) BOOLEAN
+                 | function WORKER_CREATE_SCHEMA(BIGINT,TEXT) VOID
+                 | function WORKER_CREATE_TRUNCATE_TRIGGER(REGCLASS) VOID
+                 | function WORKER_DROP_DISTRIBUTED_TABLE(TEXT) VOID
+                 | function WORKER_EXECUTE_SQL_TASK(BIGINT,INTEGER,TEXT,BOOLEAN) BIGINT
+                 | function WORKER_FETCH_FOREIGN_FILE(TEXT,TEXT,BIGINT,TEXT[],INTEGER[]) VOID
+                 | function WORKER_FETCH_PARTITION_FILE(BIGINT,INTEGER,INTEGER,INTEGER,TEXT,INTEGER) VOID
+                 | function WORKER_HASH("ANY") INTEGER
+                 | function WORKER_HASH_PARTITION_TABLE(BIGINT,INTEGER,TEXT,TEXT,OID,ANYARRAY) VOID
+                 | function WORKER_MERGE_FILES_AND_RUN_QUERY(BIGINT,INTEGER,TEXT,TEXT) VOID
+                 | function WORKER_MERGE_FILES_INTO_TABLE(BIGINT,INTEGER,TEXT[],TEXT[]) VOID
+                 | function WORKER_PARTIAL_AGG(OID,ANYELEMENT) CSTRING
+                 | function WORKER_PARTIAL_AGG_FFUNC(INTERNAL) CSTRING
+                 | function WORKER_PARTIAL_AGG_SFUNC(INTERNAL,OID,ANYELEMENT) INTERNAL
+                 | function WORKER_PARTITION_QUERY_RESULT(TEXT,TEXT,INTEGER,UXMPP.DISTRIBUTION_TYPE,TEXT[],TEXT[],BOOLEAN) SETOF RECORD
+                 | function WORKER_RANGE_PARTITION_TABLE(BIGINT,INTEGER,TEXT,TEXT,OID,ANYARRAY) VOID
+                 | function WORKER_REPARTITION_CLEANUP(BIGINT) VOID
+                 | schema UXMPP 
+                 | schema UXMPP_INTERNAL 
+                 | sequence UXMPP.UX_DIST_OBJECT_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_AUTHINFO_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_COLOCATIONID_SEQ 
+                 | sequence UX_DIST_COLOCATION_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_GROUPID_SEQ 
+                 | sequence UX_DIST_LOCAL_GROUP_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_NODE_METADATA_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_NODE_NODEID_SEQ 
+                 | sequence UX_DIST_NODE_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_PARTITION_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_PLACEMENT_PLACEMENTID_SEQ 
+                 | sequence UX_DIST_PLACEMENT_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_POOLINFO_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_REBALANCE_STRATEGY_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_SHARDID_SEQ 
+                 | sequence UX_DIST_SHARD_UXDB_ROWID_SEQ 
+                 | sequence UX_DIST_TRANSACTION_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18565_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18576_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18634_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18664_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18770_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18809_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18836_UXDB_ROWID_SEQ 
+                 | sequence UX_TOAST.UX_TOAST_18892_UXDB_ROWID_SEQ 
+                 | table UXMPP.UX_DIST_OBJECT 
+                 | table UX_DIST_AUTHINFO 
+                 | table UX_DIST_COLOCATION 
+                 | table UX_DIST_LOCAL_GROUP 
+                 | table UX_DIST_NODE 
+                 | table UX_DIST_NODE_METADATA 
+                 | table UX_DIST_PARTITION 
+                 | table UX_DIST_PLACEMENT 
+                 | table UX_DIST_POOLINFO 
+                 | table UX_DIST_REBALANCE_STRATEGY 
+                 | table UX_DIST_SHARD 
+                 | table UX_DIST_TRANSACTION 
+                 | type NODEROLE 
+                 | type UXMPP.DISTRIBUTION_TYPE 
+                 | type UXMPP.SHARD_TRANSFER_MODE 
+                 | type UXMPP_COPY_FORMAT 
+                 | view UXMPP_DIST_STAT_ACTIVITY 
+                 | view UXMPP_LOCK_WAITS 
+                 | view UXMPP_SHARDS_ON_WORKER 
+                 | view UXMPP_SHARD_INDEXES_ON_WORKER 
+                 | view UXMPP_STAT_STATEMENTS 
+                 | view UXMPP_WORKER_STAT_ACTIVITY 
+                 | view UX_DIST_SHARD_PLACEMENT 
+(208 rows)
+
+-- Test downgrade to 9.2-2 from 9.2-4
+ALTER EXTENSION uxmpp UPDATE TO '9.2-4';
+ALTER EXTENSION uxmpp UPDATE TO '9.2-2';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+/*
+ * As we mistakenly bumped schema version to 9.3-1 in a bad release, we support
+ * updating uxmpp schema from 9.3-1 to 9.2-4, but we do not support updates to 9.3-1.
+ *
+ * Hence the query below should fail.
+ */
+ALTER EXTENSION uxmpp UPDATE TO '9.3-1';
+ERROR:  extension "UXMPP" has no update path from version "9.2-2" to version "9.3-1"
+ALTER EXTENSION uxmpp UPDATE TO '9.2-4';
+-- Snapshot of state at 9.2-4
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 9.2-4 from 9.3-2
+ALTER EXTENSION uxmpp UPDATE TO '9.3-2';
+ALTER EXTENSION uxmpp UPDATE TO '9.2-4';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.3-2
+ALTER EXTENSION uxmpp UPDATE TO '9.3-2';
+SELECT * FROM multi_extension.print_extension_changes();
+                  PREVIOUS_OBJECT                  |                            CURRENT_OBJECT
+---------------------------------------------------------------------
+ function UXMPP_EXTRADATA_CONTAINER(INTERNAL) VOID | 
+                                                   | function REPLICATE_REFERENCE_TABLES() VOID
+                                                   | function TRUNCATE_LOCAL_DATA_AFTER_DISTRIBUTING_TABLE(REGCLASS) VOID
+                                                   | function UPDATE_DISTRIBUTED_TABLE_COLOCATION(REGCLASS,TEXT) VOID
+                                                   | function UXMPP_EXTRADATA_CONTAINER(INTERNAL) SETOF RECORD
+                                                   | function UXMPP_REMOTE_CONNECTION_STATS() SETOF RECORD
+                                                   | function WORKER_CREATE_OR_ALTER_ROLE(TEXT,TEXT,TEXT) BOOLEAN
+(7 rows)
+
+-- Test downgrade to 9.3-2 from 9.4-1
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+ALTER EXTENSION uxmpp UPDATE TO '9.3-2';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.4-1
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT |                                                    CURRENT_OBJECT
+---------------------------------------------------------------------
+                 | function WORKER_LAST_SAVED_EXPLAIN_ANALYZE() TABLE(EXPLAIN_ANALYZE_OUTPUT TEXT, EXECUTION_DURATION DOUBLE PRECISION)
+                 | function WORKER_SAVE_QUERY_EXPLAIN_ANALYZE(TEXT,JSONB) SETOF RECORD
+(2 rows)
+
+-- Test upgrade paths for backported uxmpp_ux_upgrade functions
+ALTER EXTENSION uxmpp UPDATE TO '9.4-2';
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+-- Should be empty result, even though the downgrade doesn't undo the upgrade, the
+-- function signature doesn't change, which is reflected here.
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.4-2';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.4-1
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test upgrade paths for backported improvement of master_update_table_statistics function
+ALTER EXTENSION uxmpp UPDATE TO '9.4-3';
+-- should see the new source code with internal function UXMPP_UPDATE_TABLE_STATISTICS
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+            PROSRC
+---------------------------------------------------------------------
+ UXMPP_UPDATE_TABLE_STATISTICS
+(1 row)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.4-2';
+-- should see the old source code
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+                               PROSRC
+---------------------------------------------------------------------
+                                                                   +
+ DECLARE                                                           +
+  COLOCATED_TABLES REGCLASS[];                                     +
+ BEGIN                                                             +
+  SELECT GET_COLOCATED_TABLE_ARRAY(RELATION) INTO COLOCATED_TABLES;+
+  PERFORM                                                          +
+   MASTER_UPDATE_SHARD_STATISTICS(SHARDID)                         +
+  FROM                                                             +
+   UX_DIST_SHARD                                                   +
+  WHERE                                                            +
+   LOGICALRELID = ANY (COLOCATED_TABLES);                          +
+ END;                                                              +
+
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.4-3';
+-- should see the new source code with internal function UXMPP_UPDATE_TABLE_STATISTICS
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+            PROSRC
+---------------------------------------------------------------------
+ UXMPP_UPDATE_TABLE_STATISTICS
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.4-1
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+-- should see the old source code
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+                               PROSRC
+---------------------------------------------------------------------
+                                                                   +
+ DECLARE                                                           +
+  COLOCATED_TABLES REGCLASS[];                                     +
+ BEGIN                                                             +
+  SELECT GET_COLOCATED_TABLE_ARRAY(RELATION) INTO COLOCATED_TABLES;+
+  PERFORM                                                          +
+   MASTER_UPDATE_SHARD_STATISTICS(SHARDID)                         +
+  FROM                                                             +
+   UX_DIST_SHARD                                                   +
+  WHERE                                                            +
+   LOGICALRELID = ANY (COLOCATED_TABLES);                          +
+ END;                                                              +
+
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 9.4-1 from 9.5-1
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+-- TODO: This test should be moved to a valid downgrade testing suite where the downgrade is done, both on the schema and the binaries. Later changes in UXmpp made a C vs Schema discrepancy error here
+-- BEGIN;
+--   SET uxmpp.enable_metadata_sync TO on;
+--   SELECT master_add_node('localhost', :MASTER_PORT, groupId=>0);
+--   CREATE TABLE uxmpp_local_table (a int);
+--   SELECT create_uxmpp_local_table('uxmpp_local_table');
+--   RESET uxmpp.enable_metadata_sync;
+--
+--   -- downgrade from 9.5-1 to 9.4-1 should fail as we have a uxmpp local table
+--   ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+-- ROLLBACK;
+-- now we can downgrade as there is no uxmpp local table
+ALTER EXTENSION uxmpp UPDATE TO '9.4-1';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.5-1
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+SELECT * FROM multi_extension.print_extension_changes();
+                             PREVIOUS_OBJECT                              |                             CURRENT_OBJECT
+---------------------------------------------------------------------
+ function MASTER_DROP_SEQUENCES(TEXT[]) VOID                              | 
+ function TASK_TRACKER_ASSIGN_TASK(BIGINT,INTEGER,TEXT) VOID              | 
+ function TASK_TRACKER_CLEANUP_JOB(BIGINT) VOID                           | 
+ function TASK_TRACKER_CONNINFO_CACHE_INVALIDATE() TRIGGER                | 
+ function TASK_TRACKER_TASK_STATUS(BIGINT,INTEGER) INTEGER                | 
+ function WORKER_EXECUTE_SQL_TASK(BIGINT,INTEGER,TEXT,BOOLEAN) BIGINT     | 
+ function WORKER_MERGE_FILES_AND_RUN_QUERY(BIGINT,INTEGER,TEXT,TEXT) VOID | 
+                                                                          | function CREATE_UXMPP_LOCAL_TABLE(REGCLASS) VOID
+                                                                          | function UNDISTRIBUTE_TABLE(REGCLASS) VOID
+                                                                          | function WORKER_RECORD_SEQUENCE_DEPENDENCY(REGCLASS,REGCLASS,NAME) VOID
+(10 rows)
+
+-- Test upgrade paths for backported uxmpp_ux_upgrade functions
+ALTER EXTENSION uxmpp UPDATE TO '9.5-2';
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+-- Should be empty result, even though the downgrade doesn't undo the upgrade, the
+-- function signature doesn't change, which is reflected here.
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.5-2';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.5-1
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test upgrade paths for backported improvement of master_update_table_statistics function
+ALTER EXTENSION uxmpp UPDATE TO '9.5-3';
+-- should see the new source code with internal function UXMPP_UPDATE_TABLE_STATISTICS
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+            PROSRC
+---------------------------------------------------------------------
+ UXMPP_UPDATE_TABLE_STATISTICS
+(1 row)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.5-2';
+-- should see the old source code
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+                               PROSRC
+---------------------------------------------------------------------
+                                                                   +
+ DECLARE                                                           +
+  COLOCATED_TABLES REGCLASS[];                                     +
+ BEGIN                                                             +
+  SELECT GET_COLOCATED_TABLE_ARRAY(RELATION) INTO COLOCATED_TABLES;+
+  PERFORM                                                          +
+   MASTER_UPDATE_SHARD_STATISTICS(SHARDID)                         +
+  FROM                                                             +
+   UX_DIST_SHARD                                                   +
+  WHERE                                                            +
+   LOGICALRELID = ANY (COLOCATED_TABLES);                          +
+ END;                                                              +
+
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+ALTER EXTENSION uxmpp UPDATE TO '9.5-3';
+-- should see the new source code with internal function UXMPP_UPDATE_TABLE_STATISTICS
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+            PROSRC
+---------------------------------------------------------------------
+ UXMPP_UPDATE_TABLE_STATISTICS
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 9.5-1
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+-- should see the old source code
+SELECT prosrc FROM ux_proc WHERE proname = 'MASTER_UPDATE_TABLE_STATISTICS' ORDER BY 1;
+                               PROSRC
+---------------------------------------------------------------------
+                                                                   +
+ DECLARE                                                           +
+  COLOCATED_TABLES REGCLASS[];                                     +
+ BEGIN                                                             +
+  SELECT GET_COLOCATED_TABLE_ARRAY(RELATION) INTO COLOCATED_TABLES;+
+  PERFORM                                                          +
+   MASTER_UPDATE_SHARD_STATISTICS(SHARDID)                         +
+  FROM                                                             +
+   UX_DIST_SHARD                                                   +
+  WHERE                                                            +
+   LOGICALRELID = ANY (COLOCATED_TABLES);                          +
+ END;                                                              +
+
+(1 row)
+
+-- Should be empty result
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- We removed the upgrade paths to 10.0-1, 10.0-2 and 10.0-3 due to a bug that blocked
+-- upgrades to 10.0, Therefore we test upgrades to 10.0-4 instead
+-- Test downgrade to 9.5-1 from 10.0-4
+ALTER EXTENSION uxmpp UPDATE TO '10.0-4';
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.0-4
+ALTER EXTENSION uxmpp UPDATE TO '10.0-4';
+SELECT * FROM multi_extension.print_extension_changes();
+                                   PREVIOUS_OBJECT                                    |                                                CURRENT_OBJECT
+---------------------------------------------------------------------
+ function CREATE_UXMPP_LOCAL_TABLE(REGCLASS) VOID                                     | 
+ function MARK_TABLES_COLOCATED(REGCLASS,REGCLASS[]) VOID                             | 
+ function MASTER_CONNINFO_CACHE_INVALIDATE() TRIGGER                                  | 
+ function MASTER_CREATE_DISTRIBUTED_TABLE(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE) VOID | 
+ function MASTER_CREATE_WORKER_SHARDS(TEXT,INTEGER,INTEGER) VOID                      | 
+ function MASTER_DIST_LOCAL_GROUP_CACHE_INVALIDATE() TRIGGER                          | 
+ function MASTER_DIST_NODE_CACHE_INVALIDATE() TRIGGER                                 | 
+ function MASTER_DIST_OBJECT_CACHE_INVALIDATE() TRIGGER                               | 
+ function MASTER_DIST_PARTITION_CACHE_INVALIDATE() TRIGGER                            | 
+ function MASTER_DIST_PLACEMENT_CACHE_INVALIDATE() TRIGGER                            | 
+ function MASTER_DIST_SHARD_CACHE_INVALIDATE() TRIGGER                                | 
+ function MASTER_DROP_ALL_SHARDS(REGCLASS,TEXT,TEXT) INTEGER                          | 
+ function MASTER_MODIFY_MULTIPLE_SHARDS(TEXT) INTEGER                                 | 
+ function UNDISTRIBUTE_TABLE(REGCLASS) VOID                                           | 
+ function UPGRADE_TO_REFERENCE_TABLE(REGCLASS) VOID                                   | 
+ function UXMPP_TOTAL_RELATION_SIZE(REGCLASS) BIGINT                                  | 
+                                                                                      | access method COLUMNAR 
+                                                                                      | function ALTER_COLUMNAR_TABLE_RESET(REGCLASS,BOOLEAN,BOOLEAN,BOOLEAN,BOOLEAN) VOID
+                                                                                      | function ALTER_COLUMNAR_TABLE_SET(REGCLASS,INTEGER,INTEGER,NAME,INTEGER) VOID
+                                                                                      | function ALTER_DISTRIBUTED_TABLE(REGCLASS,TEXT,INTEGER,TEXT,BOOLEAN) VOID
+                                                                                      | function ALTER_OLD_PARTITIONS_SET_ACCESS_METHOD(REGCLASS,TIMESTAMP WITH TIME ZONE,NAME) 
+                                                                                      | function ALTER_TABLE_SET_ACCESS_METHOD(REGCLASS,TEXT) VOID
+                                                                                      | function COLUMNAR.COLUMNAR_HANDLER(INTERNAL) TABLE_AM_HANDLER
+                                                                                      | function FIX_PRE_UXMPP10_PARTITIONED_TABLE_CONSTRAINT_NAMES() SETOF REGCLASS
+                                                                                      | function FIX_PRE_UXMPP10_PARTITIONED_TABLE_CONSTRAINT_NAMES(REGCLASS) VOID
+                                                                                      | function NOTIFY_CONSTRAINT_DROPPED() VOID
+                                                                                      | function REMOVE_LOCAL_TABLES_FROM_METADATA() VOID
+                                                                                      | function TIME_PARTITION_RANGE(REGCLASS) RECORD
+                                                                                      | function UNDISTRIBUTE_TABLE(REGCLASS,BOOLEAN) VOID
+                                                                                      | function UXMPP_ACTIVATE_NODE(TEXT,INTEGER) INTEGER
+                                                                                      | function UXMPP_ADD_INACTIVE_NODE(TEXT,INTEGER,INTEGER,NODEROLE,NAME) INTEGER
+                                                                                      | function UXMPP_ADD_LOCAL_TABLE_TO_METADATA(REGCLASS,BOOLEAN) VOID
+                                                                                      | function UXMPP_ADD_NODE(TEXT,INTEGER,INTEGER,NODEROLE,NAME) INTEGER
+                                                                                      | function UXMPP_ADD_SECONDARY_NODE(TEXT,INTEGER,TEXT,INTEGER,NAME) INTEGER
+                                                                                      | function UXMPP_CONNINFO_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_COPY_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,BOOLEAN,UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                      | function UXMPP_DISABLE_NODE(TEXT,INTEGER) VOID
+                                                                                      | function UXMPP_DIST_LOCAL_GROUP_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DIST_NODE_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DIST_OBJECT_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DIST_PARTITION_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DIST_PLACEMENT_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DIST_SHARD_CACHE_INVALIDATE() TRIGGER
+                                                                                      | function UXMPP_DRAIN_NODE(TEXT,INTEGER,UXMPP.SHARD_TRANSFER_MODE,NAME) VOID
+                                                                                      | function UXMPP_DROP_ALL_SHARDS(REGCLASS,TEXT,TEXT) INTEGER
+                                                                                      | function UXMPP_GET_ACTIVE_WORKER_NODES() SETOF RECORD
+                                                                                      | function UXMPP_INTERNAL.COLUMNAR_ENSURE_OBJECTS_EXIST() VOID
+                                                                                      | function UXMPP_MOVE_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                      | function UXMPP_REMOVE_NODE(TEXT,INTEGER) VOID
+                                                                                      | function UXMPP_SET_COORDINATOR_HOST(TEXT,INTEGER,NODEROLE,NAME) VOID
+                                                                                      | function UXMPP_SET_NODE_PROPERTY(TEXT,INTEGER,TEXT,BOOLEAN) VOID
+                                                                                      | function UXMPP_SHARD_SIZES() SETOF RECORD
+                                                                                      | function UXMPP_TOTAL_RELATION_SIZE(REGCLASS,BOOLEAN) BIGINT
+                                                                                      | function UXMPP_UNMARK_OBJECT_DISTRIBUTED(OID,OID,INTEGER) VOID
+                                                                                      | function UXMPP_UPDATE_NODE(INTEGER,TEXT,INTEGER,BOOLEAN,INTEGER) VOID
+                                                                                      | function UXMPP_UPDATE_SHARD_STATISTICS(BIGINT) BIGINT
+                                                                                      | function UXMPP_UPDATE_TABLE_STATISTICS(REGCLASS) VOID
+                                                                                      | function WORKER_CHANGE_SEQUENCE_DEPENDENCY(REGCLASS,REGCLASS,REGCLASS) VOID
+                                                                                      | function WORKER_FIX_PRE_UXMPP10_PARTITIONED_TABLE_CONSTRAINT_NAMES(REGCLASS,BIGINT,TEXT) VOID
+                                                                                      | schema COLUMNAR 
+                                                                                      | sequence COLUMNAR.CHUNK_GROUP_UXDB_ROWID_SEQ 
+                                                                                      | sequence COLUMNAR.CHUNK_UXDB_ROWID_SEQ 
+                                                                                      | sequence COLUMNAR.OPTIONS_UXDB_ROWID_SEQ 
+                                                                                      | sequence COLUMNAR.STORAGEID_SEQ 
+                                                                                      | sequence COLUMNAR.STRIPE_UXDB_ROWID_SEQ 
+                                                                                      | sequence UX_TOAST.UX_TOAST_19389_UXDB_ROWID_SEQ 
+                                                                                      | table COLUMNAR.CHUNK 
+                                                                                      | table COLUMNAR.CHUNK_GROUP 
+                                                                                      | table COLUMNAR.OPTIONS 
+                                                                                      | table COLUMNAR.STRIPE 
+                                                                                      | view PUBLIC.UXMPP_TABLES 
+                                                                                      | view TIME_PARTITIONS 
+                                                                                      | view UXMPP_SHARDS 
+(73 rows)
+
+-- check that we depend on the existence of public schema, and we can not drop it now
+DROP SCHEMA public;
+ERROR:  cannot drop schema PUBLIC because other objects depend on it
+DETAIL:  extension UXMPP depends on schema PUBLIC
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+-- verify that uxmpp_tables view is on ux_catalog if public schema is absent.
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+DROP SCHEMA public;
+ALTER EXTENSION uxmpp UPDATE TO '10.0-4';
+SELECT * FROM multi_extension.print_extension_changes();
+      PREVIOUS_OBJECT      |   CURRENT_OBJECT
+---------------------------------------------------------------------
+ sequence UX_TOAST.UX_TOAST_18159_UXDB_ROWID_SEQ  | 
+ view PUBLIC.UXMPP_TABLES                         | 
+                                                  | sequence UX_TOAST.UX_TOAST_19525_UXDB_ROWID_SEQ 
+                                                  | view UXMPP_TABLES 
+(4 rows)
+
+-- recreate public schema, and recreate uxmpp_tables in the public schema by default
+CREATE SCHEMA public;
+-- In UX15, public schema is owned by ux_database_owner role
+-- Relevant UX commit: b073c3ccd06e4cb845e121387a43faa8c68a7b62
+SHOW server_version \gset
+SELECT substring(:'server_version', '\d+')::int >= 15 AS server_version_ge_15
+\gset
+\if :SERVER_VERSION_GE_15
+ALTER SCHEMA public OWNER TO ux_database_owner;
+\endif
+GRANT ALL ON SCHEMA public TO public;
+ALTER EXTENSION uxmpp UPDATE TO '9.5-1';
+ALTER EXTENSION uxmpp UPDATE TO '10.0-4';
+SELECT * FROM multi_extension.print_extension_changes();
+  PREVIOUS_OBJECT   |      CURRENT_OBJECT
+---------------------------------------------------------------------
+ sequence UX_TOAST.UX_TOAST_18295_UXDB_ROWID_SEQ  | 
+ view UXMPP_TABLES                                | 
+                                                  | sequence UX_TOAST.UX_TOAST_19662_UXDB_ROWID_SEQ 
+                                                  | view PUBLIC.UXMPP_TABLES 
+(4 rows)
+
+-- not print "HINT: " to hide current lib version
+\set VERBOSITY terse
+CREATE TABLE columnar_table(a INT, b INT) USING columnar;
+SET uxmpp.enable_version_checks TO ON;
+SET columnar.enable_version_checks TO ON;
+-- all should throw an error due to version mismatch
+VACUUM FULL columnar_table;
+ERROR:  loaded UXmpp library version differs from installed extension version
+INSERT INTO columnar_table SELECT i FROM generate_series(1, 10) i;
+ERROR:  loaded UXmpp library version differs from installed extension version
+VACUUM columnar_table;
+WARNING:  loaded UXmpp library version differs from installed extension version
+TRUNCATE columnar_table;
+ERROR:  loaded UXmpp library version differs from installed extension version
+DROP TABLE columnar_table;
+ERROR:  loaded UXmpp library version differs from installed extension version
+CREATE INDEX ON columnar_table (a);
+ERROR:  loaded UXmpp library version differs from installed extension version
+ALTER TABLE columnar_table SET(columnar.compression = "uxlz");
+ERROR:  loaded UXmpp library version differs from installed extension version
+ALTER TABLE columnar_table RESET (columnar.compression);
+ERROR:  loaded UXmpp library version differs from installed extension version
+INSERT INTO columnar_table SELECT * FROM columnar_table;
+ERROR:  loaded UXmpp library version differs from installed extension version
+SELECT 1 FROM columnar_table; -- columnar custom scan
+ERROR:  loaded UXmpp library version differs from installed extension version
+SET columnar.enable_custom_scan TO OFF;
+SELECT 1 FROM columnar_table; -- seq scan
+ERROR:  loaded UXmpp library version differs from installed extension version
+CREATE TABLE new_columnar_table (a int) USING columnar;
+ERROR:  loaded UXmpp library version differs from installed extension version
+-- do cleanup for the rest of the tests
+SET uxmpp.enable_version_checks TO OFF;
+SET columnar.enable_version_checks TO OFF;
+DROP TABLE columnar_table;
+RESET columnar.enable_custom_scan;
+\set VERBOSITY default
+-- Test downgrade to 10.0-4 from 10.1-1
+ALTER EXTENSION uxmpp UPDATE TO '10.1-1';
+ALTER EXTENSION uxmpp UPDATE TO '10.0-4';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.1-1
+ALTER EXTENSION uxmpp UPDATE TO '10.1-1';
+SELECT * FROM multi_extension.print_extension_changes();
+                                                                                                        PREVIOUS_OBJECT                                                                                                        |                                                                                                                          CURRENT_OBJECT
+---------------------------------------------------------------------
+ function CREATE_DISTRIBUTED_TABLE(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE,TEXT) VOID                                                                                                                                            | 
+ function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT)                 | 
+ function GET_REBALANCE_TABLE_SHARDS_PLAN(REGCLASS,REAL,INTEGER,BIGINT[],BOOLEAN,NAME) TABLE(TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER) | 
+ function UXMPP_ADD_REBALANCE_STRATEGY(NAME,REGPROC,REGPROC,REGPROC,REAL,REAL) VOID                                                                                                                                            | 
+ function UXMPP_INTERNAL.COLUMNAR_ENSURE_OBJECTS_EXIST() VOID                                                                                                                                                                  | 
+ function UXMPP_INTERNAL.UX_DIST_REBALANCE_STRATEGY_ENTERPRISE_CHECK() TRIGGER                                                                                                                                                 | 
+                                                                                                                                                                                                                               | function CREATE_DISTRIBUTED_TABLE(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE,TEXT,INTEGER) VOID
+                                                                                                                                                                                                                               | function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT, SOURCE_SHARD_SIZE BIGINT, TARGET_SHARD_SIZE BIGINT)
+                                                                                                                                                                                                                               | function GET_REBALANCE_TABLE_SHARDS_PLAN(REGCLASS,REAL,INTEGER,BIGINT[],BOOLEAN,NAME,REAL) TABLE(TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER)
+                                                                                                                                                                                                                               | function UXMPP_ADD_REBALANCE_STRATEGY(NAME,REGPROC,REGPROC,REGPROC,REAL,REAL,REAL) VOID
+                                                                                                                                                                                                                               | function UXMPP_CLEANUP_ORPHANED_SHARDS() 
+                                                                                                                                                                                                                               | function UXMPP_LOCAL_DISK_SPACE_STATS() RECORD
+                                                                                                                                                                                                                               | function WORKER_PARTITIONED_RELATION_SIZE(REGCLASS) BIGINT
+                                                                                                                                                                                                                               | function WORKER_PARTITIONED_RELATION_TOTAL_SIZE(REGCLASS) BIGINT
+                                                                                                                                                                                                                               | function WORKER_PARTITIONED_TABLE_SIZE(REGCLASS) BIGINT
+ (15 rows)
+
+-- Test downgrade to 10.1-1 from 10.2-1
+ALTER EXTENSION uxmpp UPDATE TO '10.2-1';
+ALTER EXTENSION uxmpp UPDATE TO '10.1-1';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.2-1
+ALTER EXTENSION uxmpp UPDATE TO '10.2-1';
+SELECT * FROM multi_extension.print_extension_changes();
+                      PREVIOUS_OBJECT                       |                                                                                     CURRENT_OBJECT
+---------------------------------------------------------------------
+ function STOP_METADATA_SYNC_TO_NODE(TEXT,INTEGER) VOID     | 
+ function UXMPP_DROP_ALL_SHARDS(REGCLASS,TEXT,TEXT) INTEGER | 
+                                                            | function CREATE_TIME_PARTITIONS(REGCLASS,INTERVAL,TIMESTAMP WITH TIME ZONE,TIMESTAMP WITH TIME ZONE) BOOLEAN
+                                                            | function DROP_OLD_TIME_PARTITIONS(REGCLASS,TIMESTAMP WITH TIME ZONE) 
+                                                            | function GET_MISSING_TIME_PARTITION_RANGES(REGCLASS,INTERVAL,TIMESTAMP WITH TIME ZONE,TIMESTAMP WITH TIME ZONE) TABLE(PARTITION_NAME TEXT, RANGE_FROM_VALUE TEXT, RANGE_TO_VALUE TEXT)
+                                                            | function STOP_METADATA_SYNC_TO_NODE(TEXT,INTEGER,BOOLEAN) VOID
+                                                            | function UXMPP_DROP_ALL_SHARDS(REGCLASS,TEXT,TEXT,BOOLEAN) INTEGER
+                                                            | function UXMPP_INTERNAL.DOWNGRADE_COLUMNAR_STORAGE(REGCLASS) VOID
+                                                            | function UXMPP_INTERNAL.UPGRADE_COLUMNAR_STORAGE(REGCLASS) VOID
+                                                            | function UXMPP_INTERNAL_ADD_PARTITION_METADATA(REGCLASS,"CHAR",TEXT,INTEGER,"CHAR") VOID
+                                                            | function UXMPP_INTERNAL_ADD_PLACEMENT_METADATA(BIGINT,INTEGER,BIGINT,INTEGER,BIGINT) VOID
+                                                            | function UXMPP_INTERNAL_ADD_SHARD_METADATA(REGCLASS,BIGINT,"CHAR",TEXT,TEXT) VOID
+                                                            | function UXMPP_INTERNAL_DELETE_SHARD_METADATA(BIGINT) VOID
+                                                            | function UXMPP_INTERNAL_UPDATE_PLACEMENT_METADATA(BIGINT,INTEGER,INTEGER) VOID
+                                                            | function UXMPP_INTERNAL_UPDATE_RELATION_COLOCATION(OID,INTEGER) VOID
+                                                            | function WORKER_NEXTVAL(REGCLASS) INTEGER
+ (16 rows)
+
+-- Test downgrade to 10.2-1 from 10.2-2
+ALTER EXTENSION uxmpp UPDATE TO '10.2-2';
+ALTER EXTENSION uxmpp UPDATE TO '10.2-1';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.2-2
+ALTER EXTENSION uxmpp UPDATE TO '10.2-2';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 10.2-2 from 10.2-3
+ALTER EXTENSION uxmpp UPDATE TO '10.2-3';
+ALTER EXTENSION uxmpp UPDATE TO '10.2-2';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.2-3
+ALTER EXTENSION uxmpp UPDATE TO '10.2-3';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 10.2-3 from 10.2-4
+ALTER EXTENSION uxmpp UPDATE TO '10.2-4';
+ALTER EXTENSION uxmpp UPDATE TO '10.2-3';
+-- Make sure that we don't delete ux_depend entries added in
+-- columnar--10.2-3--10.2-4.sql when downgrading to 10.2-3.
+SELECT COUNT(*)=10
+FROM ux_depend
+WHERE classid = 'UX_AM'::regclass::oid AND
+      objid = (select oid from ux_am where amname = 'COLUMNAR') AND
+      objsubid = 0 AND
+      refclassid = 'UX_CLASS'::regclass::oid AND
+      refobjsubid = 0 AND
+      deptype = 'n';
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.2-4
+ALTER EXTENSION uxmpp UPDATE TO '10.2-4';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT |                              CURRENT_OBJECT
+---------------------------------------------------------------------
+                 | function FIX_ALL_PARTITION_SHARD_INDEX_NAMES() SETOF REGCLASS
+                 | function FIX_PARTITION_SHARD_INDEX_NAMES(REGCLASS) VOID
+                 | function UXMPP_INTERNAL.COLUMNAR_ENSURE_AM_DEPENDS_CATALOG() VOID
+                 | function WORKER_FIX_PARTITION_SHARD_INDEX_NAMES(REGCLASS,TEXT,TEXT) VOID
+ (4 rows)
+
+-- There was a bug when downgrading to 10.2-2 from 10.2-4
+-- Test that we do not have any issues with this particular downgrade
+ALTER EXTENSION uxmpp UPDATE TO '10.2-2';
+ALTER EXTENSION uxmpp UPDATE TO '10.2-4';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 10.2-4 from 10.2-5
+ALTER EXTENSION uxmpp UPDATE TO '10.2-5';
+ALTER EXTENSION uxmpp UPDATE TO '10.2-4';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 10.2-5
+ALTER EXTENSION uxmpp UPDATE TO '10.2-5';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Make sure that we defined dependencies from all rel objects (tables,
+-- indexes, sequences ..) to columnar table access method ...
+SELECT ux_class.oid INTO columnar_schema_members
+FROM ux_class, ux_namespace
+WHERE ux_namespace.oid=ux_class.relnamespace AND
+      ux_class.RELNAME NOT LIKE '%_ROWID_%' AND
+      ux_namespace.nspname='COLUMNAR';
+SELECT refobjid INTO columnar_schema_members_ux_depend
+FROM ux_depend
+WHERE classid = 'UX_AM'::regclass::oid AND
+      objid = (select oid from ux_am where amname = 'COLUMNAR') AND
+      objsubid = 0 AND
+      refclassid = 'UX_CLASS'::regclass::oid AND
+      refobjsubid = 0 AND
+      deptype = 'n';
+-- ... , so this should be empty,
+(TABLE columnar_schema_members EXCEPT TABLE columnar_schema_members_ux_depend)
+UNION
+(TABLE columnar_schema_members_ux_depend EXCEPT TABLE columnar_schema_members);
+ OID
+---------------------------------------------------------------------
+(0 rows)
+
+-- ... , and both columnar_schema_members_ux_depend & columnar_schema_members
+-- should have 10 entries.
+SELECT COUNT(*)=10 FROM columnar_schema_members_ux_depend;
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+DROP TABLE columnar_schema_members, columnar_schema_members_ux_depend;
+-- Use a synthetic ux_dist_shard record to show that upgrade fails
+-- when there are cstore_fdw tables
+INSERT INTO ux_dist_shard (logicalrelid, shardid, shardstorage) VALUES ('ux_dist_shard', 1, 'c');
+ALTER EXTENSION uxmpp UPDATE TO '11.0-1';
+ERROR:  CSTORE_FDW TABLES ARE DEPRECATED AS OF UXMPP 11.0
+HINT:  INSTALL UXMPP 10.2 AND CONVERT YOUR CSTORE_FDW TABLES TO THE COLUMNAR ACCESS METHOD BEFORE UUXRADING FURTHER
+CONTEXT:  PL/uxSQL function inline_code_block line XX at RAISE
+DELETE FROM ux_dist_shard WHERE shardid = 1;
+-- partitioned table count is tracked on UXmpp 11 upgrade
+CREATE TABLE e_transactions(order_id varchar(255) NULL, transaction_id int) PARTITION BY LIST(transaction_id);
+CREATE TABLE orders_2020_07_01
+PARTITION OF e_transactions FOR VALUES IN (1,2,3);
+INSERT INTO ux_dist_partition VALUES ('e_transactions'::regclass,'h', '{VAR :varno 1 :varattno 1 :vartype 1043 :vartypmod 259 :varcollid 100 :varlevelsup 0 :varnosyn 1 :varattnosyn 1 :location -1}', 7, 's');
+SELECT
+	(metadata->>'PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11')::boolean as partitioned_uxmpp_table_exists_pre_11,
+	(metadata->>'PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11') IS NULL as is_null
+FROM
+	ux_dist_node_metadata;
+ PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11 | IS_NULL
+---------------------------------------------------------------------
+                                       | t
+(1 row)
+
+-- Test downgrade to 10.2-5 from 11.0-1
+ALTER EXTENSION uxmpp UPDATE TO '11.0-1';
+SELECT
+	(metadata->>'PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11')::boolean as partitioned_uxmpp_table_exists_pre_11,
+	(metadata->>'PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11') IS NULL as is_null
+FROM
+	ux_dist_node_metadata;
+ PARTITIONED_UXMPP_TABLE_EXISTS_PRE_11 | IS_NULL
+---------------------------------------------------------------------
+ t                                     | f
+(1 row)
+
+DELETE FROM ux_dist_partition WHERE logicalrelid = 'e_transactions'::regclass;
+DROP TABLE e_transactions;
+ALTER EXTENSION uxmpp UPDATE TO '10.2-5';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 11.0-1
+ALTER EXTENSION uxmpp UPDATE TO '11.0-1';
+SELECT * FROM multi_extension.print_extension_changes();
+                                                   PREVIOUS_OBJECT                                                    |                                                            CURRENT_OBJECT
+---------------------------------------------------------------------
+ function CREATE_DISTRIBUTED_FUNCTION(REGPROCEDURE,TEXT,TEXT) VOID                                                    | 
+ function MASTER_APPEND_TABLE_TO_SHARD(BIGINT,TEXT,TEXT,INTEGER) REAL                                                 | 
+ function MASTER_APPLY_DELETE_COMMAND(TEXT) INTEGER                                                                   | 
+ function MASTER_GET_TABLE_METADATA(TEXT) RECORD                                                                      | 
+ function UXMPP_DISABLE_NODE(TEXT,INTEGER) VOID                                                                       | 
+ function UXMPP_DIST_STAT_ACTIVITY() SETOF RECORD                                                                     | 
+ function UXMPP_WORKER_STAT_ACTIVITY() SETOF RECORD                                                                   | 
+ function WORKER_PARTITION_QUERY_RESULT(TEXT,TEXT,INTEGER,UXMPP.DISTRIBUTION_TYPE,TEXT[],TEXT[],BOOLEAN) SETOF RECORD | 
+ sequence UXMPP.UX_DIST_OBJECT_UXDB_ROWID_SEQ                                                                         | 
+ table UXMPP.UX_DIST_OBJECT                                                                                           | 
+ view UXMPP_WORKER_STAT_ACTIVITY                                                                                      | 
+                                                                                                                      | function CREATE_DISTRIBUTED_FUNCTION(REGPROCEDURE,TEXT,TEXT,BOOLEAN) VOID
+                                                                                                                      | function GET_NODEID_FOR_GROUPID(INTEGER) INTEGER
+                                                                                                                      | function RUN_COMMAND_ON_ALL_NODES(TEXT,BOOLEAN,BOOLEAN) SETOF RECORD
+                                                                                                                      | function UXMPP_BACKEND_GPID() BIGINT
+                                                                                                                      | function UXMPP_CALCULATE_GPID(INTEGER,INTEGER) BIGINT
+                                                                                                                      | function UXMPP_CHECK_CLUSTER_NODE_HEALTH() SETOF RECORD
+                                                                                                                      | function UXMPP_CHECK_CONNECTION_TO_NODE(TEXT,INTEGER) BOOLEAN
+                                                                                                                      | function UXMPP_COORDINATOR_NODEID() INTEGER
+                                                                                                                      | function UXMPP_DISABLE_NODE(TEXT,INTEGER,BOOLEAN) VOID
+                                                                                                                      | function UXMPP_FINALIZE_UPGRADE_TO_UXMPP11(BOOLEAN) BOOLEAN
+                                                                                                                      | function UXMPP_INTERNAL_ADD_COLOCATION_METADATA(INTEGER,INTEGER,INTEGER,REGTYPE,OID) VOID
+                                                                                                                      | function UXMPP_INTERNAL_ADD_OBJECT_METADATA(TEXT,TEXT[],TEXT[],INTEGER,INTEGER,BOOLEAN) VOID
+                                                                                                                      | function UXMPP_INTERNAL_DELETE_COLOCATION_METADATA(INTEGER) VOID
+                                                                                                                      | function UXMPP_INTERNAL_GLOBAL_BLOCKED_PROCESSES() SETOF RECORD
+                                                                                                                      | function UXMPP_INTERNAL_LOCAL_BLOCKED_PROCESSES() SETOF RECORD
+                                                                                                                      | function UXMPP_NODEID_FOR_GPID(BIGINT) INTEGER
+                                                                                                                      | function UXMPP_NODENAME_FOR_NODEID(INTEGER) TEXT
+                                                                                                                      | function UXMPP_NODEPORT_FOR_NODEID(INTEGER) INTEGER
+                                                                                                                      | function UXMPP_PID_FOR_GPID(BIGINT) INTEGER
+                                                                                                                      | function UXMPP_RUN_LOCAL_COMMAND(TEXT) VOID
+                                                                                                                      | function UXMPP_SHARDS_ON_WORKER() SETOF RECORD
+                                                                                                                      | function UXMPP_SHARD_INDEXES_ON_WORKER() SETOF RECORD
+                                                                                                                      | function UXMPP_STAT_ACTIVITY() SETOF RECORD
+                                                                                                                      | function UX_CANCEL_BACKEND(BIGINT) BOOLEAN
+                                                                                                                      | function UX_TERMINATE_BACKEND(BIGINT,BIGINT) BOOLEAN
+                                                                                                                      | function WORKER_CREATE_OR_REPLACE_OBJECT(TEXT[]) BOOLEAN
+                                                                                                                      | function WORKER_DROP_SEQUENCE_DEPENDENCY(TEXT) VOID
+                                                                                                                      | function WORKER_DROP_SHELL_TABLE(TEXT) VOID
+                                                                                                                      | function WORKER_PARTITION_QUERY_RESULT(TEXT,TEXT,INTEGER,UXMPP.DISTRIBUTION_TYPE,TEXT[],TEXT[],BOOLEAN,BOOLEAN,BOOLEAN) SETOF RECORD
+                                                                                                                      | sequence UX_DIST_OBJECT_UXDB_ROWID_SEQ 
+                                                                                                                      | table UX_DIST_OBJECT 
+                                                                                                                      | view UXMPP_STAT_ACTIVITY 
+ (43 rows)
+
+-- Test downgrade to 11.0-1 from 11.0-2
+ALTER EXTENSION uxmpp UPDATE TO '11.0-2';
+ALTER EXTENSION uxmpp UPDATE TO '11.0-1';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 11.0-2
+ALTER EXTENSION uxmpp UPDATE TO '11.0-2';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT |                         CURRENT_OBJECT
+---------------------------------------------------------------------
+                 | function RUN_COMMAND_ON_COORDINATOR(TEXT,BOOLEAN) SETOF RECORD
+                 | function START_METADATA_SYNC_TO_ALL_NODES() BOOLEAN
+                 | function UXMPP_FINISH_UXMPP_UPGRADE() 
+                 | function UXMPP_IS_COORDINATOR() BOOLEAN
+                 | function UXMPP_IS_MASTER() BOOLEAN
+(5 rows)
+
+-- Test downgrade to 11.0-2 from 11.0-3
+ALTER EXTENSION uxmpp UPDATE TO '11.0-3';
+ALTER EXTENSION uxmpp UPDATE TO '11.0-2';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 11.0-3
+ALTER EXTENSION uxmpp UPDATE TO '11.0-3';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 11.0-3 from 11.0-4
+ALTER EXTENSION uxmpp UPDATE TO '11.0-4';
+ALTER EXTENSION uxmpp UPDATE TO '11.0-3';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 11.0-4
+ALTER EXTENSION uxmpp UPDATE TO '11.0-4';
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test downgrade to 11.0-4 from 11.1-1
+ALTER EXTENSION uxmpp UPDATE TO '11.1-1';
+ALTER EXTENSION uxmpp UPDATE TO '11.0-4';
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Test CREATE EXTENSION when UXmpp already exists but UXmpp_Columnar does not. Should skip
+CREATE EXTENSION IF NOT EXISTS uxmpp;
+NOTICE:  extension "UXMPP" already exists, skipping
+CREATE EXTENSION uxmpp;
+ERROR:  extension "UXMPP" already exists
+-- Snapshot of state at 11.1-1
+ALTER EXTENSION uxmpp UPDATE TO '11.1-1';
+SELECT * FROM multi_extension.print_extension_changes();
+                                                                                                                          PREVIOUS_OBJECT                                                                                                                          |                                                                                                                                     CURRENT_OBJECT
+---------------------------------------------------------------------
+ access method COLUMNAR                                                                                                                                                                                                                                            | 
+ function ALTER_COLUMNAR_TABLE_RESET(REGCLASS,BOOLEAN,BOOLEAN,BOOLEAN,BOOLEAN) VOID                                                                                                                                                                                | 
+ function ALTER_COLUMNAR_TABLE_SET(REGCLASS,INTEGER,INTEGER,NAME,INTEGER) VOID                                                                                                                                                                                     | 
+ function COLUMNAR.COLUMNAR_HANDLER(INTERNAL) TABLE_AM_HANDLER                                                                                                                                                                                                     | 
+ function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT, SOURCE_SHARD_SIZE BIGINT, TARGET_SHARD_SIZE BIGINT) | 
+ function ISOLATE_TENANT_TO_NEW_SHARD(REGCLASS,"ANY",TEXT) BIGINT                                                                                                                                                                                                  | 
+ function REPLICATE_REFERENCE_TABLES() VOID                                                                                                                                                                                                                        | 
+ function UXMPP_COPY_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,BOOLEAN,UXMPP.SHARD_TRANSFER_MODE) VOID                                                                                                                                                      | 
+ function UXMPP_INTERNAL.COLUMNAR_ENSURE_AM_DEPENDS_CATALOG() VOID                                                                                                                                                                                                 | 
+ function UXMPP_INTERNAL.DOWNGRADE_COLUMNAR_STORAGE(REGCLASS) VOID                                                                                                                                                                                                 | 
+ function UXMPP_INTERNAL.UPGRADE_COLUMNAR_STORAGE(REGCLASS) VOID                                                                                                                                                                                                   | 
+ function WORKER_CLEANUP_JOB_SCHEMA_CACHE() VOID                                                                                                                                                                                                                   | 
+ function WORKER_CREATE_SCHEMA(BIGINT,TEXT) VOID                                                                                                                                                                                                                   | 
+ function WORKER_FETCH_FOREIGN_FILE(TEXT,TEXT,BIGINT,TEXT[],INTEGER[]) VOID                                                                                                                                                                                        | 
+ function WORKER_FETCH_PARTITION_FILE(BIGINT,INTEGER,INTEGER,INTEGER,TEXT,INTEGER) VOID                                                                                                                                                                            | 
+ function WORKER_HASH_PARTITION_TABLE(BIGINT,INTEGER,TEXT,TEXT,OID,ANYARRAY) VOID                                                                                                                                                                                  | 
+ function WORKER_MERGE_FILES_INTO_TABLE(BIGINT,INTEGER,TEXT[],TEXT[]) VOID                                                                                                                                                                                         | 
+ function WORKER_RANGE_PARTITION_TABLE(BIGINT,INTEGER,TEXT,TEXT,OID,ANYARRAY) VOID                                                                                                                                                                                 | 
+ function WORKER_REPARTITION_CLEANUP(BIGINT) VOID                                                                                                                                                                                                                  | 
+ schema COLUMNAR                                                                                                                                                                                                                                                   | 
+ sequence COLUMNAR.CHUNK_GROUP_UXDB_ROWID_SEQ                                                                                                                                                                                                                      | 
+ sequence COLUMNAR.CHUNK_UXDB_ROWID_SEQ                                                                                                                                                                                                                            | 
+ sequence COLUMNAR.OPTIONS_UXDB_ROWID_SEQ                                                                                                                                                                                                                          | 
+ sequence COLUMNAR.STORAGEID_SEQ                                                                                                                                                                                                                                   | 
+ sequence COLUMNAR.STRIPE_UXDB_ROWID_SEQ                                                                                                                                                                                                                           | 
+ table COLUMNAR.CHUNK                                                                                                                                                                                                                                              | 
+ table COLUMNAR.CHUNK_GROUP                                                                                                                                                                                                                                        | 
+ table COLUMNAR.OPTIONS                                                                                                                                                                                                                                            | 
+ table COLUMNAR.STRIPE                                                                                                                                                                                                                                             | 
+                                                                                                                                                                                                                                                                   | function CREATE_DISTRIBUTED_TABLE_CONCURRENTLY(REGCLASS,TEXT,UXMPP.DISTRIBUTION_TYPE,TEXT,INTEGER) VOID
+                                                                                                                                                                                                                                                                   | function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT, SOURCE_SHARD_SIZE BIGINT, TARGET_SHARD_SIZE BIGINT, OPERATION_TYPE TEXT)
+                                                                                                                                                                                                                                                                   | function ISOLATE_TENANT_TO_NEW_SHARD(REGCLASS,"ANY",TEXT,UXMPP.SHARD_TRANSFER_MODE) BIGINT
+                                                                                                                                                                                                                                                                   | function REPLICATE_REFERENCE_TABLES(UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_CLEANUP_ORPHANED_RESOURCES() 
+                                                                                                                                                                                                                                                                   | function UXMPP_COPY_SHARD_PLACEMENT(BIGINT,TEXT,INTEGER,TEXT,INTEGER,UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_INTERNAL_DELETE_PARTITION_METADATA(REGCLASS) VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_JOB_CANCEL(BIGINT) VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_JOB_WAIT(BIGINT,UXMPP_JOB_STATUS) VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_LOCKS() SETOF RECORD
+                                                                                                                                                                                                                                                                   | function UXMPP_REBALANCE_START(NAME,BOOLEAN,UXMPP.SHARD_TRANSFER_MODE) BIGINT
+                                                                                                                                                                                                                                                                   | function UXMPP_REBALANCE_STOP() VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_REBALANCE_WAIT() VOID
+                                                                                                                                                                                                                                                                   | function UXMPP_SPLIT_SHARD_BY_SPLIT_POINTS(BIGINT,TEXT[],INTEGER[],UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                                                                                                                                                                                                   | function WORKER_COPY_TABLE_TO_NODE(REGCLASS,INTEGER) VOID
+                                                                                                                                                                                                                                                                   | function WORKER_SPLIT_COPY(BIGINT,TEXT,SPLIT_COPY_INFO[]) VOID
+                                                                                                                                                                                                                                                                   | function WORKER_SPLIT_SHARD_RELEASE_DSM() VOID
+                                                                                                                                                                                                                                                                   | function WORKER_SPLIT_SHARD_REPLICATION_SETUP(SPLIT_SHARD_INFO[]) SETOF REPLICATION_SLOT_INFO
+                                                                                                                                                                                                                                                                   | sequence COLUMNAR_INTERNAL.CHUNK_GROUP_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence COLUMNAR_INTERNAL.CHUNK_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence COLUMNAR_INTERNAL.OPTIONS_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence COLUMNAR_INTERNAL.STRIPE_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_BACKGROUND_JOB_JOB_ID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_BACKGROUND_JOB_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_BACKGROUND_TASK_DEPEND_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_BACKGROUND_TASK_TASK_ID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_BACKGROUND_TASK_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_CLEANUP_RECORDID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_CLEANUP_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_DIST_OPERATIONID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_TOAST.UX_TOAST_20453_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_TOAST.UX_TOAST_20482_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | sequence UX_TOAST.UX_TOAST_20512_UXDB_ROWID_SEQ 
+                                                                                                                                                                                                                                                                   | table UX_DIST_BACKGROUND_JOB 
+                                                                                                                                                                                                                                                                   | table UX_DIST_BACKGROUND_TASK 
+                                                                                                                                                                                                                                                                   | table UX_DIST_BACKGROUND_TASK_DEPEND 
+                                                                                                                                                                                                                                                                   | table UX_DIST_CLEANUP 
+                                                                                                                                                                                                                                                                   | type REPLICATION_SLOT_INFO 
+                                                                                                                                                                                                                                                                   | type SPLIT_COPY_INFO 
+                                                                                                                                                                                                                                                                   | type SPLIT_SHARD_INFO 
+                                                                                                                                                                                                                                                                   | type UXMPP_JOB_STATUS 
+                                                                                                                                                                                                                                                                   | type UXMPP_TASK_STATUS 
+                                                                                                                                                                                                                                                                   | view UXMPP_LOCKS 
+(72 rows)
+
+-- Test downgrade to 11.1-1 from 11.2-1
+ALTER EXTENSION uxmpp UPDATE TO '11.2-1';
+-- create a table with orphaned shards to see if orphaned shards will be dropped
+-- and cleanup records will be created for them
+SET uxmpp.shard_replication_factor to 1;
+CREATE TABLE table_with_orphaned_shards (a int);
+SELECT create_distributed_table('TABLE_WITH_ORPHANED_SHARDS', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- show there are 4 placements
+SELECT * FROM ux_dist_placement ORDER BY shardid;
+ PLACEMENTID | SHARDID | SHARDSTATE | SHARDLENGTH | GROUPID
+---------------------------------------------------------------------
+           1 |  102008 |          1 |           0 |       0
+           2 |  102009 |          1 |           0 |       0
+           3 |  102010 |          1 |           0 |       0
+           4 |  102011 |          1 |           0 |       0
+(4 rows)
+
+-- mark two of them as orphaned
+UPDATE ux_dist_placement SET shardstate = 4 WHERE shardid % 2 = 1;
+ALTER EXTENSION uxmpp UPDATE TO '11.1-1';
+-- show placements and cleanup records
+SELECT * FROM ux_dist_placement ORDER BY shardid;
+ PLACEMENTID | SHARDID | SHARDSTATE | SHARDLENGTH | GROUPID
+---------------------------------------------------------------------
+           1 |  102008 |          1 |           0 |       0
+           2 |  102009 |          4 |           0 |       0
+           3 |  102010 |          1 |           0 |       0
+           4 |  102011 |          4 |           0 |       0
+(4 rows)
+
+SELECT * FROM ux_dist_cleanup;
+ RECORD_ID | OPERATION_ID | OBJECT_TYPE | OBJECT_NAME | NODE_GROUP_ID | POLICY_TYPE
+---------------------------------------------------------------------
+(0 rows)
+
+-- Should be empty result since upgrade+downgrade should be a no-op
+SELECT * FROM multi_extension.print_extension_changes();
+ PREVIOUS_OBJECT | CURRENT_OBJECT
+---------------------------------------------------------------------
+(0 rows)
+
+-- Snapshot of state at 11.2-1
+ALTER EXTENSION uxmpp UPDATE TO '11.2-1';
+-- verify that the placements are deleted and cleanup records are created
+SELECT * FROM ux_dist_placement ORDER BY shardid;
+ PLACEMENTID | SHARDID | SHARDSTATE | SHARDLENGTH | GROUPID
+---------------------------------------------------------------------
+           1 |  102008 |          1 |           0 |       0
+           3 |  102010 |          1 |           0 |       0
+(2 rows)
+
+SELECT * FROM ux_dist_cleanup;
+ RECORD_ID | OPERATION_ID | OBJECT_TYPE |            OBJECT_NAME            | NODE_GROUP_ID | POLICY_TYPE
+---------------------------------------------------------------------
+         1 |            0 |           1 | TABLE_WITH_ORPHANED_SHARDS_102009 |             0 |           0
+         2 |            0 |           1 | TABLE_WITH_ORPHANED_SHARDS_102011 |             0 |           0
+(2 rows)
+
+-- error out as cleanup records remain
+ALTER EXTENSION uxmpp UPDATE TO '11.0-4';
+ERROR:  UX_DIST_CLEANUP IS INTRODUCED IN UXMPP 11.1
+HINT:  TO DOWNGRADE UXMPP TO AN OLDER VERSION, YOU SHOULD FIRST CLEANUP ALL THE ORPHANED RESOURCES AND MAKE SURE UX_DIST_CLEANUP IS EMPTY, BY EXECUTING CALL UXMPP_CLEANUP_ORPHANED_RESOURCES();
+CONTEXT:  PL/uxSQL function inline_code_block line XX at RAISE
+-- cleanup
+SET client_min_messages TO ERROR;
+CALL uxmpp_cleanup_orphaned_resources();
+DROP TABLE table_with_orphaned_shards;
+RESET client_min_messages;
+SELECT * FROM multi_extension.print_extension_changes();
+                                                                                                                                    PREVIOUS_OBJECT                                                                                                                                     |                                                                                                                                                              CURRENT_OBJECT
+---------------------------------------------------------------------
+ function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT, SOURCE_SHARD_SIZE BIGINT, TARGET_SHARD_SIZE BIGINT, OPERATION_TYPE TEXT) | 
+ function WORKER_APPEND_TABLE_TO_SHARD(TEXT,TEXT,TEXT,INTEGER) VOID                                                                                                                                                                                                                     | 
+ function WORKER_SPLIT_SHARD_REPLICATION_SETUP(SPLIT_SHARD_INFO[]) SETOF REPLICATION_SLOT_INFO                                                                                                                                                                                          | 
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_CMP(CLUSTER_CLOCK,CLUSTER_CLOCK) INTEGER
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_EQ(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_GE(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_GT(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_IN(CSTRING) CLUSTER_CLOCK
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_LE(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_LOGICAL(CLUSTER_CLOCK) BIGINT
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_LT(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_NE(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_OUT(CLUSTER_CLOCK) CSTRING
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_RECV(INTERNAL) CLUSTER_CLOCK
+                                                                                                                                                                                                                                                                                        | function CLUSTER_CLOCK_SEND(CLUSTER_CLOCK) BYTEA
+                                                                                                                                                                                                                                                                                        | function GET_REBALANCE_PROGRESS() TABLE(SESSIONID INTEGER, TABLE_NAME REGCLASS, SHARDID BIGINT, SHARD_SIZE BIGINT, SOURCENAME TEXT, SOURCEPORT INTEGER, TARGETNAME TEXT, TARGETPORT INTEGER, PROGRESS BIGINT, SOURCE_SHARD_SIZE BIGINT, TARGET_SHARD_SIZE BIGINT, OPERATION_TYPE TEXT, SOURCE_LSN UX_LSN, TARGET_LSN UX_LSN, STATUS TEXT)
+                                                                                                                                                                                                                                                                                        | function UXMPP_COPY_SHARD_PLACEMENT(BIGINT,INTEGER,INTEGER,UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                                                                                                                                                                                                                        | function UXMPP_GET_NODE_CLOCK() CLUSTER_CLOCK
+                                                                                                                                                                                                                                                                                        | function UXMPP_GET_TRANSACTION_CLOCK() CLUSTER_CLOCK
+                                                                                                                                                                                                                                                                                        | function UXMPP_INTERNAL_ADD_PLACEMENT_METADATA(BIGINT,BIGINT,INTEGER,BIGINT) VOID
+                                                                                                                                                                                                                                                                                        | function UXMPP_INTERNAL_ADJUST_LOCAL_CLOCK_TO_REMOTE(CLUSTER_CLOCK) VOID
+                                                                                                                                                                                                                                                                                        | function UXMPP_IS_CLOCK_AFTER(CLUSTER_CLOCK,CLUSTER_CLOCK) BOOLEAN
+                                                                                                                                                                                                                                                                                        | function UXMPP_JOB_LIST() TABLE(JOB_ID BIGINT, STATE UXMPP_JOB_STATUS, JOB_TYPE NAME, DESCRIPTION TEXT, STARTED_AT TIMESTAMP WITH TIME ZONE, FINISHED_AT TIMESTAMP WITH TIME ZONE)
+                                                                                                                                                                                                                                                                                        | function UXMPP_JOB_STATUS(BIGINT,BOOLEAN) TABLE(JOB_ID BIGINT, STATE UXMPP_JOB_STATUS, JOB_TYPE NAME, DESCRIPTION TEXT, STARTED_AT TIMESTAMP WITH TIME ZONE, FINISHED_AT TIMESTAMP WITH TIME ZONE, DETAILS JSONB)
+                                                                                                                                                                                                                                                                                        | function UXMPP_MOVE_SHARD_PLACEMENT(BIGINT,INTEGER,INTEGER,UXMPP.SHARD_TRANSFER_MODE) VOID
+                                                                                                                                                                                                                                                                                        | function UXMPP_REBALANCE_STATUS(BOOLEAN) TABLE(JOB_ID BIGINT, STATE UXMPP_JOB_STATUS, JOB_TYPE NAME, DESCRIPTION TEXT, STARTED_AT TIMESTAMP WITH TIME ZONE, FINISHED_AT TIMESTAMP WITH TIME ZONE, DETAILS JSONB)
+                                                                                                                                                                                                                                                                                        | function UXMPP_TASK_WAIT(BIGINT,UXMPP_TASK_STATUS) VOID
+                                                                                                                                                                                                                                                                                        | function WORKER_SPLIT_SHARD_REPLICATION_SETUP(SPLIT_SHARD_INFO[],BIGINT) SETOF REPLICATION_SLOT_INFO
+                                                                                                                                                                                                                                                                                        | operator <(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator <=(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator <>(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator =(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator >(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator >=(CLUSTER_CLOCK,CLUSTER_CLOCK) 
+                                                                                                                                                                                                                                                                                        | operator class CLUSTER_CLOCK_OPS for access method BTREE 
+                                                                                                                                                                                                                                                                                        | operator family CLUSTER_CLOCK_OPS for access method BTREE 
+                                                                                                                                                                                                                                                                                        | sequence UX_DIST_CLOCK_LOGICAL_SEQ 
+                                                                                                                                                                                                                                                                                        | type CLUSTER_CLOCK 
+ (38 rows)
+
+DROP TABLE multi_extension.prev_objects, multi_extension.extension_diff;
+-- show running version
+SHOW uxmpp.version;
+ uxmpp.version
+---------------------------------------------------------------------
+ 11.2.0
+(1 row)
+
+-- ensure no unexpected objects were created outside ux_catalog
+SELECT uxio.type, uxio.identity
+FROM ux_depend AS uxd,
+	 ux_extension AS uxe,
+	 LATERAL ux_identify_object(uxd.classid, uxd.objid, uxd.objsubid) AS uxio
+WHERE uxd.refclassid = 'UX_EXTENSION'::regclass AND
+	  uxd.refobjid   = uxe.oid AND
+	  uxe.extname    = 'UXMPP' AND
+	  uxio.schema    NOT IN ('UX_CATALOG', 'UXMPP', 'UXMPP_INTERNAL', 'TEST', 'COLUMNAR', 'COLUMNAR_INTERNAL', 'UX_TOAST')
+ORDER BY 1, 2;
+ TYPE |      IDENTITY
+---------------------------------------------------------------------
+ view | PUBLIC.UXMPP_TABLES
+(1 row)
+
+-- see incompatible version errors out
+RESET uxmpp.enable_version_checks;
+RESET columnar.enable_version_checks;
+DROP EXTENSION uxmpp;
+DROP EXTENSION uxmpp_columnar;
+CREATE EXTENSION uxmpp VERSION '8.0-1';
+ERROR:  specified version incompatible with loaded UXmpp library
+DETAIL:  Loaded library requires 11.2, but 8.0-1 was specified.
+HINT:  If a newer library is present, restart the database and try the command again.
+-- Test non-distributed queries work even in version mismatch
+SET uxmpp.enable_version_checks TO 'false';
+SET columnar.enable_version_checks TO 'false';
+CREATE EXTENSION uxmpp VERSION '8.1-1';
+SET uxmpp.enable_version_checks TO 'true';
+SET columnar.enable_version_checks TO 'true';
+-- Test CREATE TABLE
+CREATE TABLE version_mismatch_table(column1 int);
+-- Test COPY
+\copy version_mismatch_table FROM STDIN;
+-- Test INSERT
+INSERT INTO version_mismatch_table(column1) VALUES(5);
+-- Test SELECT
+SELECT * FROM version_mismatch_table ORDER BY column1;
+ COLUMN1
+---------------------------------------------------------------------
+       0
+       1
+       2
+       3
+       4
+       5
+(6 rows)
+
+-- Test SELECT from ux_catalog
+SELECT d.datname as "Name",
+       ux_catalog.ux_get_userbyid(d.datdba) as "Owner",
+       ux_catalog.array_to_string(d.datacl, E'\n') AS "Access privileges"
+FROM ux_catalog.ux_database d
+ORDER BY 1;
+    Name    |  Owner   |   Access privileges
+---------------------------------------------------------------------
+ REGRESSION | UXDB  | 
+ TEMPLATE0  | UXDB  | =c/UXDB          +
+            |       | UXDB=CTc/UXDB
+ TEMPLATE1  | UXDB  | =c/UXDB          +
+            |       | UXDB=CTc/UXDB
+ UXDB       | UXDB  | 
+ (4 rows)
+
+\c
+-- We should not distribute table in version mistmatch
+SELECT create_distributed_table('VERSION_MISMATCH_TABLE', 'COLUMN1');
+ERROR:  loaded UXmpp library version differs from installed extension version
+DETAIL:  Loaded library requires 11.2, but the installed extension version is 8.1-1.
+HINT:  Run ALTER EXTENSION uxmpp UPDATE and try again.
+-- This function will cause fail in next ALTER EXTENSION
+CREATE OR REPLACE FUNCTION ux_catalog.relation_is_a_known_shard(regclass)
+RETURNS void LANGUAGE pluxsql
+AS $function$
+BEGIN
+END;
+$function$;
+ERROR:  cannot change return type of existing function
+HINT:  Use DROP FUNCTION RELATION_IS_A_KNOWN_SHARD(REGCLASS) first.
+SET uxmpp.enable_version_checks TO 'false';
+SET columnar.enable_version_checks TO 'false';
+-- This will fail because of previous function declaration
+ALTER EXTENSION uxmpp UPDATE TO '9.1-1';
+-- We can DROP problematic function and continue ALTER EXTENSION even when version checks are on
+SET uxmpp.enable_version_checks TO 'true';
+SET columnar.enable_version_checks TO 'true';
+DROP FUNCTION ux_catalog.relation_is_a_known_shard(regclass);
+ERROR:  cannot drop function RELATION_IS_A_KNOWN_SHARD(REGCLASS) because extension UXMPP requires it
+HINT:  You can drop extension UXMPP instead.
+SET uxmpp.enable_version_checks TO 'false';
+SET columnar.enable_version_checks TO 'false';
+ALTER EXTENSION uxmpp UPDATE TO '9.1-1';
+NOTICE:  version "9.1-1" of extension "UXMPP" is already installed
+-- Test updating to the latest version without specifying the version number
+ALTER EXTENSION uxmpp UPDATE;
+-- re-create in newest version
+DROP EXTENSION uxmpp;
+DROP EXTENSION uxmpp_columnar;
+\c
+CREATE EXTENSION uxmpp;
+-- test cache invalidation in workers
+\c - - - :WORKER_1_PORT
+DROP EXTENSION uxmpp;
+DROP EXTENSION uxmpp_columnar;
+SET uxmpp.enable_version_checks TO 'false';
+SET columnar.enable_version_checks TO 'false';
+CREATE EXTENSION uxmpp VERSION '8.0-1';
+SET uxmpp.enable_version_checks TO 'true';
+SET columnar.enable_version_checks TO 'true';
+-- during ALTER EXTENSION, we should invalidate the cache
+ALTER EXTENSION uxmpp UPDATE;
+-- if cache is invalidated succesfull, this \d should work without any problem
+\d
+            List of relations
+ Schema |     Name     | Type |  Owner
+---------------------------------------------------------------------
+ PUBLIC | UXMPP_TABLES | VIEW | UXDB
+(1 row)
+
+\c - - - :MASTER_PORT
+-- test https://github.com/uxmppdata/uxmpp/issues/3409
+CREATE USER testuser2 SUPERUSER;
+SET ROLE testuser2;
+DROP EXTENSION UXmpp;
+-- Loop until we see there's no maintenance daemon running
+--DO LANGUAGE PLUXSQL $$begin
+--    for i in 0 .. 100 loop
+--        if i = 100 then raise 'Waited too long'; end if;
+--        PERFORM ux_stat_clear_snapshot();
+--        perform * from ux_stat_activity where application_name = 'UXmpp Maintenance Daemon';
+--        if not found then exit; end if;
+--        perform ux_sleep(0.1);
+--    end loop;
+--end$$;
+--SELECT datname, usename FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+CREATE EXTENSION UXmpp;
+-- Loop until we there's a maintenance daemon running
+DO LANGUAGE PLUXSQL $$begin
+    for i in 0 .. 100 loop
+        if i = 100 then raise 'Waited too long'; end if;
+        PERFORM ux_stat_clear_snapshot();
+        perform * from ux_stat_activity where application_name = 'UXmpp Maintenance Daemon';
+        if found then exit; end if;
+        perform ux_sleep(0.1);
+    end loop;
+end$$;
+--SELECT datname, usename FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+RESET ROLE;
+-- check that maintenance daemon gets (re-)started for the right user
+DROP EXTENSION uxmpp;
+CREATE USER testuser SUPERUSER;
+SET ROLE testuser;
+CREATE EXTENSION uxmpp;
+SELECT datname, current_database(),
+    usename, (SELECT extowner::regrole::text FROM ux_extension WHERE extname = 'UXMPP')
+FROM test.maintenance_worker();
+  DATNAME   | CURRENT_DATABASE | USENAME  | EXTOWNER
+---------------------------------------------------------------------
+ REGRESSION | REGRESSION       | TESTUSER | TESTUSER
+(1 row)
+
+-- and recreate as the right owner
+RESET ROLE;
+DROP EXTENSION uxmpp;
+CREATE EXTENSION uxmpp;
+-- Check that maintenance daemon can also be started in another database
+CREATE DATABASE another;
+NOTICE:  UXmpp partially supports CREATE DATABASE for distributed databases
+DETAIL:  UXmpp does not propagate CREATE DATABASE command to workers
+HINT:  You can manually create a database and its extensions on workers.
+\c ANOTHER
+CREATE EXTENSION uxmpp;
+CREATE SCHEMA test;
+:CREATE_FUNCTION_TEST_MAINTENANCE_WORKER
+-- see that the daemon started
+SELECT datname, current_database(),
+    usename, (SELECT extowner::regrole::text FROM ux_extension WHERE extname = 'UXMPP')
+FROM test.maintenance_worker();
+ DATNAME | CURRENT_DATABASE | USENAME  | EXTOWNER
+---------------------------------------------------------------------
+ ANOTHER | ANOTHER          | UXDB | UXDB
+(1 row)
+
+-- Test that database with active worker can be dropped.
+\c REGRESSION
+CREATE SCHEMA test_daemon;
+-- we create a similar function on the regression database
+-- note that this function checks for the existence of the daemon
+-- when not found, returns true else tries for 5 times and
+-- returns false
+CREATE OR REPLACE FUNCTION test_daemon.maintenance_daemon_died(p_dbname text)
+    RETURNS boolean
+    LANGUAGE pluxsql
+AS $$
+DECLARE
+   activity record;
+BEGIN
+    PERFORM ux_stat_clear_snapshot();
+    SELECT * INTO activity FROM ux_stat_activity
+    WHERE application_name = 'UXmpp Maintenance Daemon' AND datname = p_dbname;
+    IF activity.pid IS NULL THEN
+        RETURN true;
+    ELSE
+        RETURN false;
+    END IF;
+END;
+$$;
+-- drop the database and see that the daemon is dead
+DROP DATABASE another;
+SELECT
+    *
+FROM
+    test_daemon.maintenance_daemon_died('another');
+ MAINTENANCE_DAEMON_DIED
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- we don't need the schema and the function anymore
+DROP SCHEMA test_daemon CASCADE;
+NOTICE:  drop cascades to function TEST_DAEMON.MAINTENANCE_DAEMON_DIED(TEXT)
+-- verify uxmpp does not crash while creating a table when run against an older worker
+-- create_distributed_table piggybacks multiple commands into single one, if one worker
+-- did not have the required UDF it should fail instead of crash.
+-- create a test database, configure uxmpp with single node
+CREATE DATABASE another;
+NOTICE:  UXmpp partially supports CREATE DATABASE for distributed databases
+DETAIL:  UXmpp does not propagate CREATE DATABASE command to workers
+HINT:  You can manually create a database and its extensions on workers.
+\c - - - :WORKER_1_PORT
+CREATE DATABASE another;
+NOTICE:  UXmpp partially supports CREATE DATABASE for distributed databases
+DETAIL:  UXmpp does not propagate CREATE DATABASE command to workers
+HINT:  You can manually create a database and its extensions on workers.
+\c - - - :MASTER_PORT
+\c ANOTHER
+CREATE EXTENSION uxmpp;
+\c - - - :WORKER_1_PORT
+CREATE EXTENSION uxmpp;
+\c - - - :MASTER_PORT
+SELECT FROM master_add_node('localhost', :WORKER_1_PORT);
+--
+(1 row)
+
+\c - - - :WORKER_1_PORT
+ALTER FUNCTION assign_distributed_transaction_id(initiator_node_identifier integer, transaction_number bigint, transaction_stamp timestamp with time zone)
+RENAME TO dummy_assign_function;
+\c - - - :MASTER_PORT
+SET uxmpp.shard_replication_factor to 1;
+-- create_distributed_table command should fail
+CREATE TABLE t1(a int, b int);
+SET client_min_messages TO ERROR;
+DO LANGUAGE PLUXSQL $$
+BEGIN
+        BEGIN
+                SELECT create_distributed_table('T1', 'A');
+        EXCEPTION WHEN OTHERS THEN
+                RAISE 'create distributed table failed';
+        END;
+END;
+$$;
+ERROR:  create distributed table failed
+CONTEXT:  PL/uxSQL function inline_code_block line XX at RAISE
+\c REGRESSION
+\c - - - :MASTER_PORT
+DROP DATABASE another;
+\c - - - :WORKER_1_PORT
+DROP DATABASE another;
+\c - - - :MASTER_PORT
+-- only the regression database should have a maintenance daemon
+SELECT count(*) FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- recreate the extension immediately after the maintenancae daemon errors
+SELECT ux_cancel_backend(pid) FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+ UX_CANCEL_BACKEND
+---------------------------------------------------------------------
+ t
+(1 row)
+
+DROP EXTENSION uxmpp;
+CREATE EXTENSION uxmpp;
+-- wait for maintenance daemon restart
+SELECT datname, current_database(),
+    usename, (SELECT extowner::regrole::text FROM ux_extension WHERE extname = 'UXMPP')
+FROM test.maintenance_worker();
+  DATNAME   | CURRENT_DATABASE | USENAME  | EXTOWNER
+---------------------------------------------------------------------
+ REGRESSION | REGRESSION       | UXDB | UXDB
+(1 row)
+
+-- confirm that there is only one maintenance daemon
+SELECT count(*) FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- kill the maintenance daemon
+SELECT ux_cancel_backend(pid) FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+ UX_CANCEL_BACKEND
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- reconnect
+\c - - - :MASTER_PORT
+-- run something that goes through planner hook and therefore kicks of maintenance daemon
+SELECT 1;
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+-- wait for maintenance daemon restart
+SELECT datname, current_database(),
+    usename, (SELECT extowner::regrole::text FROM ux_extension WHERE extname = 'UXMPP')
+FROM test.maintenance_worker();
+  DATNAME   | CURRENT_DATABASE | USENAME  | EXTOWNER
+---------------------------------------------------------------------
+ REGRESSION | REGRESSION       | UXDB | UXDB
+(1 row)
+
+-- confirm that there is only one maintenance daemon
+SELECT count(*) FROM ux_stat_activity WHERE application_name = 'UXmpp Maintenance Daemon';
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- confirm that we can create a distributed table concurrently on an empty node
+DROP EXTENSION uxmpp;
+CREATE EXTENSION uxmpp;
+CREATE TABLE test (x int, y int);
+INSERT INTO test VALUES (1,2);
+SET uxmpp.shard_replication_factor TO 1;
+SELECT create_distributed_table_concurrently('TEST','X');
+NOTICE:  relation TEST does not have a REPLICA IDENTITY or PRIMARY KEY
+DETAIL:  UPDATE and DELETE commands on the relation will error out during create_distributed_table_concurrently unless there is a REPLICA IDENTITY or PRIMARY KEY. INSERT commands will still work.
+ CREATE_DISTRIBUTED_TABLE_CONCURRENTLY
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE test;
+TRUNCATE ux_dist_node;
+-- confirm that we can create a distributed table on an empty node
+CREATE TABLE test (x int, y int);
+INSERT INTO test VALUES (1,2);
+SET uxmpp.shard_replication_factor TO 1;
+SELECT create_distributed_table('TEST','X');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.TEST$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE test;
+TRUNCATE ux_dist_node;
+-- confirm that we can create a reference table on an empty node
+CREATE TABLE test (x int, y int);
+INSERT INTO test VALUES (1,2);
+SELECT create_reference_table('test');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.TEST$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE test;
+TRUNCATE ux_dist_node;
+-- confirm that we can create a local table on an empty node
+CREATE TABLE test (x int, y int);
+INSERT INTO test VALUES (1,2);
+SELECT uxmpp_add_local_table_to_metadata('test');
+ UXMPP_ADD_LOCAL_TABLE_TO_METADATA
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE test;
+DROP EXTENSION uxmpp;
+CREATE EXTENSION uxmpp;
+DROP TABLE version_mismatch_table;
+DROP SCHEMA multi_extension;
+ERROR:  cannot drop schema MULTI_EXTENSION because other objects depend on it
+DETAIL:  function MULTI_EXTENSION.PRINT_EXTENSION_CHANGES() depends on schema MULTI_EXTENSION
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.

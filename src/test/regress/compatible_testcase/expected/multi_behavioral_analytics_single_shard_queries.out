@@ -1,0 +1,411 @@
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- VANILLA FUNNEL QUERY -- SINGLE SHARD
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, VALUE_1_AGG)
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+    WHERE U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 2
+      AND E.EVENT_TYPE IN (2,3)
+  ) T
+  GROUP BY USER_ID
+) Q
+WHERE USER_ID = 2;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     1 |     1 | 2.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- VANILLA FUNNEL QUERY -- TWO SHARDS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, VALUE_1_AGG)
+SELECT USER_ID, ARRAY_LENGTH(EVENTS_TABLE, 1)
+FROM (
+  SELECT USER_ID, ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE
+  FROM (
+    SELECT U.USER_ID, E.EVENT_TYPE::TEXT AS EVENT, E.TIME
+    FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+    WHERE U.USER_ID = E.USER_ID AND
+    (U.USER_ID = 1 OR U.USER_ID = 2) AND
+    (E.USER_ID = 1 OR E.USER_ID = 2)
+      AND E.EVENT_TYPE IN (1, 2)
+  ) T
+  GROUP BY USER_ID
+) Q
+WHERE (USER_ID = 1 OR USER_ID = 2);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     2 |     2 | 1.5000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+--  FUNNEL GROUPED BY WHETHER OR NOT A USER HAS DONE AN EVENT -- SINGLE SHARD QUERY
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, VALUE_1_AGG, VALUE_2_AGG )
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT)
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 2
+      AND E.EVENT_TYPE IN (1, 2)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND U.USER_ID >= 1
+      AND U.USER_ID <= 2
+      AND E.EVENT_TYPE IN (3, 4)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE  E.USER_ID >= 1
+      AND E.USER_ID <= 2
+      AND E.EVENT_TYPE IN (5, 6)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  WHERE T1.USER_ID = 2
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT;
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+--  FUNNEL GROUPED BY WHETHER OR NOT A USER HAS DONE AN EVENT -- TWO SHARDS QUERY
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, VALUE_1_AGG, VALUE_2_AGG )
+SELECT USER_ID, SUM(ARRAY_LENGTH(EVENTS_TABLE, 1)), LENGTH(HASDONE_EVENT)
+FROM (
+  SELECT
+    T1.USER_ID,
+    ARRAY_AGG(EVENT ORDER BY TIME) AS EVENTS_TABLE,
+    COALESCE(HASDONE_EVENT, 'HAS NOT DONE EVENT') AS HASDONE_EVENT
+  FROM (
+    (
+      SELECT U.USER_ID, 'STEP=>1'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+          EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND (E.USER_ID = 2 OR E.USER_ID = 3)
+      AND E.EVENT_TYPE IN (1, 2)
+    )
+    UNION
+    (
+      SELECT U.USER_ID, 'STEP=>2'::TEXT AS EVENT, E.TIME
+      FROM USERS_TABLE AS U,
+         EVENTS_TABLE AS E
+      WHERE  U.USER_ID = E.USER_ID
+      AND (E.USER_ID = 2 OR E.USER_ID = 3)
+      AND E.EVENT_TYPE IN (3, 4)
+    )
+  ) T1 LEFT JOIN (
+      SELECT DISTINCT USER_ID,
+        'HAS DONE EVENT'::TEXT AS HASDONE_EVENT
+      FROM  EVENTS_TABLE AS E
+      WHERE
+      (E.USER_ID = 2 OR E.USER_ID = 3)
+      AND E.EVENT_TYPE IN (4, 5)
+  ) T2 ON (T1.USER_ID = T2.USER_ID)
+  WHERE (T1.USER_ID = 2 OR T1.USER_ID = 1)
+  GROUP BY  T1.USER_ID, HASDONE_EVENT
+) T GROUP BY USER_ID, HASDONE_EVENT;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     1 |     1 | 2.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- MOST RECENTLY SEEN USERS_TABLE EVENTS_TABLE -- SINGLE SHARD QUERY
+---------------------------------------------------------------------
+-- NOTE THAT WE DON'T USE ORDER BY/LIMIT YET
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 1 AND
+        USER_ID <= 5 AND
+        USERS_TABLE.VALUE_1 > 1 AND USERS_TABLE.VALUE_1 < 4
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE USER_ID = U.USER_ID AND
+          EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 4
+        ) T ON TRUE
+        WHERE USER_ID = 5
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     1 |     1 | 5.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- MOST RECENTLY SEEN USERS_TABLE EVENTS_TABLE -- TWO SHARDS QUERY
+---------------------------------------------------------------------
+-- NOTE THAT WE DON'T USE ORDER BY/LIMIT YET
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID, AGG_TIME, VALUE_2_AGG)
+SELECT
+    USER_ID,
+    USER_LASTSEEN,
+    ARRAY_LENGTH(EVENT_ARRAY, 1)
+FROM (
+    SELECT
+        USER_ID,
+        MAX(U.TIME) AS USER_LASTSEEN,
+        ARRAY_AGG(EVENT_TYPE ORDER BY U.TIME) AS EVENT_ARRAY
+    FROM (
+        SELECT USER_ID, TIME
+        FROM USERS_TABLE
+        WHERE
+        USER_ID >= 1 AND
+        USER_ID <= 5 AND
+        (USER_ID = 5 OR USER_ID = 1) AND
+        USERS_TABLE.VALUE_1 > 1 AND USERS_TABLE.VALUE_1 < 4
+        ) U LEFT JOIN LATERAL (
+          SELECT EVENT_TYPE, TIME
+          FROM EVENTS_TABLE
+          WHERE USER_ID = U.USER_ID AND (USER_ID = 5 OR USER_ID = 1) AND
+          EVENTS_TABLE.EVENT_TYPE > 1 AND EVENTS_TABLE.EVENT_TYPE < 4
+        ) T ON TRUE
+        WHERE (USER_ID = 5 OR USER_ID = 1)
+        GROUP BY USER_ID
+) AS SHARD_UNION
+ORDER BY USER_LASTSEEN DESC;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     2 |     2 | 3.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- COUNT THE NUMBER OF DISTINCT USERS_TABLE WHO ARE IN SEGMENT X AND Y AND Z -- SINGLE SHARD
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID)
+SELECT DISTINCT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 1 AND VALUE_1 <= 2)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 3 AND VALUE_1 <= 4)
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 5 AND VALUE_1 <= 6)
+    AND USER_ID = 1;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |          AVG
+---------------------------------------------------------------------
+     1 |     1 | 1.00000000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- COUNT THE NUMBER OF DISTINCT USERS_TABLE WHO ARE IN SEGMENT X AND Y AND Z -- TWO SHARDS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND (USER_ID)
+SELECT DISTINCT USER_ID
+FROM USERS_TABLE
+WHERE USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 1 AND VALUE_1 <= 2 AND (USER_ID = 1 OR USER_ID = 2))
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE VALUE_1 >= 3 AND VALUE_1 <= 4 AND (USER_ID = 1 OR USER_ID = 2))
+    AND USER_ID IN (SELECT USER_ID FROM USERS_TABLE WHERE  VALUE_1 >= 5 AND VALUE_1 <= 6 AND (USER_ID = 1 OR USER_ID = 2))
+    AND (USER_ID = 1 OR USER_ID = 2);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |          AVG
+---------------------------------------------------------------------
+     1 |     1 | 1.00000000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FIND CUSTOMERS WHO HAVE DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- SINGLE SHARD
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 1 AND VALUE_1 < 4
+  AND VALUE_2 >= 1
+  AND EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE>1  AND EVENT_TYPE < 3 AND VALUE_3 > 1 AND USER_ID=USERS_TABLE.USER_ID)
+  AND USER_ID = 2;
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     7 |     1 | 2.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- FIND CUSTOMERS WHO HAVE DONE X, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- TWO SHARDS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_1 > 1 AND VALUE_1 < 4
+  AND VALUE_2 >= 1
+  AND EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE>0  AND EVENT_TYPE < 2 AND VALUE_3 > 1 AND (USER_ID = 2 OR USER_ID = 1) AND USER_ID=USERS_TABLE.USER_ID)
+  AND (USER_ID = 2 OR USER_ID = 1);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+    10 |     2 | 1.7000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND HAVEN'T DONE Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- SINGLE SHARD
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_2 >= 2
+  AND USER_ID = 1
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 1 AND EVENT_TYPE <= 3 AND VALUE_3 > 1 AND USER_ID=USERS_TABLE.USER_ID)
+  AND  NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 4 AND EVENT_TYPE <= 5 AND VALUE_3 > 4 AND USER_ID=USERS_TABLE.USER_ID);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |          AVG
+---------------------------------------------------------------------
+     6 |     1 | 1.00000000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X AND HAVEN'T DONE Y, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- TWO SHARDS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+SELECT USER_ID, VALUE_2 FROM USERS_TABLE WHERE
+  VALUE_2 >= 2
+  AND (USER_ID = 1 OR USER_ID = 2)
+  AND  EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 1 AND EVENT_TYPE <= 3 AND VALUE_3 > 1 AND USER_ID=USERS_TABLE.USER_ID AND (USER_ID = 1 OR USER_ID = 2))
+  AND  NOT EXISTS (SELECT USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE > 4 AND EVENT_TYPE <= 5 AND VALUE_3 > 4 AND USER_ID=USERS_TABLE.USER_ID AND (USER_ID = 1 OR USER_ID = 2));
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+    20 |     2 | 1.7000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X MORE THAN 2 TIMES, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- SINGLE SHARD
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+  SELECT USER_ID,
+         VALUE_2
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 1
+         AND VALUE_1 < 3
+         AND VALUE_2 >= 1
+         AND USER_ID = 3
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE > 1
+                            AND EVENT_TYPE < 3
+                            AND VALUE_3 > 1
+                            AND USER_ID = USERS_TABLE.USER_ID
+                            AND USER_ID = 3
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     2 |     1 | 3.0000000000000000
+(1 row)
+
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- CUSTOMERS WHO HAVE DONE X MORE THAN 2 TIMES, AND SATISFY OTHER CUSTOMER SPECIFIC CRITERIA -- TWO SHARDS
+---------------------------------------------------------------------
+---------------------------------------------------------------------
+TRUNCATE AGG_RESULTS_SECOND;
+INSERT INTO AGG_RESULTS_SECOND(USER_ID, VALUE_2_AGG)
+  SELECT USER_ID,
+         VALUE_2
+  FROM   USERS_TABLE
+  WHERE  VALUE_1 > 1
+         AND VALUE_1 < 3
+         AND VALUE_2 >= 1
+         AND (USER_ID = 3 OR USER_ID = 4)
+         AND EXISTS (SELECT USER_ID
+                     FROM   EVENTS_TABLE
+                     WHERE  EVENT_TYPE = 2
+                            AND VALUE_3 > 1
+                            AND USER_ID = USERS_TABLE.USER_ID
+                            AND (USER_ID = 3 OR USER_ID = 4)
+                     GROUP  BY USER_ID
+                     HAVING COUNT(*) > 2);
+-- GET SOME STATISTICS FROM THE AGGREGATED RESULTS TO ENSURE THE RESULTS ARE CORRECT
+SELECT COUNT(*), COUNT(DISTINCT USER_ID), AVG(USER_ID) FROM AGG_RESULTS_SECOND;
+ COUNT | COUNT |        AVG
+---------------------------------------------------------------------
+     4 |     2 | 3.5000000000000000
+(1 row)
+

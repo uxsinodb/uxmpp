@@ -1,0 +1,5 @@
+CREATE TABLESPACE test_tablespace LOCATION '/home/uxdb/uxdb-ng/uxdb-2.1/contrib/uxmpp/src/test/regress/compatible_testcase/tmp_check/ts0';
+\c - - - :WORKER_1_PORT
+CREATE TABLESPACE test_tablespace LOCATION '/home/uxdb/uxdb-ng/uxdb-2.1/contrib/uxmpp/src/test/regress/compatible_testcase/tmp_check/ts1';
+\c - - - :WORKER_2_PORT
+CREATE TABLESPACE test_tablespace LOCATION '/home/uxdb/uxdb-ng/uxdb-2.1/contrib/uxmpp/src/test/regress/compatible_testcase/tmp_check/ts2';

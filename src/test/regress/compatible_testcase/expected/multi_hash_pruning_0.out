@@ -1,0 +1,1203 @@
+--
+-- MULTI_HASH_PRUNING
+--
+-- TESTS FOR SHARD AND JOIN PRUNING LOGIC ON HASH PARTITIONED TABLES.
+SET UXMPP.NEXT_SHARD_ID TO 630000;
+SET UXMPP.SHARD_COUNT TO 4;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+-- MANY OF THE TESTS IN THIS FILE IS INTENDED FOR TESTING NON-FAST-PATH
+-- ROUTER PLANNER, SO WE'RE EXPLICITLY DISABLING IT IN THIS FILE.
+-- WE'VE BUNCH OF OTHER TESTS THAT TRIGGERS FAST-PATH-ROUTER
+SET UXMPP.ENABLE_FAST_PATH_ROUTER_PLANNER TO FALSE;
+-- CREATE A TABLE PARTITIONED ON INTEGER COLUMN AND UPDATE PARTITION TYPE TO
+-- HASH. THEN LOAD DATA INTO THIS TABLE AND UPDATE SHARD MIN MAX VALUES WITH
+-- HASHED ONES. HASH VALUE OF 1, 2, 3  AND 4 ARE CONSECUTIVELY -1905060026,
+-- 1134484726, -28094569 AND -1011077333.
+CREATE TABLE ORDERS_HASH_PARTITIONED (
+	O_ORDERKEY INTEGER,
+	O_CUSTKEY INTEGER,
+	O_ORDERSTATUS CHAR(1),
+	O_TOTALPRICE DECIMAL(15,2),
+	O_ORDERDATE DATE,
+	O_ORDERPRIORITY CHAR(15),
+	O_CLERK CHAR(15),
+	O_SHIPPRIORITY INTEGER,
+	O_COMMENT VARCHAR(79) );
+SELECT CREATE_DISTRIBUTED_TABLE('ORDERS_HASH_PARTITIONED', 'O_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE LINEITEM_HASH_PARTITIONED (
+    L_ORDERKEY INTEGER NOT NULL,
+    L_PARTKEY INTEGER NOT NULL,
+    L_SUPPKEY INTEGER NOT NULL,
+    L_LINENUMBER INTEGER NOT NULL,
+    L_QUANTITY DECIMAL(15, 2) NOT NULL,
+    L_EXTENDEDPRICE DECIMAL(15, 2) NOT NULL,
+    L_DISCOUNT DECIMAL(15, 2) NOT NULL,
+    L_TAX DECIMAL(15, 2) NOT NULL,
+    L_RETURNFLAG CHAR(1) NOT NULL,
+    L_LINESTATUS CHAR(1) NOT NULL,
+    L_SHIPDATE DATE NOT NULL,
+    L_COMMITDATE DATE NOT NULL,
+    L_RECEIPTDATE DATE NOT NULL,
+    L_SHIPINSTRUCT CHAR(25) NOT NULL,
+    L_SHIPMODE CHAR(10) NOT NULL,
+    L_COMMENT VARCHAR(44) NOT NULL,
+    PRIMARY KEY(L_ORDERKEY, L_LINENUMBER) );
+SELECT CREATE_DISTRIBUTED_TABLE('LINEITEM_HASH_PARTITIONED', 'L_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO ORDERS_HASH_PARTITIONED (O_ORDERKEY, O_CUSTKEY, O_TOTALPRICE, O_SHIPPRIORITY, O_CLERK) VALUES
+	(1, 11, 10, 111, 'AAA'),
+	(2, 22, 20, 222, 'BBB'),
+	(3, 33, 30, 333, 'CCC'),
+	(4, 44, 40, 444, 'DDD');
+SET CLIENT_MIN_MESSAGES TO DEBUG2;
+-- CHECK THAT WE CAN PRUNE SHARDS FOR SIMPLE CASES, BOOLEAN EXPRESSIONS AND
+-- IMMUTABLE FUNCTIONS.
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 1;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 2;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 2
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 3;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 3
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 4;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 4
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 AND O_CLERK = 'AAA';
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = ABS(-1);
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- DISABLE ROUTER PLANNING
+SET UXMPP.ENABLE_ROUTER_EXECUTION TO 'FALSE';
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED;
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 1;
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 2;
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 3;
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 4;
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 AND O_CLERK = 'AAA';
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = ABS(-1);
+DEBUG:  Router planner not enabled.
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SET UXMPP.ENABLE_ROUTER_EXECUTION TO DEFAULT;
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY IS NULL;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY IS NOT NULL;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY > 2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_ORDERKEY = 2;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_CLERK = 'AAA';
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR (O_ORDERKEY = 3 AND O_CLERK = 'CCC');
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_ORDERKEY IS NULL;
+DEBUG:  Router planner cannot handle multi-shard select queries
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM
+       (SELECT O_ORDERKEY FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 1) AS ORDERKEYS;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SET CLIENT_MIN_MESSAGES TO DEBUG3;
+-- CHECK THAT WE SUPPORT RUNING FOR ANY/IN WITH LITERAL.
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY = ANY ('{1,2,3}');
+ERROR:  invalid input syntax for type bigint: "{1,2,3}"
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY IN (1,2,3);
+DEBUG:  constraint value: '1'::BIGINT
+DEBUG:  constraint value: '2'::BIGINT
+DEBUG:  constraint value: '3'::BIGINT
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: '1'::BIGINT
+DEBUG:  constraint value: '2'::BIGINT
+DEBUG:  constraint value: '3'::BIGINT
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 3
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+    13
+(1 row)
+
+-- CHECK WHETHER WE CAN DEAL WITH NULL ARRAYS
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY IN (NULL);
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY = ANY (NULL);
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY IN (NULL) OR TRUE;
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_HASH_PART
+	WHERE L_ORDERKEY = ANY (NULL) OR TRUE;
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+-- CHECK WHETHER WE SUPPORT IN/ANY IN SUBQUERY
+SELECT COUNT(*) FROM LINEITEM_HASH_PART WHERE L_ORDERKEY IN (SELECT L_ORDERKEY FROM LINEITEM_HASH_PART);
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_HASH_PART WHERE L_ORDERKEY = ANY (SELECT L_ORDERKEY FROM LINEITEM_HASH_PART);
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  no shard pruning constraints on LINEITEM_HASH_PART found
+DEBUG:  shard count after pruning for LINEITEM_HASH_PART: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+-- CHECK WHETHER WE SUPPORT RANGE QUERIES WITH APPEND DISTRIBUTED TABLE
+SELECT COUNT(*) FROM LINEITEM
+	WHERE L_ORDERKEY >= 1 AND L_ORDERKEY <= 3;
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM
+	WHERE (L_ORDERKEY >= 1 AND L_ORDERKEY <= 3) AND (L_QUANTITY > 11 AND L_QUANTITY < 22);
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- CHECK WHETHER WE SUPPORT IN/ANY IN SUBQUERY WITH APPEND AND RANGE DISTRIBUTED TABLE
+SELECT COUNT(*) FROM LINEITEM
+	WHERE L_ORDERKEY = ANY ('{1,2,3}');
+ERROR:  invalid input syntax for type bigint: "{1,2,3}"
+SELECT COUNT(*) FROM LINEITEM
+	WHERE L_ORDERKEY IN (1,2,3);
+DEBUG:  constraint value: '1'::BIGINT
+DEBUG:  constraint value: '2'::BIGINT
+DEBUG:  constraint value: '3'::BIGINT
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: '1'::BIGINT
+DEBUG:  constraint value: '2'::BIGINT
+DEBUG:  constraint value: '3'::BIGINT
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM
+	WHERE L_ORDERKEY = ANY(NULL) OR TRUE;
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM found
+DEBUG:  shard count after pruning for LINEITEM: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_RANGE
+	WHERE L_ORDERKEY = ANY ('{1,2,3}');
+ERROR:  invalid input syntax for type bigint: "{1,2,3}"
+SELECT COUNT(*) FROM LINEITEM_RANGE
+	WHERE L_ORDERKEY IN (1,2,3);
+DEBUG:  constraint value: '1'::BIGINT
+DEBUG:  constraint value: '2'::BIGINT
+DEBUG:  constraint value: '3'::BIGINT
+DEBUG:  shard count after pruning for LINEITEM_RANGE: 1
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM LINEITEM_RANGE
+	WHERE L_ORDERKEY = ANY(NULL) OR TRUE;
+DEBUG:  no shard pruning constraints on LINEITEM_RANGE found
+DEBUG:  shard count after pruning for LINEITEM_RANGE: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on LINEITEM_RANGE found
+DEBUG:  shard count after pruning for LINEITEM_RANGE: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+ 12000
+(1 row)
+
+-- CHECK THAT WE DON'T SHOW THE MESSAGE IF THE OPERATOR IS NOT
+-- EQUALITY OPERATOR
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY < ALL ('{1,2,3}');
+ERROR:  invalid input syntax for type integer: "{1,2,3}"
+-- CHECK THAT WE DON'T GIVE A SPURIOUS HINT MESSAGE WHEN NON-PARTITION
+-- COLUMNS ARE USED WITH ANY/IN/ALL
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_TOTALPRICE IN (20, 30);
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- CHECK THAT WE CANNOT PRUNE FOR MUTABLE FUNCTIONS.
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = (RANDOM() + 100);
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = (RANDOM() + 100) OR O_ORDERKEY = 1;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = (RANDOM() + 100) AND O_ORDERKEY = 1;
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- CHECK THAT WE CAN DO JOIN PRUNING.
+SELECT COUNT(*)
+	FROM ORDERS_HASH_PARTITIONED ORDERS1, ORDERS_HASH_PARTITIONED ORDERS2
+	WHERE ORDERS1.O_ORDERKEY = ORDERS2.O_ORDERKEY;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+SELECT COUNT(*)
+	FROM ORDERS_HASH_PARTITIONED ORDERS1, ORDERS_HASH_PARTITIONED ORDERS2
+	WHERE ORDERS1.O_ORDERKEY = ORDERS2.O_ORDERKEY
+	AND ORDERS1.O_ORDERKEY = 1
+	AND ORDERS2.O_ORDERKEY IS NULL;
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- ALL SHARDS USED WITHOUT CONSTRAINTS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINT
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1;
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINT ANDED WITH UNPRUNABLE EXPRESSION USING OR
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22);
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINTS ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY = 1 OR O_ORDERKEY = 2);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINTS ANDED WITH UNPRUNABLE EXPRESSION USING OR
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY = 1 OR O_ORDERKEY = 2) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH MANY DIFFERENT PRUNABLE CONSTRAINTS ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY = 1 AND O_CUSTKEY = 11) OR (O_ORDERKEY = 1 AND O_CUSTKEY = 33) OR (O_ORDERKEY = 2 AND O_CUSTKEY = 22) OR (O_ORDERKEY = 2 AND O_CUSTKEY = 44);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINT ANDED WITH UNPRUNABLE EXPRESSION USING OR
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY IN (1,2)) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22 OR O_CUSTKEY = 33);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINT ANDED WITH MULTIPLE UNPRUNABLE EXPRESSIONS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY IN (1,2)) AND (O_TOTALPRICE < 11 OR O_TOTALPRICE > 19) AND O_SHIPPRIORITY > 100 AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINTS ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY IN (1,2) AND O_CUSTKEY = 11) OR (O_ORDERKEY IN (2,3) AND O_CUSTKEY = 22);
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- ALL SHARDS USED WITH PRUNABLE EXPRESSION ORED WITH UNPRUNABLE EXPRESSION
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY IN (1,2) OR O_CUSTKEY = 33;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINT ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR ((O_ORDERKEY = 2 AND O_CUSTKEY = 22) OR (O_ORDERKEY = 3 AND O_CUSTKEY = 33));
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE CONSTRAINT ORED WITH FALSY EXPRESSION
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR (O_ORDERKEY = 2 AND (O_CUSTKEY = 11 OR (O_ORDERKEY = 3 AND O_CUSTKEY = 44)));
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINT ORED WITH PRUNABLE NESTED EQ CONSTRAINT
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY IN (1,2)) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22 OR O_CUSTKEY = 33) AND O_TOTALPRICE <= 20;
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINT ANDED WITH UNPRUNABLE EXPRESSIONS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE (O_ORDERKEY IN (1,2)) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 33) AND O_CUSTKEY = 22;
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- ALL SHARDS USED WITH PRUNABLE SAO CONSTRAINT ORED WITH UNPRUNABLE NESTED EXPRESSION
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE ((O_ORDERKEY IN (1,2)) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22)) OR O_CUSTKEY = 33;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- SHARDS RESTRICTED CORRECTLY WITH PRUNABLE SAO CONSTRAINT ORED WITH PRUNABLE NESTED EQ CONSTRAINT
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE ((O_ORDERKEY IN (1,2)) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22)) OR (O_ORDERKEY = 3 AND O_CUSTKEY = 33);
+DEBUG:  constraint value: 3
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 3
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- ALL SHARDS USED WITH ORED TOP LEVEL UNPRUNABLE EXPRESSION
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_CUSTKEY = 11 OR (O_ORDERKEY = 2 AND O_CUSTKEY = 22);
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- SINGLE SHARD USED WHEN DEEPLY NESTED PRUNABLE EXPRESSION IS RESTRICTIVE WITH NESTED ANDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR (O_ORDERKEY = 2 AND (O_ORDERKEY = 3 OR (O_ORDERKEY = 1 AND O_CUSTKEY = 11)));
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- SINGLE SHARD USED WHEN TOP PRUNABLE EXPRESSION IS RESTRICTIVE WITH NESTED ANDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 AND ((O_ORDERKEY = 2 OR O_ORDERKEY = 3) AND (O_CUSTKEY = 11 OR O_CUSTKEY = 22));
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 0
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- DEEPLY NESTED PRUNABLE EXPRESSION AFFECTS USED SHARDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR ((O_ORDERKEY = 2 OR O_ORDERKEY = 3) AND (O_CUSTKEY = 22 OR O_CUSTKEY = 33));
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 3
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- DEEPLY NESTED NON PRUNABLE EXPRESSION USES ALL SHARDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR ((O_ORDERKEY = 2 OR O_CUSTKEY = 11) AND (O_CUSTKEY = 22 OR O_CUSTKEY = 33));
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- A OR PARTKEY != X USES ALL SHARDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_ORDERKEY != 2;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- A OR PARTKEY IS NULL USES ALL SHARDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_ORDERKEY IS NULL;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- A OR PARTKEY IS NOT NULL USES ALL SHARDS
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY = 1 OR O_ORDERKEY IS NOT NULL;
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+-- CHECK THAT NOT IS HANDLED WITH NEQS ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE NOT (O_ORDERKEY != 2 OR O_ORDERKEY != 3);
+DEBUG:  Creating router plan
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- CHECK THAT NOT IS HANDLED WITH EQS ORED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE NOT (O_ORDERKEY = 2 OR O_ORDERKEY = 3);
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- CHECK THAT NOT IS HANDLED WITH NEQS ANDED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE NOT (O_ORDERKEY != 2 AND O_ORDERKEY != 3);
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 2
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- CHECK THAT NOT IS HANDLED WITH EQS ANDED
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE NOT (O_ORDERKEY = 2 AND O_ORDERKEY = 3);
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+-- CHECK THAT SUBQUERY NOT IS PRUNED WHEN ANDED TO A VALID CONSTRAINT
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY IN (1,2) AND O_CUSTKEY NOT IN (SELECT O_CUSTKEY FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 1);
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT O_CUSTKEY FROM PUBLIC.ORDERS_HASH_PARTITIONED WHERE (O_ORDERKEY OPERATOR(UX_CATALOG.=) 1)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.ORDERS_HASH_PARTITIONED WHERE ((O_ORDERKEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2])) AND (NOT (O_CUSTKEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".O_CUSTKEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(O_CUSTKEY INTEGER)))))
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 1
+DEBUG:  constraint value: 2
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 2
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- CHECK THAT SUBQUERY NOT IS UNPRUNED WHEN ORED TO A VALID CONSTRAINT
+SELECT COUNT(*) FROM ORDERS_HASH_PARTITIONED
+	WHERE O_ORDERKEY IN (1,2) OR O_CUSTKEY NOT IN (SELECT O_CUSTKEY FROM ORDERS_HASH_PARTITIONED WHERE O_ORDERKEY = 3);
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  constraint value: 3
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 1
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 3
+DEBUG:  generating subplan XXX_1 for subquery SELECT O_CUSTKEY FROM PUBLIC.ORDERS_HASH_PARTITIONED WHERE (O_ORDERKEY OPERATOR(UX_CATALOG.=) 3)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.ORDERS_HASH_PARTITIONED WHERE ((O_ORDERKEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2])) OR (NOT (O_CUSTKEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".O_CUSTKEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(O_CUSTKEY INTEGER)))))
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  no shard pruning constraints on ORDERS_HASH_PARTITIONED found
+DEBUG:  shard count after pruning for ORDERS_HASH_PARTITIONED: 4
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+DEBUG:  assigned task to node localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+SET CLIENT_MIN_MESSAGES TO DEFAULT;
+-- LEFT JOINS SHOULD PRUNE SHARDS BASED ON THE LEFT HAND SIDE OF THE LEFT JOIN
+-- IT SHOULD ONLY ASSIGN 2 TASKS AS THERE IS A FILTER ON THE LEFT TABLE PRUNING TO 2
+-- SHARDS
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM ORDERS_HASH_PARTITIONED
+LEFT JOIN LINEITEM_HASH_PARTITIONED ON (O_ORDERKEY = L_ORDERKEY)
+WHERE O_ORDERKEY IN (1, 2);
+                                                    QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 2
+         Tasks Shown: One of 2
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Aggregate
+                     ->  Hash Right Join
+                           Hash Cond: (LINEITEM_HASH_PARTITIONED.L_ORDERKEY = ORDERS_HASH_PARTITIONED.O_ORDERKEY)
+                           ->  Seq Scan on LINEITEM_HASH_PARTITIONED_630004 LINEITEM_HASH_PARTITIONED
+                           ->  Hash
+                                 ->  Seq Scan on ORDERS_HASH_PARTITIONED_630000 ORDERS_HASH_PARTITIONED
+                                       Filter: (O_ORDERKEY = ANY ('{1,2}'::INTEGER[]))
+(13 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM ORDERS_HASH_PARTITIONED
+INNER JOIN LINEITEM_HASH_PARTITIONED ON (O_ORDERKEY = L_ORDERKEY)
+WHERE O_ORDERKEY IN (1, 2);
+                                                    QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 2
+         Tasks Shown: One of 2
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Aggregate
+                     ->  Hash Join
+                           Hash Cond: (LINEITEM_HASH_PARTITIONED.L_ORDERKEY = ORDERS_HASH_PARTITIONED.O_ORDERKEY)
+                           ->  Seq Scan on LINEITEM_HASH_PARTITIONED_630004 LINEITEM_HASH_PARTITIONED
+                           ->  Hash
+                                 ->  Seq Scan on ORDERS_HASH_PARTITIONED_630000 ORDERS_HASH_PARTITIONED
+                                       Filter: (O_ORDERKEY = ANY ('{1,2}'::INTEGER[]))
+(13 rows)
+
+-- SAME PRINCIPLE BUT ON A RIGHT JOIN
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM ORDERS_HASH_PARTITIONED
+RIGHT JOIN LINEITEM_HASH_PARTITIONED ON (O_ORDERKEY = L_ORDERKEY)
+WHERE L_ORDERKEY IN (1, 2);
+                                                     QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 2
+         Tasks Shown: One of 2
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Aggregate
+                     ->  Hash Right Join
+                           Hash Cond: (ORDERS_HASH_PARTITIONED.O_ORDERKEY = LINEITEM_HASH_PARTITIONED.L_ORDERKEY)
+                           ->  Seq Scan on ORDERS_HASH_PARTITIONED_630000 ORDERS_HASH_PARTITIONED
+                           ->  Hash
+                                 ->  Bitmap Heap Scan on LINEITEM_HASH_PARTITIONED_630004 LINEITEM_HASH_PARTITIONED
+                                       Recheck Cond: (L_ORDERKEY = ANY ('{1,2}'::INTEGER[]))
+                                       ->  Bitmap Index Scan on LINEITEM_HASH_PARTITIONED_PKEY_630004
+                                             Index Cond: (L_ORDERKEY = ANY ('{1,2}'::INTEGER[]))
+(15 rows)
+
+-- FULL OUTERJOIN SHOULD ONLY PRUNE PARTITIONS THAT WILL NOT RETURN ANY ROWS. IN SHORT IT
+-- SHOULD CAUSE A UNION OF THE FROM AND FULL OUTER JOIN TABLES.
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM ORDERS_HASH_PARTITIONED
+FULL OUTER JOIN LINEITEM_HASH_PARTITIONED ON (O_ORDERKEY = L_ORDERKEY)
+WHERE O_ORDERKEY IN (1, 2)
+   OR L_ORDERKEY IN (2, 3);
+                                                                                QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 4
+         Tasks Shown: One of 4
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Aggregate
+                     ->  Hash Full Join
+                           Hash Cond: (ORDERS_HASH_PARTITIONED.O_ORDERKEY = LINEITEM_HASH_PARTITIONED.L_ORDERKEY)
+                           Filter: ((ORDERS_HASH_PARTITIONED.O_ORDERKEY = ANY ('{1,2}'::INTEGER[])) OR (LINEITEM_HASH_PARTITIONED.L_ORDERKEY = ANY ('{2,3}'::INTEGER[])))
+                           ->  Seq Scan on ORDERS_HASH_PARTITIONED_630000 ORDERS_HASH_PARTITIONED
+                           ->  Hash
+                                 ->  Seq Scan on LINEITEM_HASH_PARTITIONED_630004 LINEITEM_HASH_PARTITIONED
+(13 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM ORDERS_HASH_PARTITIONED
+FULL OUTER JOIN LINEITEM_HASH_PARTITIONED ON (O_ORDERKEY = L_ORDERKEY)
+WHERE O_ORDERKEY IN (1, 2)
+   AND L_ORDERKEY IN (2, 3);
+                                                     QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 3
+         Tasks Shown: One of 3
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Aggregate
+                     ->  Hash Join
+                           Hash Cond: (ORDERS_HASH_PARTITIONED.O_ORDERKEY = LINEITEM_HASH_PARTITIONED.L_ORDERKEY)
+                           ->  Seq Scan on ORDERS_HASH_PARTITIONED_630000 ORDERS_HASH_PARTITIONED
+                                 Filter: (O_ORDERKEY = ANY ('{1,2}'::INTEGER[]))
+                           ->  Hash
+                                 ->  Bitmap Heap Scan on LINEITEM_HASH_PARTITIONED_630004 LINEITEM_HASH_PARTITIONED
+                                       Recheck Cond: (L_ORDERKEY = ANY ('{2,3}'::INTEGER[]))
+                                       ->  Bitmap Index Scan on LINEITEM_HASH_PARTITIONED_PKEY_630004
+                                             Index Cond: (L_ORDERKEY = ANY ('{2,3}'::INTEGER[]))
+(16 rows)
+
+SET UXMPP.TASK_EXECUTOR_TYPE TO DEFAULT;
+DROP TABLE LINEITEM_HASH_PARTITIONED;

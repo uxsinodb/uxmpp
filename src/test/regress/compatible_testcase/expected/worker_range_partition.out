@@ -1,0 +1,115 @@
+--
+-- WORKER_RANGE_PARTITION
+--
+\set JOBID 201010
+\set TASKID 101101
+\set PARTITION_COLUMN L_ORDERKEY
+\set PARTITION_COLUMN_TEXT '\'L_ORDERKEY\''
+\set PARTITION_COLUMN_TYPE 20
+\set SELECT_QUERY_TEXT '\'SELECT * FROM LINEITEM\''
+\set SELECT_ALL 'SELECT *'
+\set TABLE_PART_00 LINEITEM_RANGE_PART_00
+\set TABLE_PART_01 LINEITEM_RANGE_PART_01
+\set TABLE_PART_02 LINEITEM_RANGE_PART_02
+\set TABLE_PART_03 LINEITEM_RANGE_PART_03
+SELECT USESYSID AS USERID FROM UX_USER WHERE USENAME = CURRENT_USER \gset
+\set FILE_BASEDIR  base/uxsql_job_cache
+\set TABLE_FILE_00 :FILE_BASEDIR/job_:JOBID/task_:TASKID/p_00000.:USERID
+\set TABLE_FILE_01 :FILE_BASEDIR/job_:JOBID/task_:TASKID/p_00001.:USERID
+\set TABLE_FILE_02 :FILE_BASEDIR/job_:JOBID/task_:TASKID/p_00002.:USERID
+\set TABLE_FILE_03 :FILE_BASEDIR/job_:JOBID/task_:TASKID/p_00003.:USERID
+-- RUN SELECT QUERY, AND APPLY RANGE PARTITIONING ON QUERY RESULTS
+SELECT WORKER_RANGE_PARTITION_TABLE(:JOBID, :TASKID, :SELECT_QUERY_TEXT,
+       				    :PARTITION_COLUMN_TEXT, :PARTITION_COLUMN_TYPE,
+				    ARRAY[1, 3000, 12000]::_INT8);
+ WORKER_RANGE_PARTITION_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+COPY :TABLE_PART_00 FROM :'TABLE_FILE_00';
+COPY :TABLE_PART_01 FROM :'TABLE_FILE_01';
+COPY :TABLE_PART_02 FROM :'TABLE_FILE_02';
+COPY :TABLE_PART_03 FROM :'TABLE_FILE_03';
+SELECT COUNT(*) FROM :TABLE_PART_00;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM :TABLE_PART_03;
+ COUNT
+---------------------------------------------------------------------
+  3047
+(1 row)
+
+-- WE FIRST COMPUTE THE DIFFERENCE OF PARTITION TABLES AGAINST THE BASE TABLE.
+-- THEN, WE COMPUTE THE DIFFERENCE OF THE BASE TABLE AGAINST PARTITIONED TABLES.
+SELECT COUNT(*) AS DIFF_LHS_00 FROM (
+       :SELECT_ALL FROM :TABLE_PART_00 EXCEPT ALL
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN < 1 ) DIFF;
+ DIFF_LHS_00
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_LHS_01 FROM (
+       :SELECT_ALL FROM :TABLE_PART_01 EXCEPT ALL
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 1 AND
+       		   		       :PARTITION_COLUMN < 3000 ) DIFF;
+ DIFF_LHS_01
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_LHS_02 FROM (
+       :SELECT_ALL FROM :TABLE_PART_02 EXCEPT ALL
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 3000 AND
+       		   		       :PARTITION_COLUMN < 12000 ) DIFF;
+ DIFF_LHS_02
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_LHS_03 FROM (
+       :SELECT_ALL FROM :TABLE_PART_03 EXCEPT ALL
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 12000 ) DIFF;
+ DIFF_LHS_03
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_RHS_00 FROM (
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN < 1 EXCEPT ALL
+       :SELECT_ALL FROM :TABLE_PART_00 ) DIFF;
+ DIFF_RHS_00
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_RHS_01 FROM (
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 1 AND
+       		   		       :PARTITION_COLUMN < 3000 EXCEPT ALL
+       :SELECT_ALL FROM :TABLE_PART_01 ) DIFF;
+ DIFF_RHS_01
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_RHS_02 FROM (
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 3000 AND
+       		   		       :PARTITION_COLUMN < 12000 EXCEPT ALL
+       :SELECT_ALL FROM :TABLE_PART_02 ) DIFF;
+ DIFF_RHS_02
+---------------------------------------------------------------------
+           0
+(1 row)
+
+SELECT COUNT(*) AS DIFF_RHS_03 FROM (
+       :SELECT_ALL FROM LINEITEM WHERE :PARTITION_COLUMN >= 12000 EXCEPT ALL
+       :SELECT_ALL FROM :TABLE_PART_03 ) DIFF;
+ DIFF_RHS_03
+---------------------------------------------------------------------
+           0
+(1 row)
+

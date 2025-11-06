@@ -1,0 +1,1997 @@
+SET uxmpp.log_remote_commands TO OFF;
+DROP SCHEMA IF EXISTS forcepushdown_schema CASCADE;
+NOTICE:  schema "FORCEPUSHDOWN_SCHEMA" does not exist, skipping
+CREATE SCHEMA FORCEPUSHDOWN_SCHEMA;
+SET search_path TO 'FORCEPUSHDOWN_SCHEMA';
+SET uxmpp.shard_replication_factor = 1;
+SET uxmpp.shard_count = 32;
+SET uxmpp.next_shard_id TO 900000;
+CREATE TABLE TEST_FORCEPUSHDOWN(INTCOL INT PRIMARY KEY, DATA CHAR(50) DEFAULT 'DEFAULT');
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_FORCEPUSHDOWN', 'INTCOL', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+--
+--Table in a different colocation group
+--
+CREATE TABLE TEST_FORCEPUSHDOWN_NONCOLOCATE(INTCOL INT PRIMARY KEY);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_FORCEPUSHDOWN_NONCOLOCATE', 'INTCOL', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_DATA(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (A);
+END;
+$FN$;
+CREATE FUNCTION INSERT_DATA_NON_DISTARG(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (A+1);
+END;
+$FN$;
+CREATE FUNCTION UPDATE_DATA_NONLOCAL(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	UPDATE FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN SET DATA = 'NON-DEFAULT';
+END;
+$FN$;
+CREATE FUNCTION INSERT_DATA_NONCOLOCATION(A INT)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	-- Insert into a different table than the function is colocated with
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (A);
+END;
+$FN$;
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_NON_DISTARG(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'UPDATE_DATA_NONLOCAL(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_NONCOLOCATION(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+--SET uxmpp.log_remote_commands TO on;
+SELECT PUBLIC.WAIT_UNTIL_METADATA_SYNC(30000);
+ WAIT_UNTIL_METADATA_SYNC 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT 'TRANSACTION WITH NO ERRORS' TESTING;
+          TESTING           
+---------------------------------------------------------------------
+ TRANSACTION WITH NO ERRORS
+(1 row)
+
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (1);
+-- This call will insert both the rows locally on the remote worker
+SELECT INSERT_DATA(2);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_DATA 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (3);
+COMMIT;
+SELECT 'TRANSACTION WITH DUPLICATE ERROR IN THE REMOTE FUNCTION' TESTING;
+                         TESTING                         
+---------------------------------------------------------------------
+ TRANSACTION WITH DUPLICATE ERROR IN THE REMOTE FUNCTION
+(1 row)
+
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (4);
+-- This call will fail with duplicate error on the remote worker
+SELECT INSERT_DATA(3);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  duplicate key value violates unique constraint "TEST_FORCEPUSHDOWN_PKEY_900015"
+DETAIL:  Key (INTCOL)=(3) already exists.
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (5);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+COMMIT;
+SELECT 'TRANSACTION WITH DUPLICATE ERROR IN THE LOCAL STATEMENT' TESTING;
+                         TESTING                         
+---------------------------------------------------------------------
+ TRANSACTION WITH DUPLICATE ERROR IN THE LOCAL STATEMENT
+(1 row)
+
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (6);
+-- This call will insert both the rows locally on the remote worker
+SELECT INSERT_DATA(7);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_DATA 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (8);
+-- This will fail
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (8);
+ERROR:  duplicate key value violates unique constraint "TEST_FORCEPUSHDOWN_PKEY_900000"
+DETAIL:  Key (INTCOL)=(8) already exists.
+CONTEXT:  while executing command on localhost:xxxxx
+COMMIT;
+SELECT 'TRANSACTION WITH FUNCTION USING NON-DISTRIBUTION ARGUMENT' TESTING;
+                          TESTING                          
+---------------------------------------------------------------------
+ TRANSACTION WITH FUNCTION USING NON-DISTRIBUTION ARGUMENT
+(1 row)
+
+BEGIN;
+-- This should fail
+SELECT INSERT_DATA_NON_DISTARG(9);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (A+1)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_NON_DISTARG(INTEGER)line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+SELECT 'TRANSACTION WITH FUNCTION DOING REMOTE CONNECTION' TESTING;
+                      TESTING                      
+---------------------------------------------------------------------
+ TRANSACTION WITH FUNCTION DOING REMOTE CONNECTION
+(1 row)
+
+BEGIN;
+-- This statement will pass
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (11);
+-- This call will try to update rows locally and on remote node(s)
+SELECT UPDATE_DATA_NONLOCAL(12);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "UPDATE FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN SET DATA = 'NON-DEFAULT'"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.UPDATE_DATA_NONLOCAL(INTEGER)  line XX at SQL statement
+while executing command on localhost:xxxxx
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (13);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+COMMIT;
+SELECT 'TRANSACTION WITH NO ERRORS BUT WITH A ROLLBACK' TESTING;
+                    TESTING                     
+---------------------------------------------------------------------
+ TRANSACTION WITH NO ERRORS BUT WITH A ROLLBACK
+(1 row)
+
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (14);
+-- This call will insert both the rows locally on the remote worker
+SELECT INSERT_DATA(15);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_DATA 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (16);
+ROLLBACK;
+--
+-- Add function with pushdown=true in the targetList of a query
+--
+BEGIN;
+-- Query gets delegated to the node of the shard xx_900001 for the key=1,
+-- and the function inserts value (1+17) locally on the shard xx_900031
+-- which is not allowed because this is not a regular pushdown
+SELECT INSERT_DATA(INTCOL+17) FROM TEST_FORCEPUSHDOWN WHERE INTCOL = 1;
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA(INTEGER) line 3 at SQL statement
+while executing command on localhost:57638
+COMMIT;
+--
+-- Access a table with the same shard key as distribution argument but in a
+-- different colocation group.
+--
+BEGIN;
+SELECT INSERT_DATA_NONCOLOCATION(19);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_NONCOLOCATION(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+SELECT INSERT_DATA_NONCOLOCATION(19);
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_NONCOLOCATION(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+-- This should have only the first 3 rows as all other transactions were rolled back.
+SELECT * FROM FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN ORDER BY 1;
+ INTCOL |                        DATA                        
+---------------------------------------------------------------------
+      1 | DEFAULT                                           
+      2 | DEFAULT                                           
+      3 | DEFAULT                                           
+(3 rows)
+
+--
+-- Nested call, function with pushdown=false calling function with pushdown=true
+--
+CREATE TABLE TEST_NESTED (ID INT, NAME TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_NESTED','ID');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_NESTED VALUES (100,'HUNDRED');
+INSERT INTO TEST_NESTED VALUES (200,'TWOHUNDRED');
+INSERT INTO TEST_NESTED VALUES (300,'THREEHUNDRED');
+INSERT INTO TEST_NESTED VALUES (400,'FOURHUNDRED');
+INSERT INTO TEST_NESTED VALUES (512,'FIVETWELVE');
+CREATE OR REPLACE FUNCTION INNER_FORCE_DELEGATION_FUNCTION(INT)
+RETURNS NUMERIC AS $$
+DECLARE RET_VAL NUMERIC;
+BEGIN
+        SELECT MAX(ID)::NUMERIC+1 INTO RET_VAL  FROM FORCEPUSHDOWN_SCHEMA.TEST_NESTED WHERE ID = $1;
+	RAISE NOTICE 'INNER_FORCE_DELEGATION_FUNCTION():%', RET_VAL;
+        RETURN RET_VAL;
+END;
+$$  LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FUNC_CALLS_FORCEPUSH_FUNC()
+RETURNS NUMERIC AS $$
+DECLARE INCREMENTED_VAL NUMERIC;
+BEGIN
+	-- CONSTANT DISTRIBUTION ARGUMENT
+	SELECT INNER_FORCE_DELEGATION_FUNCTION INTO INCREMENTED_VAL FROM INNER_FORCE_DELEGATION_FUNCTION(100);
+	RETURN INCREMENTED_VAL;
+END;
+$$  LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('FUNC_CALLS_FORCEPUSH_FUNC()');
+NOTICE:  procedure FORCEPUSHDOWN_SCHEMA.FUNC_CALLS_FORCEPUSH_FUNC is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('INNER_FORCE_DELEGATION_FUNCTION(INT)', '$1', COLOCATE_WITH := 'TEST_NESTED', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT PUBLIC.WAIT_UNTIL_METADATA_SYNC(30000);
+ WAIT_UNTIL_METADATA_SYNC 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT FUNC_CALLS_FORCEPUSH_FUNC();
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC() line XX at SQL statement
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC() line 5 at SQL statement
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():101
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC 
+---------------------------------------------------------------------
+                       101
+(1 row)
+
+COMMIT;
+SELECT FUNC_CALLS_FORCEPUSH_FUNC();
+DEBUG:  function does not have co-located tables
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():101
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC 
+---------------------------------------------------------------------
+                       101
+(1 row)
+
+-- Block distributing that function as distributing it causes
+-- different test output on UX 14.
+SET UXMPP.ENABLE_METADATA_SYNC TO OFF;
+CREATE OR REPLACE FUNCTION GET_VAL()
+RETURNS INT AS $$
+BEGIN
+        RETURN 100::INT;
+END;
+$$  LANGUAGE PLUXSQL;
+RESET UXMPP.ENABLE_METADATA_SYNC;
+--
+-- UDF calling another UDF in a FROM clause
+-- fn()
+-- {
+--   select res into var from fn();
+-- }
+--
+CREATE OR REPLACE FUNCTION FUNC_CALLS_FORCEPUSH_FUNC_INFROM()
+RETURNS NUMERIC AS $$
+DECLARE INCREMENTED_VAL NUMERIC;
+DECLARE ADD_VAL INT;
+BEGIN
+	ADD_VAL := GET_VAL();
+	SELECT INNER_FORCE_DELEGATION_FUNCTION INTO INCREMENTED_VAL FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100);
+	RETURN INCREMENTED_VAL;
+END;
+$$  LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT FUNC_CALLS_FORCEPUSH_FUNC_INFROM();
+DEBUG:  function does not have co-located tables
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():201
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC_INFROM 
+---------------------------------------------------------------------
+                              201
+(1 row)
+
+BEGIN;
+SELECT FUNC_CALLS_FORCEPUSH_FUNC_INFROM();
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():201
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION                      FROM INNER_FORCE_DELEGATION_FUNCTION(ADD_VAL + 100)"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INFROM() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC_INFROM
+---------------------------------------------------------------------
+                              201
+(1 row)
+
+COMMIT;
+--
+-- UDF calling another UDF in the SELECT targetList
+-- fn()
+-- {
+--   select fn() into var;
+-- }
+--
+CREATE OR REPLACE FUNCTION FUNC_CALLS_FORCEPUSH_FUNC_INTARGET()
+RETURNS NUMERIC AS $$
+DECLARE INCREMENTED_VAL NUMERIC;
+DECLARE ADD_VAL INT;
+BEGIN
+	ADD_VAL := GET_VAL();
+	SELECT INNER_FORCE_DELEGATION_FUNCTION(100 + 100) INTO INCREMENTED_VAL OFFSET 0;
+	RETURN INCREMENTED_VAL;
+END;
+$$  LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT FUNC_CALLS_FORCEPUSH_FUNC_INTARGET();
+DEBUG:  function does not have co-located tables
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION(100 + 100)                      OFFSET 0"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INTARGET() line XX at SQL statement
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION(100 + 100)                      OFFSET 0"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INTARGET() line XX at SQL statement
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():201
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION(100 + 100)                      OFFSET 0"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INTARGET() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC_INTARGET
+---------------------------------------------------------------------
+                                201
+(1 row)
+
+BEGIN;
+SELECT FUNC_CALLS_FORCEPUSH_FUNC_INTARGET();
+DEBUG:  not pushing down function calls in a multi-statement transaction
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():201
+DETAIL:  from localhost:xxxxx
+CONTEXT:  SQL statement "SELECT INNER_FORCE_DELEGATION_FUNCTION(100 + 100)                      OFFSET 0"
+PL/uxSQL function FUNC_CALLS_FORCEPUSH_FUNC_INTARGET() line XX at SQL statement
+ FUNC_CALLS_FORCEPUSH_FUNC_INTARGET 
+---------------------------------------------------------------------
+                                201
+(1 row)
+
+COMMIT;
+--
+-- Recursive function call with pushdown=true
+--
+CREATE OR REPLACE FUNCTION TEST_RECURSIVE(INP INTEGER)
+RETURNS INT AS $$
+DECLARE VAR INT;
+BEGIN
+	RAISE NOTICE 'INPUT:%', INP;
+	IF (INP > 1) THEN
+		INP := INP - 1;
+		VAR := FORCEPUSHDOWN_SCHEMA.TEST_RECURSIVE(INP);
+		RETURN VAR;
+	ELSE
+		RETURN INP;
+	END IF;
+END;
+$$  LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('TEST_RECURSIVE(INT)', '$1', COLOCATE_WITH := 'TEST_NESTED', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT TEST_RECURSIVE(5);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+NOTICE:  INPUT:5
+DETAIL:  from localhost:xxxxx
+NOTICE:  INPUT:4
+DETAIL:  from localhost:xxxxx
+NOTICE:  INPUT:3
+DETAIL:  from localhost:xxxxx
+NOTICE:  INPUT:2
+DETAIL:  from localhost:xxxxx
+NOTICE:  INPUT:1
+DETAIL:  from localhost:xxxxx
+ TEST_RECURSIVE
+---------------------------------------------------------------------
+              1
+(1 row)
+
+END;
+--
+-- Distributed function gets delegated indirectly (as part of a query)
+--
+BEGIN;
+-- Query lands on the shard with key = 300(shard __900089) and the function inserts locally
+-- which is not allowed because this is not a regular pushdown
+SELECT INNER_FORCE_DELEGATION_FUNCTION(ID) FROM TEST_NESTED WHERE ID = 300;
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "SELECT MAX(ID)::NUMERIC+1               FROM FORCEPUSHDOWN_SCHEMA.TEST_NESTED WHERE ID = $1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INNER_FORCE_DELEGATION_FUNCTION(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+--
+-- Non constant distribution arguments
+--
+-- Param(PARAM_EXEC) node e.g. SELECT fn((SELECT col from test_nested where col=val))
+BEGIN;
+SELECT INNER_FORCE_DELEGATION_FUNCTION((SELECT ID+112 FROM TEST_NESTED WHERE ID=400));
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "SELECT MAX(ID)::NUMERIC+1               FROM FORCEPUSHDOWN_SCHEMA.TEST_NESTED WHERE ID = $1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INNER_FORCE_DELEGATION_FUNCTION(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+BEGIN;
+SET LOCAL UXMPP.PROPAGATE_SET_COMMANDS TO 'LOCAL';
+SET LOCAL UXMPP.ALLOW_NESTED_DISTRIBUTED_EXECUTION TO ON;
+SELECT INNER_FORCE_DELEGATION_FUNCTION((SELECT ID+112 FROM TEST_NESTED WHERE ID=400));
+NOTICE:  INNER_FORCE_DELEGATION_FUNCTION():513
+DETAIL:  from localhost:xxxxx
+ INNER_FORCE_DELEGATION_FUNCTION
+---------------------------------------------------------------------
+                             513
+(1 row)
+
+END;
+CREATE OR REPLACE FUNCTION TEST_NON_CONSTANT(X INT, Y BIGINT)
+RETURNS INT
+AS $$
+DECLARE
+BEGIN
+        RAISE NOTICE 'TEST_NON_CONSTANT: % %', X, Y;
+        RETURN X + Y;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+'TEST_NON_CONSTANT(INT,BIGINT)',
+'$1',
+COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT COUNT(*) FROM TEST_NESTED;
+ COUNT 
+---------------------------------------------------------------------
+     5
+(1 row)
+
+-- Result should print 99, count(*) from test_nested
+WITH C AS (SELECT COUNT(*) FROM TEST_NESTED),
+		     B AS (SELECT TEST_NON_CONSTANT(99::INT, (SELECT COUNT FROM C)))
+			SELECT COUNT(*) FROM B;
+DEBUG:  CTE C is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for CTE B: SELECT FORCEPUSHDOWN_SCHEMA.TEST_NON_CONSTANT(99, (SELECT C.COUNT FROM (SELECT COUNT(*) AS COUNT FROM FORCEPUSHDOWN_SCHEMA.TEST_NESTED) C)) AS TEST_NON_CONSTANT
+DEBUG:  generating subplan XXX_1 for subquery SELECT COUNT(*) AS COUNT FROM FORCEPUSHDOWN_SCHEMA.TEST_NESTED
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FORCEPUSHDOWN_SCHEMA.TEST_NON_CONSTANT(99, (SELECT C.COUNT FROM (SELECT "intermediate_result".COUNT FROM READ_INTERMEDIATE_RESULT('23_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COUNT BIGINT)) C)) AS TEST_NON_CONSTANT
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".TEST_NON_CONSTANT FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(TEST_NON_CONSTANT INTEGER)) B
+DEBUG:  arguments in a distributed function must not contain subqueries
+NOTICE:  TEST_NON_CONSTANT: 99 5
+CONTEXT:  PL/uxSQL function TEST_NON_CONSTANT(INTEGER,BIGINT) line XX at RAISE
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+CREATE TABLE EMP (
+    EMPNAME           TEXT NOT NULL,
+    SALARY            INTEGER
+);
+CREATE TABLE EMP_AUDIT(
+    OPERATION         CHAR(1)   NOT NULL,
+    STAMP             TIMESTAMP NOT NULL,
+    USERID            TEXT      NOT NULL,
+    EMPNAME           TEXT      NOT NULL,
+    SALARY INTEGER
+);
+SELECT CREATE_DISTRIBUTED_TABLE('EMP','EMPNAME');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('EMP_AUDIT','EMPNAME');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE OR REPLACE FUNCTION INNER_EMP(EMPNAME TEXT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO EMP VALUES (EMPNAME, 33);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION OUTER_EMP()
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    PERFORM INNER_EMP('HELLO');
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('INNER_EMP(TEXT)','EMPNAME', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OUTER_EMP();
+DEBUG:  function does not have co-located tables
+DEBUG:  Skipping pushdown of function from a PL/UxSQL simple expression
+CONTEXT:  SQL statement "SELECT INNER_EMP('HELLO')"
+PL/uxSQL function OUTER_EMP() line XX at PERFORM
+ OUTER_EMP 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM EMP;
+ EMPNAME | SALARY 
+---------------------------------------------------------------------
+ HELLO   |     33
+(1 row)
+
+--
+-- INSERT..SELECT
+--
+CREATE FUNCTION INSERT_SELECT_DATA(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN SELECT(A+1);
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_SELECT_DATA(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Function lands on worker1 and issues COPY ... INSERT on the worker2 into the shard_900021
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (30);
+-- This will fail
+SELECT INSERT_SELECT_DATA(20);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN SELECT(A+1)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_SELECT_DATA(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+-- Function lands on worker2 and issues COPY ... INSERT on the same node into the shard_900029
+BEGIN;
+-- This will pass
+SELECT INSERT_SELECT_DATA(21);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_SELECT_DATA 
+---------------------------------------------------------------------
+
+(1 row)
+
+END;
+-- Function lands on worker2 and issues COPY ... INSERT on the worker1 into the shard_900028
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (30);
+-- This will fail
+SELECT INSERT_SELECT_DATA(22);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN SELECT(A+1)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_SELECT_DATA(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+-- Functions lands on worker1 and issues COPY ... INSERT on the worker2 into the shard_900021
+-- This will pass as there is no surrounding transaction
+SELECT INSERT_SELECT_DATA(20);
+DEBUG:  pushing down the function call
+ INSERT_SELECT_DATA 
+--------------------
+ 
+(1 row)
+
+-- (21+1) and (20+1) should appear
+SELECT * FROM FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN ORDER BY 1;
+ INTCOL |                        DATA                        
+---------------------------------------------------------------------
+      1 | DEFAULT                                           
+      2 | DEFAULT                                           
+      3 | DEFAULT                                           
+     21 | DEFAULT                                           
+     22 | DEFAULT                                           
+(5 rows)
+
+CREATE FUNCTION INSERT_SELECT_DATA_NONLOCAL(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN(INTCOL)
+		SELECT INTCOL FROM FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_SELECT_DATA_NONLOCAL(INT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (30);
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (31);
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE VALUES (32);
+BEGIN;
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN VALUES (40);
+-- This will fail
+SELECT INSERT_SELECT_DATA_NONLOCAL(41);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN(INTCOL)
+		SELECT INTCOL FROM FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_NONCOLOCATE"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_SELECT_DATA_NONLOCAL(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+-- Above 3 rows (30, 31, 32) should appear now
+SELECT INSERT_SELECT_DATA_NONLOCAL(40);
+DEBUG:  pushing down the function call
+ INSERT_SELECT_DATA_NONLOCAL 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN ORDER BY 1;
+ INTCOL |                        DATA                        
+---------------------------------------------------------------------
+      1 | DEFAULT                                           
+      2 | DEFAULT                                           
+      3 | DEFAULT                                           
+     21 | DEFAULT                                           
+     22 | DEFAULT                                           
+     30 | DEFAULT                                           
+     31 | DEFAULT                                           
+     32 | DEFAULT                                           
+(8 rows)
+
+CREATE TABLE TEST_FORCEPUSHDOWN_CHAR(DATA CHAR(50) PRIMARY KEY);
+DEBUG:  CREATE TABLE / PRIMARY KEY will create implicit index "TEST_FORCEPUSHDOWN_CHAR_PKEY" for table "TEST_FORCEPUSHDOWN_CHAR"
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_FORCEPUSHDOWN_CHAR', 'DATA', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE TEST_FORCEPUSHDOWN_VARCHAR(DATA VARCHAR PRIMARY KEY);
+DEBUG:  CREATE TABLE / PRIMARY KEY will create implicit index "TEST_FORCEPUSHDOWN_VARCHAR_PKEY" for table "TEST_FORCEPUSHDOWN_VARCHAR"
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_FORCEPUSHDOWN_VARCHAR', 'DATA', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE TEST_FORCEPUSHDOWN_TEXT(DATA TEXT PRIMARY KEY);
+DEBUG:  CREATE TABLE / PRIMARY KEY will create implicit index "TEST_FORCEPUSHDOWN_TEXT_PKEY" for table "TEST_FORCEPUSHDOWN_TEXT"
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_FORCEPUSHDOWN_TEXT', 'DATA', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_DATA_CHAR(A CHAR(50))
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_CHAR VALUES (A);
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_CHAR(CHAR)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN_CHAR',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_DATA_VARCHAR(A VARCHAR)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_VARCHAR VALUES (A);
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_VARCHAR(VARCHAR)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN_VARCHAR',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_DATA_TEXT(A TEXT)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+BEGIN
+	INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_TEXT VALUES (A);
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_TEXT(TEXT)', 'A',
+  COLOCATE_WITH := 'TEST_FORCEPUSHDOWN_TEXT',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT INSERT_DATA_VARCHAR('VARCHAR');
+DEBUG:  pushing down the function call
+ INSERT_DATA_VARCHAR 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT INSERT_DATA_VARCHAR('VARCHAR2');
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_DATA_VARCHAR 
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+SELECT INSERT_DATA_TEXT('TEXT');
+DEBUG:  pushing down the function call
+ INSERT_DATA_TEXT 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT INSERT_DATA_TEXT('TEXT2');
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ INSERT_DATA_TEXT 
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+-- Char is failing as the datatype is represented differently in the
+-- PL/UxSQL and the exec engine.
+SELECT INSERT_DATA_CHAR('CHAR');
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_CHAR VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_CHAR(CHARACTER) line XX at SQL statement
+while executing command on localhost:xxxxx
+BEGIN;
+SELECT INSERT_DATA_CHAR('CHAR');
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_FORCEPUSHDOWN_CHAR VALUES (A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_CHAR(CHARACTER) line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+SELECT * FROM TEST_FORCEPUSHDOWN_CHAR ORDER BY 1;
+ DATA 
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT * FROM TEST_FORCEPUSHDOWN_VARCHAR ORDER BY 1;
+   DATA   
+---------------------------------------------------------------------
+ VARCHAR
+ VARCHAR2
+(2 rows)
+
+SELECT * FROM TEST_FORCEPUSHDOWN_TEXT ORDER BY 1;
+ DATA  
+---------------------------------------------------------------------
+ TEXT
+ TEXT2
+(2 rows)
+
+-- Test sub query
+CREATE TABLE TEST_SUBQUERY(DATA INT, RESULT INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_SUBQUERY', 'DATA', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE TEST_NON_COLOCATED(ID INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_NON_COLOCATED', 'ID', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION SELECT_DATA(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+DECLARE VAR INT;
+BEGIN
+        SELECT RESULT INTO VAR FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT DATA FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA = A);
+	RAISE NOTICE 'RESULT: %', VAR;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'SELECT_DATA(INT)', 'A',
+  COLOCATE_WITH := 'TEST_SUBQUERY',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION SELECT_DATA_NONCOLOCATE(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+DECLARE VAR INT;
+BEGIN
+	-- Key is the same but colocation ID is different
+        SELECT DATA INTO VAR FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT ID FROM FORCEPUSHDOWN_SCHEMA.TEST_NON_COLOCATED WHERE ID = A);
+	RAISE NOTICE 'RESULT: %', VAR;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'SELECT_DATA_NONCOLOCATE(INT)', 'A',
+  COLOCATE_WITH := 'TEST_SUBQUERY',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_SELECT_DATA_CTE1(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+DECLARE VAR INT;
+BEGIN
+	WITH INS AS (INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES (A) RETURNING DATA)
+			SELECT INS.DATA INTO VAR FROM INS;
+	RAISE NOTICE 'RESULT: %', VAR;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_SELECT_DATA_CTE1(INT)', 'A',
+  COLOCATE_WITH := 'TEST_SUBQUERY',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_SELECT_DATA_CTE2(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+DECLARE VAR INT;
+BEGIN
+	WITH INS AS (INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES (A) RETURNING DATA)
+		SELECT INS.DATA INTO VAR FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY, INS WHERE FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY.DATA = A;
+	RAISE NOTICE 'RESULT: %', VAR;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_SELECT_DATA_CTE2(INT)', 'A',
+  COLOCATE_WITH := 'TEST_SUBQUERY',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE FUNCTION INSERT_DATA_CTE_NONDIST(A INTEGER)
+RETURNS VOID LANGUAGE PLUXSQL AS $FN$
+DECLARE VAR INT;
+BEGIN
+	-- Inserting a non-distribution argument (a+1)
+	WITH INS AS (INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES (A+1) RETURNING DATA)
+		SELECT INS.DATA INTO VAR FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY, INS WHERE FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY.DATA = A;
+	RAISE NOTICE 'RESULT: %', VAR;
+END;
+$FN$;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'INSERT_DATA_CTE_NONDIST(INT)', 'A',
+  COLOCATE_WITH := 'TEST_SUBQUERY',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES(100, -1);
+-- This should pass
+SELECT SELECT_DATA(100);
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: -1
+DETAIL:  from localhost:xxxxx
+ SELECT_DATA 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT SELECT_DATA(100);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "SELECT RESULT          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT DATA FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA = A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.SELECT_DATA(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+-- This should fail
+SELECT SELECT_DATA_NONCOLOCATE(100);
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "SELECT DATA          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT ID FROM FORCEPUSHDOWN_SCHEMA.TEST_NON_COLOCATED WHERE ID = A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.SELECT_DATA_NONCOLOCATE(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+BEGIN;
+SELECT SELECT_DATA_NONCOLOCATE(100);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "SELECT DATA          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT ID FROM FORCEPUSHDOWN_SCHEMA.TEST_NON_COLOCATED WHERE ID = A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.SELECT_DATA_NONCOLOCATE(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+-- This should pass
+SELECT INSERT_SELECT_DATA_CTE1(200);
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: 200
+DETAIL:  from localhost:xxxxx
+ INSERT_SELECT_DATA_CTE1 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT INSERT_SELECT_DATA_CTE1(200);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: 200
+DETAIL:  from localhost:xxxxx
+ INSERT_SELECT_DATA_CTE1 
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+-- This should pass
+SELECT INSERT_SELECT_DATA_CTE2(300);
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: <NULL>
+DETAIL:  from localhost:xxxxx
+ INSERT_SELECT_DATA_CTE2 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT INSERT_SELECT_DATA_CTE2(300);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: 300
+DETAIL:  from localhost:xxxxx
+ INSERT_SELECT_DATA_CTE2 
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+-- This should fail
+SELECT INSERT_DATA_CTE_NONDIST(400);
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "WITH INS AS (INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES (A+1) RETURNING DATA)
+		SELECT INS.DATA          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY, INS WHERE FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY.DATA = A"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_CTE_NONDIST(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+BEGIN;
+SELECT INSERT_DATA_CTE_NONDIST(400);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "WITH INS AS (INSERT INTO FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY VALUES (A+1) RETURNING DATA)
+		SELECT INS.DATA          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY, INS WHERE FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY.DATA = A"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INSERT_DATA_CTE_NONDIST(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+COMMIT;
+-- Rows 100, 200, 300 should be seen
+SELECT * FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY ORDER BY 1;
+ DATA | RESULT 
+---------------------------------------------------------------------
+  100 |     -1
+  200 |
+  200 |
+  300 |
+  300 |
+(5 rows)
+
+-- Query with targetList greater than 1
+-- Function from FROM clause is delegated outside of a BEGIN
+SELECT 1,2,3 FROM SELECT_DATA(100);
+DEBUG:  pushing down the function call
+NOTICE:  RESULT: -1
+DETAIL:  from localhost:xxxxx
+ ?COLUMN? | ?COLUMN? | ?COLUMN? 
+---------------------------------------------------------------------
+        1 |        2 |        3
+(1 row)
+
+BEGIN;
+-- Function from FROM clause is delegated
+SELECT 1,2,3 FROM SELECT_DATA(100);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+HINT:  Avoid nesting of distributed queries or use alter user current_user set uxmpp.allow_nested_distributed_execution to on to allow it with possible incorrectness.
+CONTEXT:  SQL statement "SELECT RESULT          FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA =
+		(SELECT DATA FROM FORCEPUSHDOWN_SCHEMA.TEST_SUBQUERY WHERE DATA = A)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.SELECT_DATA(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+-- Test prepared statements
+CREATE TABLE TABLE_TEST_PREPARE(I INT, J BIGINT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_TEST_PREPARE', 'I', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP FUNCTION TEST_PREPARE(INT, INT);
+ERROR:  function TEST_PREPARE(INTEGER, INTEGER) does not exist
+CREATE OR REPLACE FUNCTION TEST_PREPARE(X INT, Y INT)
+RETURNS BIGINT
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TABLE_TEST_PREPARE VALUES (X, Y);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TABLE_TEST_PREPARE VALUES (Y, X);
+	RETURN X + Y;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('TEST_PREPARE(INT,INT)','X',FORCE_DELEGATION :=TRUE, COLOCATE_WITH := 'TABLE_TEST_PREPARE');
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP FUNCTION OUTER_TEST_PREPARE(INT, INT);
+ERROR:  function OUTER_TEST_PREPARE(INTEGER, INTEGER) does not exist
+CREATE OR REPLACE FUNCTION OUTER_TEST_PREPARE(X INT, Y INT)
+RETURNS VOID
+AS $$
+DECLARE
+    V INT;
+BEGIN
+    PERFORM FROM TEST_PREPARE(X, Y);
+    PERFORM 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+-- First 5 get delegated and succeeds
+BEGIN;
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+--------------------
+ 
+(1 row)
+
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+--------------------
+ 
+(1 row)
+
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- All the above gets delegated and should see 5 * 4 rows
+SELECT COUNT(*) FROM TABLE_TEST_PREPARE;
+ COUNT 
+---------------------------------------------------------------------
+    20
+(1 row)
+
+-- 6th execution will be generic plan and should get delegated
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+--------------------
+ 
+(1 row)
+
+SELECT OUTER_TEST_PREPARE(1,1);
+DEBUG:  not pushing down function calls in a multi-statement transaction
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1, 1 + A FROM TEST_PREPARE(X + 1, Y + 1) A"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ OUTER_TEST_PREPARE 
+---------------------------------------------------------------------
+
+(1 row)
+
+END;
+-- Fails as expected
+SELECT OUTER_TEST_PREPARE(1,2);
+DEBUG:  function does not have co-located tables
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TABLE_TEST_PREPARE VALUES (Y, X)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.TEST_PREPARE(INTEGER,INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+SQL statement "SELECT FROM TEST_PREPARE(X, Y)"
+PL/uxSQL function OUTER_TEST_PREPARE(INTEGER,INTEGER) line XX at PERFORM
+SELECT COUNT(*) FROM TABLE_TEST_PREPARE;
+ COUNT 
+---------------------------------------------------------------------
+    28
+(1 row)
+
+CREATE TABLE TEST_PERFORM(I INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_PERFORM', 'I', COLOCATE_WITH := 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE OR REPLACE FUNCTION TEST(X INT)
+RETURNS INT
+AS $$
+DECLARE
+BEGIN
+    RAISE NOTICE 'INPUT %', X;
+    RETURN X;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('TEST(INT)', 'X',
+                COLOCATE_WITH := 'TEST_PERFORM', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+DO $$
+BEGIN
+    PERFORM TEST(3);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  Skipping pushdown of function from a PL/UxSQL simple expression
+CONTEXT:  SQL statement "SELECT TEST(3)"
+PL/uxSQL function inline_code_block line XX at PERFORM
+NOTICE:  INPUT 3
+CONTEXT:  PL/uxSQL function TEST(INTEGER) line XX at RAISE
+SQL statement "SELECT TEST(3)"
+PL/uxSQL function inline_code_block line XX at PERFORM
+CREATE TABLE TESTNESTED_TABLE (X INT, Y INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TESTNESTED_TABLE','X');
+ CREATE_DISTRIBUTED_TABLE 
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE OR REPLACE FUNCTION INNER_FN(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+-- Non-force function calling force-delegation function
+CREATE OR REPLACE FUNCTION OUTER_LOCAL_FN()
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    PERFORM 1 FROM INNER_FN(1);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (2,3);
+    PERFORM 1 FROM INNER_FN(4);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (5,6);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('INNER_FN(INT)','X',
+		COLOCATE_WITH:='TESTNESTED_TABLE', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OUTER_LOCAL_FN();
+DEBUG:  function does not have co-located tables
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1 FROM INNER_FN(1)"
+PL/uxSQL function OUTER_LOCAL_FN() line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1 FROM INNER_FN(1)"
+PL/uxSQL function OUTER_LOCAL_FN() line XX at PERFORM
+DEBUG:  pushing down function call in a multi-statement transaction
+CONTEXT:  SQL statement "SELECT 1 FROM INNER_FN(4)"
+PL/uxSQL function OUTER_LOCAL_FN() line XX at PERFORM
+DEBUG:  pushing down the function call
+CONTEXT:  SQL statement "SELECT 1 FROM INNER_FN(4)"
+PL/uxSQL function OUTER_LOCAL_FN() line XX at PERFORM
+ OUTER_LOCAL_FN 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Rows from 1-6 should appear
+SELECT * FROM TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+ 1 | 1
+ 2 | 3
+ 4 | 4
+ 5 | 6
+(4 rows)
+
+BEGIN;
+SELECT OUTER_LOCAL_FN();
+DEBUG:  not pushing down function calls in a multi-statement transaction
+ OUTER_LOCAL_FN 
+---------------------------------------------------------------------
+
+(1 row)
+
+END;
+SELECT * FROM TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---+---
+ 1 | 1
+ 1 | 1
+ 2 | 3
+ 2 | 3
+ 4 | 4
+ 4 | 4
+ 5 | 6
+ 5 | 6
+(8 rows)
+
+DROP FUNCTION INNER_FN(INT);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+DROP FUNCTION OUTER_LOCAL_FN();
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+TRUNCATE TABLE TESTNESTED_TABLE;
+CREATE OR REPLACE FUNCTION INNER_FN(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+-- Force-delegation function calling non-force function
+CREATE OR REPLACE FUNCTION OUTER_FN(Y INT, Z INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    PERFORM 1 FROM FORCEPUSHDOWN_SCHEMA.INNER_FN(Y);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y);
+    PERFORM 1 FROM FORCEPUSHDOWN_SCHEMA.INNER_FN(Z);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Z,Z);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION('INNER_FN(INT)','X',
+		COLOCATE_WITH:='TESTNESTED_TABLE', FORCE_DELEGATION := FALSE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION('OUTER_FN(INT, INT)','Y',
+		COLOCATE_WITH:='TESTNESTED_TABLE', FORCE_DELEGATION := TRUE);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT OUTER_FN(1, 2);
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INNER_FN(INTEGER) line XX at SQL statement
+SQL statement "SELECT 1 FROM FORCEPUSHDOWN_SCHEMA.INNER_FN(Z)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.OUTER_FN(INTEGER,INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+BEGIN;
+SELECT OUTER_FN(1, 2);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.INNER_FN(INTEGER) line XX at SQL statement
+SQL statement "SELECT 1 FROM FORCEPUSHDOWN_SCHEMA.INNER_FN(Z)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.OUTER_FN(INTEGER,INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+END;
+-- No rows
+SELECT * FROM TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+(0 rows)
+
+-- Force-delegation function calling force-delegation function
+CREATE OR REPLACE FUNCTION FORCE_PUSH_INNER(Y INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FORCE_PUSH_OUTER(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X);
+    PERFORM FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X+1) LIMIT 1;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_OUTER(INT)', 'X',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_INNER(INT)', 'Y',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Keys 7,8,9,14 fall on one node and 15 on a different node
+-- Function gets delegated to node with shard-key = 7 and inner function
+-- will not be delegated but inserts shard-key = 8 locally
+SELECT FORCE_PUSH_OUTER(7);
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(INTEGER) line XX at SQL statement
+SQL statement "SELECT FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X+1) LIMIT 1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_OUTER(INTEGER) line XX at PERFORM
+while executing command on localhost:57637
+BEGIN;
+-- Function gets delegated to node with shard-key = 8 and inner function
+-- will not be delegated but inserts shard-key = 9 locally
+SELECT FORCE_PUSH_OUTER(8);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(INTEGER) line XX at SQL statement
+SQL statement "SELECT FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X+1) LIMIT 1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_OUTER(INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+END;
+BEGIN;
+-- Function gets delegated to node with shard-key = 14 and inner function
+-- will not be delegated but fails to insert shard-key = 15 remotely
+SELECT FORCE_PUSH_OUTER(14);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(INTEGER) line XX at SQL statement
+SQL statement "SELECT FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X+1) LIMIT 1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_OUTER(INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+END;
+SELECT * FROM TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+(0 rows)
+
+--
+-- Function-1() --> function-2() --> function-3()
+--
+CREATE OR REPLACE FUNCTION FORCE_PUSH_1(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X);
+    PERFORM FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_2(X+1) LIMIT 1;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FORCE_PUSH_2(Y INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y);
+    PERFORM FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_3(Y+1) LIMIT 1;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FORCE_PUSH_3(Z INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Z,Z);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_1(INT)', 'X',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_2(INT)', 'Y',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_3(INT)', 'Z',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+TRUNCATE TABLE TESTNESTED_TABLE;
+BEGIN;
+-- All local inserts
+SELECT FORCE_PUSH_1(7);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_2(INTEGER) line XX at SQL statement
+SQL statement "SELECT FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_2(X+1) LIMIT 1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_1(INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+END;
+BEGIN;
+-- Local(shard-keys 13, 15) + remote insert (shard-key 14)
+SELECT FORCE_PUSH_1(13);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_2(INTEGER) line XX at SQL statement
+SQL statement "SELECT FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_2(X+1) LIMIT 1"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_1(INTEGER) line XX at PERFORM
+while executing command on localhost:xxxxx
+END;
+SELECT * FROM TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+(0 rows)
+
+TRUNCATE TABLE TESTNESTED_TABLE;
+CREATE OR REPLACE FUNCTION FORCE_PUSH_INNER(Y INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (Y,Y);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FORCE_PUSH_OUTER(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    PERFORM FROM FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X+1,X+1);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_INNER(INT)', 'Y',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_FUNCTION(
+  'FORCE_PUSH_OUTER(INT)', 'X',
+  COLOCATE_WITH := 'TESTNESTED_TABLE',
+  FORCE_DELEGATION := TRUE
+);
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+ CREATE_DISTRIBUTED_FUNCTION 
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+SELECT FORCE_PUSH_OUTER(7);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+ERROR:  queries must filter by the distribution argument in the same colocation group when using the forced function pushdown
+HINT:  consider disabling forced delegation through create_distributed_table(..., force_delegation := false)
+CONTEXT:  SQL statement "INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X+1,X+1)"
+PL/uxSQL function FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_OUTER(INTEGER) line XX at SQL statement
+while executing command on localhost:xxxxx
+END;
+TABLE TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+(0 rows)
+
+CREATE OR REPLACE FUNCTION FORCE_PUSH_INNER(Y INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+	RAISE NOTICE '%', Y;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+CREATE OR REPLACE FUNCTION FORCE_PUSH_OUTER(X INT)
+RETURNS VOID
+AS $$
+DECLARE
+BEGIN
+    PERFORM FROM FORCEPUSHDOWN_SCHEMA.FORCE_PUSH_INNER(X+1);
+    INSERT INTO FORCEPUSHDOWN_SCHEMA.TESTNESTED_TABLE VALUES (X,X);
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+BEGIN;
+SELECT FORCE_PUSH_OUTER(9);
+DEBUG:  pushing down function call in a multi-statement transaction
+DEBUG:  pushing down the function call
+NOTICE:  10
+DETAIL:  from localhost:xxxxx
+ FORCE_PUSH_OUTER 
+---------------------------------------------------------------------
+
+(1 row)
+
+END;
+TABLE TESTNESTED_TABLE ORDER BY 1;
+ X | Y 
+---------------------------------------------------------------------
+ 9 | 9
+(1 row)
+
+RESET CLIENT_MIN_MESSAGES;
+SET UXMPP.LOG_REMOTE_COMMANDS TO OFF;
+DROP SCHEMA FORCEPUSHDOWN_SCHEMA CASCADE;
+NOTICE:  drop cascades to 46 other objects
+DETAIL:  drop cascades to table TEST_FORCEPUSHDOWN
+drop cascades to table TEST_FORCEPUSHDOWN_NONCOLOCATE
+drop cascades to function INSERT_DATA(INTEGER)
+drop cascades to function INSERT_DATA_NON_DISTARG(INTEGER)
+drop cascades to function UPDATE_DATA_NONLOCAL(INTEGER)
+drop cascades to function INSERT_DATA_NONCOLOCATION(INTEGER)
+drop cascades to table TEST_NESTED
+drop cascades to function INNER_FORCE_DELEGATION_FUNCTION(INTEGER)
+drop cascades to function FUNC_CALLS_FORCEPUSH_FUNC()
+drop cascades to function GET_VAL()
+drop cascades to function FUNC_CALLS_FORCEPUSH_FUNC_INFROM()
+drop cascades to function FUNC_CALLS_FORCEPUSH_FUNC_INTARGET()
+drop cascades to function TEST_RECURSIVE(INTEGER)
+drop cascades to function TEST_NON_CONSTANT(INTEGER,BIGINT)
+drop cascades to table EMP
+drop cascades to table EMP_AUDIT
+drop cascades to function INNER_EMP(TEXT)
+drop cascades to function OUTER_EMP()
+drop cascades to function INSERT_SELECT_DATA(INTEGER)
+drop cascades to function INSERT_SELECT_DATA_NONLOCAL(INTEGER)
+drop cascades to table TEST_FORCEPUSHDOWN_CHAR
+drop cascades to table TEST_FORCEPUSHDOWN_VARCHAR
+drop cascades to table TEST_FORCEPUSHDOWN_TEXT
+drop cascades to function INSERT_DATA_CHAR(CHARACTER)
+drop cascades to function INSERT_DATA_VARCHAR(CHARACTER VARYING)
+drop cascades to function INSERT_DATA_TEXT(TEXT)
+drop cascades to table TEST_SUBQUERY
+drop cascades to table TEST_NON_COLOCATED
+drop cascades to function SELECT_DATA(INTEGER)
+drop cascades to function SELECT_DATA_NONCOLOCATE(INTEGER)
+drop cascades to function INSERT_SELECT_DATA_CTE1(INTEGER)
+drop cascades to function INSERT_SELECT_DATA_CTE2(INTEGER)
+drop cascades to function INSERT_DATA_CTE_NONDIST(INTEGER)
+drop cascades to table TABLE_TEST_PREPARE
+drop cascades to function TEST_PREPARE(INTEGER,INTEGER)
+drop cascades to function OUTER_TEST_PREPARE(INTEGER,INTEGER)
+drop cascades to table TEST_PERFORM
+drop cascades to function TEST(INTEGER)
+drop cascades to table TESTNESTED_TABLE
+drop cascades to function INNER_FN(INTEGER)
+drop cascades to function OUTER_FN(INTEGER,INTEGER)
+drop cascades to function FORCE_PUSH_INNER(INTEGER)
+drop cascades to function FORCE_PUSH_OUTER(INTEGER)
+drop cascades to function FORCE_PUSH_1(INTEGER)
+drop cascades to function FORCE_PUSH_2(INTEGER)
+drop cascades to function FORCE_PUSH_3(INTEGER)

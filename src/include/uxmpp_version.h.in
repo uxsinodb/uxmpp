@@ -1,0 +1,34 @@
+/* This file is created manually */
+
+/* UXmpp full name as a string */
+#undef UXMPP_NAME
+
+/* UXmpp edition as a string */
+#undef UXMPP_EDITION
+
+/* Extension version expected by this UXmpp build */
+#undef UXMPP_EXTENSIONVERSION
+
+/* UXmpp major version as a string */
+#undef UXMPP_MAJORVERSION
+
+/* UXmpp version as a string */
+#undef UXMPP_VERSION
+
+/* UXmpp version as a number */
+#undef UXMPP_VERSION_NUM
+
+/* A string containing the version number, platform, and C compiler */
+#undef UXMPP_VERSION_STR
+
+/* Define to 1 if you have the `curl' library (-lcurl). */
+#undef HAVE_LIBCURL
+
+/* Define to 1 if you have the `liblz4' library (-llz4). */
+#undef HAVE_UXMPP_LIBLZ4
+
+/* Define to 1 if you have the `libzstd' library (-lzstd). */
+#undef HAVE_LIBZSTD
+
+/* Base URL for statistics collection and update checks */
+#undef REPORTS_BASE_URL

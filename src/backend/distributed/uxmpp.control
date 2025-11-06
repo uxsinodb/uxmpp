@@ -1,0 +1,6 @@
+# UXmpp extension
+comment = 'UXmpp distributed database'
+default_version = '11.2-1-1'
+module_pathname = '$libdir/uxmpp'
+relocatable = false
+schema = ux_catalog

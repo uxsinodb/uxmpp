@@ -1,0 +1,329 @@
+SHOW SERVER_VERSION \gset
+SELECT SUBSTRING(:'server_version', '\d+')::INT > 11 AS SERVER_VERSION_ABOVE_ELEVEN
+\gset
+\if :SERVER_VERSION_ABOVE_ELEVEN
+\else
+\q
+\endif
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 60000;
+SET UXMPP.NEXT_PLACEMENT_ID TO 60000;
+SET UXMPP.SHARD_COUNT TO 4;
+CREATE SCHEMA TEST_TABLEAM;
+SET SEARCH_PATH TO TEST_TABLEAM;
+SELECT PUBLIC.RUN_COMMAND_ON_COORDINATOR_AND_WORKERS($Q$
+	CREATE FUNCTION FAKE_AM_HANDLER(INTERNAL)
+	RETURNS TABLE_AM_HANDLER
+	AS 'uxmpp'
+	LANGUAGE C;
+	CREATE ACCESS METHOD FAKE_AM TYPE TABLE HANDLER FAKE_AM_HANDLER;
+$Q$);
+ RUN_COMMAND_ON_COORDINATOR_AND_WORKERS
+---------------------------------------------------------------------
+
+(1 row)
+
+--
+-- HASH DISTRIBUTED TABLE USING A NON-DEFAULT TABLE ACCESS METHOD
+--
+CREATE TABLE TEST_HASH_DIST(ID INT, VAL INT) USING FAKE_AM;
+INSERT INTO TEST_HASH_DIST VALUES (1, 1);
+WARNING:  fake_tuple_insert
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_HASH_DIST','ID');
+WARNING:  fake_scan_getnextslot
+CONTEXT:  SQL statement "SELECT EXISTS (SELECT 1 FROM TEST_TABLEAM.TEST_HASH_DIST)"
+WARNING:  fake_scan_getnextslot
+NOTICE:  Copying data from local table...
+WARNING:  fake_scan_getnextslot
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$TEST_TABLEAM.TEST_HASH_DIST$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM TEST_HASH_DIST;
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+ ID | VAL
+---------------------------------------------------------------------
+  1 |   1
+(1 row)
+
+INSERT INTO TEST_HASH_DIST VALUES (1, 1);
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+-- WE SHOULD ERROR ON FOLLOWING, SINCE THIS AM IS APPEND ONLY
+SET CLIENT_MIN_MESSAGES TO ERROR;
+DELETE FROM TEST_HASH_DIST WHERE ID=1;
+ERROR:  fake_tuple_delete not implemented
+CONTEXT:  while executing command on localhost:xxxxx
+UPDATE TEST_HASH_DIST SET VAL=2 WHERE ID=2;
+RESET CLIENT_MIN_MESSAGES;
+-- DDL EVENTS SHOULD INCLUDE "USING FAKE_AM"
+SELECT * FROM MASTER_GET_TABLE_DDL_EVENTS('TEST_HASH_DIST');
+                           MASTER_GET_TABLE_DDL_EVENTS
+---------------------------------------------------------------------
+ CREATE TABLE TEST_TABLEAM.TEST_HASH_DIST (ID INTEGER, VAL INTEGER) USING FAKE_AM
+ ALTER TABLE TEST_TABLEAM.TEST_HASH_DIST OWNER TO UXDB
+(2 rows)
+
+--
+-- REFERENCE TABLE USING A NON-DEFAULT TABLE ACCESS METHOD
+--
+CREATE TABLE TEST_REF(A INT) USING FAKE_AM;
+INSERT INTO TEST_REF VALUES (1);
+WARNING:  fake_tuple_insert
+SELECT CREATE_REFERENCE_TABLE('TEST_REF');
+WARNING:  fake_scan_getnextslot
+CONTEXT:  SQL statement "SELECT EXISTS (SELECT 1 FROM TEST_TABLEAM.TEST_REF)"
+WARNING:  fake_scan_getnextslot
+NOTICE:  Copying data from local table...
+WARNING:  fake_scan_getnextslot
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$TEST_TABLEAM.TEST_REF$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT * FROM TEST_REF;
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+INSERT INTO TEST_REF VALUES (1);
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+-- WE SHOULD ERROR ON FOLLOWING, SINCE THIS AM IS APPEND ONLY
+SET CLIENT_MIN_MESSAGES TO ERROR;
+DELETE FROM TEST_REF;
+ERROR:  fake_tuple_delete not implemented
+CONTEXT:  while executing command on localhost:xxxxx
+UPDATE TEST_REF SET A=2;
+ERROR:  fake_tuple_update not implemented
+CONTEXT:  while executing command on localhost:xxxxx
+RESET CLIENT_MIN_MESSAGES;
+-- DDL EVENTS SHOULD INCLUDE "USING FAKE_AM"
+SELECT * FROM MASTER_GET_TABLE_DDL_EVENTS('TEST_REF');
+                 MASTER_GET_TABLE_DDL_EVENTS
+---------------------------------------------------------------------
+ CREATE TABLE TEST_TABLEAM.TEST_REF (A INTEGER) USING FAKE_AM
+ ALTER TABLE TEST_TABLEAM.TEST_REF OWNER TO UXDB
+(2 rows)
+
+-- REPLICATE TO COORDINATOR
+SET CLIENT_MIN_MESSAGES TO WARNING;
+\set VERBOSIY TERSE
+SELECT 1 FROM MASTER_ADD_NODE('LOCALHOST', :MASTER_PORT, GROUPID => 0);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+RESET CLIENT_MIN_MESSAGES;
+DELETE FROM TEST_REF;
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+ERROR:  fake_tuple_delete not implemented
+CONTEXT:  while executing command on localhost:xxxxx
+SELECT MASTER_REMOVE_NODE('LOCALHOST', :MASTER_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+--
+-- RANGE PARTITIONED TABLE USING A NON-DEFAULT TABLE ACCESS METHOD
+--
+CREATE TABLE TEST_RANGE_DIST(ID INT, VAL INT) USING FAKE_AM;
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_RANGE_DIST', 'ID', 'RANGE');
+WARNING:  fake_scan_getnextslot
+CONTEXT:  SQL statement "SELECT EXISTS (SELECT 1 FROM TEST_TABLEAM.TEST_RANGE_DIST)"
+WARNING:  fake_scan_getnextslot
+CONTEXT:  SQL statement "SELECT EXISTS (SELECT 1 FROM TEST_TABLEAM.TEST_RANGE_DIST)"
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CALL PUBLIC.CREATE_RANGE_PARTITIONED_SHARDS('TEST_RANGE_DIST', '{"0","25"}','{"24","49"}');
+SELECT * FROM TEST_RANGE_DIST;
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+ ID | VAL
+---------------------------------------------------------------------
+(0 rows)
+
+INSERT INTO TEST_RANGE_DIST VALUES (1, 1);
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+COPY TEST_RANGE_DIST FROM PROGRAM 'echo 0, 0 && echo 1, -1 && echo 2, 4 && echo 3, 9' WITH CSV;
+COPY TEST_RANGE_DIST FROM PROGRAM 'echo 25, 16 && echo 26, 1 && echo 27, 4 && echo 7, 9' WITH CSV;
+-- DDL EVENTS SHOULD INCLUDE "USING FAKE_AM"
+SELECT * FROM MASTER_GET_TABLE_DDL_EVENTS('TEST_RANGE_DIST');
+                            MASTER_GET_TABLE_DDL_EVENTS
+---------------------------------------------------------------------
+ CREATE TABLE TEST_TABLEAM.TEST_RANGE_DIST (ID INTEGER, VAL INTEGER) USING FAKE_AM
+ ALTER TABLE TEST_TABLEAM.TEST_RANGE_DIST OWNER TO UXDB
+(2 rows)
+
+--
+-- TEST MASTER_COPY_SHARD_PLACEMENT WITH A FAKE_AM TABLE
+--
+SELECT A.SHARDID, A.NODEPORT
+FROM UX_DIST_SHARD B, UX_DIST_SHARD_PLACEMENT A
+WHERE A.SHARDID=B.SHARDID AND LOGICALRELID = 'TEST_RANGE_DIST'::REGCLASS::OID
+ORDER BY A.SHARDID, NODEPORT;
+ SHARDID | NODEPORT
+---------------------------------------------------------------------
+   60005 |    57637
+   60006 |    57638
+(2 rows)
+
+SELECT MASTER_COPY_SHARD_PLACEMENT(
+           GET_SHARD_ID_FOR_DISTRIBUTION_COLUMN('TEST_RANGE_DIST', '1'),
+           'localhost', :WORKER_1_PORT,
+           'localhost', :WORKER_2_PORT,
+           DO_REPAIR := FALSE,
+		   TRANSFER_MODE := 'BLOCK_WRITES');
+ MASTER_COPY_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT A.SHARDID, A.NODEPORT
+FROM UX_DIST_SHARD B, UX_DIST_SHARD_PLACEMENT A
+WHERE A.SHARDID=B.SHARDID AND LOGICALRELID = 'TEST_RANGE_DIST'::REGCLASS::OID
+ORDER BY A.SHARDID, NODEPORT;
+ SHARDID | NODEPORT
+---------------------------------------------------------------------
+   60005 |    57637
+   60005 |    57638
+   60006 |    57638
+(3 rows)
+
+-- VERIFY THAT DATA WAS COPIED CORRECTLY
+\c - - - :WORKER_1_PORT
+SELECT * FROM TEST_TABLEAM.TEST_RANGE_DIST_60005 ORDER BY ID;
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+ ID | VAL
+---------------------------------------------------------------------
+  0 |   0
+  1 |   1
+  1 |  -1
+  2 |   4
+  3 |   9
+  7 |   9
+(6 rows)
+
+\c - - - :WORKER_2_PORT
+SELECT * FROM TEST_TABLEAM.TEST_RANGE_DIST_60005 ORDER BY ID;
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+WARNING:  fake_scan_getnextslot
+ ID | VAL
+---------------------------------------------------------------------
+  0 |   0
+  1 |   1
+  1 |  -1
+  2 |   4
+  3 |   9
+  7 |   9
+(6 rows)
+
+\c - - - :MASTER_PORT
+--
+-- TEST THAT PARTITIONED TABLES WORK CORRECTLY WITH A FAKE_AM TABLE
+--
+-- PARENT USING DEFAULT AM, ONE OF CHILDREN USING FAKE_AM
+CREATE TABLE TEST_PARTITIONED(ID INT, P INT, VAL INT)
+PARTITION BY RANGE (P);
+CREATE TABLE TEST_PARTITIONED_P1 PARTITION OF TEST_PARTITIONED
+	FOR VALUES FROM (1) TO (10);
+CREATE TABLE TEST_PARTITIONED_P2 PARTITION OF TEST_PARTITIONED
+	FOR VALUES FROM (11) TO (20) USING FAKE_AM;
+INSERT INTO TEST_PARTITIONED VALUES (1, 5, -1), (2, 15, -2);
+WARNING:  fake_tuple_insert
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_PARTITIONED', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.TEST_PARTITIONED_P1$$)
+WARNING:  fake_scan_getnextslot
+CONTEXT:  SQL statement "SELECT EXISTS (SELECT 1 FROM PUBLIC.TEST_PARTITIONED_P2)"
+WARNING:  fake_scan_getnextslot
+NOTICE:  Copying data from local table...
+WARNING:  fake_scan_getnextslot
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.TEST_PARTITIONED_P2$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_PARTITIONED VALUES (3, 6, -6), (4, 16, -4);
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_tuple_insert
+DETAIL:  from localhost:xxxxx
+SELECT COUNT(*) FROM TEST_PARTITIONED;
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+WARNING:  fake_scan_getnextslot
+DETAIL:  from localhost:xxxxx
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+DROP TABLE TEST_PARTITIONED;
+-- SPECIFYING ACCESS METHOD IN PARENT IS NOT SUPPORTED.
+-- IF THE BELOW STATEMENT EVER SUCCEEDS, ADD MORE TESTS FOR
+-- THE CASE WHERE CHILDREN INHERIT ACCESS METHOD FROM PARENT.
+CREATE TABLE TEST_PARTITIONED(ID INT, P INT, VAL INT)
+PARTITION BY RANGE (P) USING FAKE_AM;
+ERROR:  specifying a table access method is not supported on a partitioned table
+\set VERBOSITY TERSE
+DROP SCHEMA TEST_TABLEAM CASCADE;
+NOTICE:  drop cascades to 6 other objects

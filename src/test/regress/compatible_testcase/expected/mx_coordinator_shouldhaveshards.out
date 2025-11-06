@@ -1,0 +1,331 @@
+--
+-- MX_COORDINATOR_SHOULDHAVESHARDS
+--
+-- This test file has an alternative output because of the change in the
+-- display of SQL-standard function's arguments in INSERT/SELECT in UX15.
+-- The alternative output can be deleted when we drop support for UX14
+--
+SHOW server_version \gset
+SELECT substring(:'server_version', '\d+')::int >= 15 AS server_version_ge_15;
+ SERVER_VERSION_GE_15
+---------------------------------------------------------------------
+ t
+(1 row)
+
+CREATE SCHEMA mx_coordinator_shouldhaveshards;
+SET search_path TO mx_coordinator_shouldhaveshards;
+SET uxmpp.shard_replication_factor to 1;
+SET client_min_messages TO WARNING;
+SELECT 1 FROM master_add_node('localhost', :MASTER_PORT, groupid => 0);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+RESET client_min_messages;
+SELECT 1 FROM master_set_node_property('localhost', :MASTER_PORT, 'shouldhaveshards', true);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+-- issue 4508 table_1 and table_2 are used to test some edge cases
+-- around intermediate result pruning
+CREATE TABLE table_1 (key int, value TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_1', 'KEY', colocate_with := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE table_2 (key int, value TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_2', 'KEY', colocate_with := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO table_1    VALUES (1, '1'), (2, '2'), (3, '3'), (4, '4');
+INSERT INTO table_2    VALUES (1, '1'), (2, '2'), (3, '3'), (4, '4'), (5, '5'), (6, '6');
+SET uxmpp.shard_replication_factor to 2;
+CREATE TABLE table_1_rep (key int, value TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_1_REP', 'KEY', colocate_with := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE table_2_rep (key int, value TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE_2_REP', 'KEY', colocate_with := 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO table_1_rep    VALUES (1, '1'), (2, '2'), (3, '3'), (4, '4');
+INSERT INTO table_2_rep    VALUES (1, '1'), (2, '2'), (3, '3'), (4, '4'), (5, '5'), (6, '6');
+set uxmpp.log_intermediate_results TO ON;
+set client_min_messages to debug1;
+WITH a AS (SELECT * FROM table_1 ORDER BY 1,2 DESC LIMIT 1)
+SELECT count(*),
+key
+FROM a JOIN table_2 USING (key)
+GROUP BY key
+HAVING (max(table_2.value) >= (SELECT value FROM a));
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT, A.KEY FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+ COUNT | KEY
+---------------------------------------------------------------------
+     1 |   1
+(1 row)
+
+WITH a AS (SELECT * FROM table_1 ORDER BY 1,2 DESC LIMIT 1)
+INSERT INTO table_1 SELECT count(*),
+key
+FROM a JOIN table_2 USING (key)
+GROUP BY key
+HAVING (max(table_2.value) >= (SELECT value FROM a));
+DEBUG:  Group by list without distribution column is not allowed  in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT INT4(COUNT(*)) AS "auto_coerced_by_uxmpp_0", (A.KEY)::TEXT AS "auto_coerced_by_uxmpp_1" FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "auto_coerced_by_uxmpp_0" AS KEY, "auto_coerced_by_uxmpp_1" AS VALUE FROM (SELECT "intermediate_result"."auto_coerced_by_uxmpp_0", "intermediate_result"."auto_coerced_by_uxmpp_1" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("auto_coerced_by_uxmpp_0" INTEGER, "auto_coerced_by_uxmpp_1" TEXT)) "uxmpp_insert_select_subquery"
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+WITH stats AS (
+  SELECT COUNT(KEY) m FROM table_1
+),
+inserts AS (
+  INSERT INTO table_2
+  SELECT key, count(*)
+  FROM table_1
+  WHERE key >= (SELECT m FROM stats)
+  GROUP BY key
+  HAVING count(*) <= (SELECT m FROM stats)
+  LIMIT 1
+  RETURNING *
+) SELECT count(*) FROM inserts;
+DEBUG:  generating subplan XXX_1 for CTE STATS: SELECT COUNT(KEY) AS M FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1
+DEBUG:  generating subplan XXX_2 for CTE INSERTS: INSERT INTO MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 (KEY, VALUE) SELECT TABLE_1.KEY, COUNT(*) AS COUNT FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 WHERE (TABLE_1.KEY OPERATOR(UX_CATALOG.>=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) GROUP BY TABLE_1.KEY HAVING (COUNT(*) OPERATOR(UX_CATALOG.<=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) LIMIT 1 RETURNING TABLE_2.KEY, TABLE_2.VALUE
+DEBUG:  LIMIT clauses are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) INSERTS
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+WITH a AS (SELECT * FROM table_1_rep ORDER BY 1,2 DESC LIMIT 1)
+SELECT count(*),
+key
+FROM a JOIN table_2_rep USING (key)
+GROUP BY key
+HAVING (MAX(TABLE_2_REP.VALUE) >= (SELECT value FROM a));
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT, A.KEY FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2_REP.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+ COUNT | KEY
+---------------------------------------------------------------------
+     1 |   1
+(1 row)
+
+WITH a AS (SELECT * FROM table_1_rep ORDER BY 1,2 DESC LIMIT 1)
+INSERT INTO table_1_rep SELECT count(*),
+key
+FROM a JOIN table_2_rep USING (key)
+GROUP BY key
+HAVING (MAX(TABLE_2_REP.VALUE) >= (SELECT value FROM a));
+DEBUG:  Group by list without distribution column is not allowed  in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT INT4(COUNT(*)) AS "auto_coerced_by_uxmpp_0", (A.KEY)::TEXT AS "auto_coerced_by_uxmpp_1" FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2_REP.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "auto_coerced_by_uxmpp_0" AS KEY, "auto_coerced_by_uxmpp_1" AS VALUE FROM (SELECT "intermediate_result"."auto_coerced_by_uxmpp_0", "intermediate_result"."auto_coerced_by_uxmpp_1" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("auto_coerced_by_uxmpp_0" INTEGER, "auto_coerced_by_uxmpp_1" TEXT)) "uxmpp_insert_select_subquery"
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+WITH stats AS (
+  SELECT COUNT(KEY) m FROM table_1_rep
+),
+inserts AS (
+  INSERT INTO table_2_rep
+  SELECT key, count(*)
+  FROM table_1_rep
+  WHERE key >= (SELECT m FROM stats)
+  GROUP BY key
+  HAVING count(*) <= (SELECT m FROM stats)
+  LIMIT 1
+  RETURNING *
+) SELECT count(*) FROM inserts;
+DEBUG:  generating subplan XXX_1 for CTE STATS: SELECT COUNT(KEY) AS M FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP
+DEBUG:  generating subplan XXX_2 for CTE INSERTS: INSERT INTO MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP (KEY, VALUE) SELECT TABLE_1_REP.KEY, COUNT(*) AS COUNT FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP WHERE (TABLE_1_REP.KEY OPERATOR(UX_CATALOG.>=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) GROUP BY TABLE_1_REP.KEY HAVING (COUNT(*) OPERATOR(UX_CATALOG.<=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) LIMIT 1 RETURNING TABLE_2_REP.KEY, TABLE_2_REP.VALUE
+DEBUG:  LIMIT clauses are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) INSERTS
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO mx_coordinator_shouldhaveshards;
+set uxmpp.log_intermediate_results TO ON;
+set client_min_messages to debug1;
+WITH a AS (SELECT * FROM table_1 ORDER BY 1,2 DESC LIMIT 1)
+SELECT count(*),
+key
+FROM a JOIN table_2 USING (key)
+GROUP BY key
+HAVING (max(table_2.value) >= (SELECT value FROM a));
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT, A.KEY FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+ COUNT | KEY
+---------------------------------------------------------------------
+     1 |   1
+(1 row)
+
+WITH a AS (SELECT * FROM table_1 ORDER BY 1,2 DESC LIMIT 1)
+INSERT INTO table_1 SELECT count(*),
+key
+FROM a JOIN table_2 USING (key)
+GROUP BY key
+HAVING (max(table_2.value) >= (SELECT value FROM a));
+DEBUG:  Group by list without distribution column is not allowed  in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT INT4(COUNT(*)) AS "auto_coerced_by_uxmpp_0", (A.KEY)::TEXT AS "auto_coerced_by_uxmpp_1" FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "auto_coerced_by_uxmpp_0" AS KEY, "auto_coerced_by_uxmpp_1" AS VALUE FROM (SELECT "intermediate_result"."auto_coerced_by_uxmpp_0", "intermediate_result"."auto_coerced_by_uxmpp_1" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("auto_coerced_by_uxmpp_0" INTEGER, "auto_coerced_by_uxmpp_1" TEXT)) "uxmpp_insert_select_subquery"
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+WITH stats AS (
+  SELECT COUNT(KEY) m FROM table_1
+),
+inserts AS (
+  INSERT INTO table_2
+  SELECT key, count(*)
+  FROM table_1
+  WHERE key >= (SELECT m FROM stats)
+  GROUP BY key
+  HAVING count(*) <= (SELECT m FROM stats)
+  LIMIT 1
+  RETURNING *
+) SELECT count(*) FROM inserts;
+DEBUG:  generating subplan XXX_1 for CTE STATS: SELECT COUNT(KEY) AS M FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1
+DEBUG:  generating subplan XXX_2 for CTE INSERTS: INSERT INTO MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2 (KEY, VALUE) SELECT TABLE_1.KEY, COUNT(*) AS COUNT FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1 WHERE (TABLE_1.KEY OPERATOR(UX_CATALOG.>=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) GROUP BY TABLE_1.KEY HAVING (COUNT(*) OPERATOR(UX_CATALOG.<=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) LIMIT 1 RETURNING TABLE_2.KEY, TABLE_2.VALUE
+DEBUG:  LIMIT clauses are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) INSERTS
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+WITH a AS (SELECT * FROM table_1_rep ORDER BY 1,2 DESC LIMIT 1)
+SELECT count(*),
+key
+FROM a JOIN table_2_rep USING (key)
+GROUP BY key
+HAVING (MAX(TABLE_2_REP.VALUE) >= (SELECT value FROM a));
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT, A.KEY FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2_REP.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+ COUNT | KEY
+---------------------------------------------------------------------
+     1 |   1
+(1 row)
+
+WITH a AS (SELECT * FROM table_1_rep ORDER BY 1,2 DESC LIMIT 1)
+INSERT INTO table_1_rep SELECT count(*),
+key
+FROM a JOIN table_2_rep USING (key)
+GROUP BY key
+HAVING (MAX(TABLE_2_REP.VALUE) >= (SELECT value FROM a));
+DEBUG:  Group by list without distribution column is not allowed  in distributed INSERT ... SELECT queries
+DEBUG:  generating subplan XXX_1 for CTE A: SELECT KEY, VALUE FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP ORDER BY KEY, VALUE DESC LIMIT 1
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT INT4(COUNT(*)) AS "auto_coerced_by_uxmpp_0", (A.KEY)::TEXT AS "auto_coerced_by_uxmpp_1" FROM ((SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A JOIN MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP USING (KEY)) GROUP BY A.KEY HAVING (MAX(TABLE_2_REP.VALUE) OPERATOR(UX_CATALOG.>=) (SELECT A_1.VALUE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) A_1))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT "auto_coerced_by_uxmpp_0" AS KEY, "auto_coerced_by_uxmpp_1" AS VALUE FROM (SELECT "intermediate_result"."auto_coerced_by_uxmpp_0", "intermediate_result"."auto_coerced_by_uxmpp_1" FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("auto_coerced_by_uxmpp_0" INTEGER, "auto_coerced_by_uxmpp_1" TEXT)) "uxmpp_insert_select_subquery"
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+WITH stats AS (
+  SELECT COUNT(KEY) m FROM table_1_rep
+),
+inserts AS (
+  INSERT INTO table_2_rep
+  SELECT key, count(*)
+  FROM table_1_rep
+  WHERE key >= (SELECT m FROM stats)
+  GROUP BY key
+  HAVING count(*) <= (SELECT m FROM stats)
+  LIMIT 1
+  RETURNING *
+) SELECT count(*) FROM inserts;
+DEBUG:  generating subplan XXX_1 for CTE STATS: SELECT COUNT(KEY) AS M FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP
+DEBUG:  generating subplan XXX_2 for CTE INSERTS: INSERT INTO MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_2_REP (KEY, VALUE) SELECT TABLE_1_REP.KEY, COUNT(*) AS COUNT FROM MX_COORDINATOR_SHOULDHAVESHARDS.TABLE_1_REP WHERE (TABLE_1_REP.KEY OPERATOR(UX_CATALOG.>=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) GROUP BY TABLE_1_REP.KEY HAVING (COUNT(*) OPERATOR(UX_CATALOG.<=) (SELECT STATS.M FROM (SELECT "intermediate_result".M FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(M BIGINT)) STATS)) LIMIT 1 RETURNING TABLE_2_REP.KEY, TABLE_2_REP.VALUE
+DEBUG:  LIMIT clauses are not allowed in distributed INSERT ... SELECT queries
+DEBUG:  push down of limit count: 1
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT)) INSERTS
+DEBUG:  Subplan XXX_1 will be written to local file
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+\c - - - :MASTER_PORT
+SELECT 1 FROM master_set_node_property('localhost', :MASTER_PORT, 'shouldhaveshards', false);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SET client_min_messages TO ERROR;
+DROP SCHEMA mx_coordinator_shouldhaveshards CASCADE;
+SELECT MASTER_REMOVE_NODE('localhost', :MASTER_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+

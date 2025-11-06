@@ -1,0 +1,45 @@
+# Local binaries
+/ux_regress
+
+# Generated subdirectories
+/tmp_check/
+/tmp_upgrade/
+/tmp_uxmpp_upgrade/
+/tmp_uxmpp_tarballs/
+/tmp_uxmpp_test/
+/build/
+/results/
+/log/
+/bin/test/results/
+
+/compatible_testcase/tmp_check/
+/compatible_testcase/tmp_upgrade/
+/compatible_testcase/tmp_uxmpp_upgrade/
+/compatible_testcase/tmp_uxmpp_tarballs/
+/compatible_testcase/tmp_uxmpp_test/
+/compatible_testcase/build/
+/compatible_testcase/results/
+/compatible_testcase/log/
+/compatible_testcase/bin/test/results/
+# Regression test output
+/regression.diffs
+/regression.out
+/test_times.log
+
+/compatible_testcase/regression.diffs
+/compatible_testcase/regression.out
+/compatible_testcase/test_times.log
+# Regression test timing
+/test_times.log
+
+# Failure test side effets
+/proxy.output
+
+# python
+*.pyc
+
+# core dumps
+core
+
+# ux_vanilla output folders
+ux_vanilla_outputs

@@ -1,0 +1,17 @@
+-- if the output of following query changes, we might need to change
+-- some heap_getattr() calls to heap_deform_tuple(). This errors out in
+-- uxdb versions before 11. If this test fails check out
+-- https://github.com/uxmppdata/uxmpp/pull/2464 for an explanation of what to
+-- do. Once you used the new code for the table you can add it to the NOT IN
+-- part of the query so new changes to it won't affect this test.
+SELECT attrelid::regclass, attname, atthasmissing, attmissingval
+FROM ux_attribute
+WHERE atthasmissing AND attrelid NOT IN ('ux_dist_node'::regclass,
+                                         'ux_dist_rebalance_strategy'::regclass,
+                                         'ux_dist_partition'::regclass,
+                                         'ux_dist_object'::regclass)
+ORDER BY attrelid, attname;
+ attrelid | attname | atthasmissing | attmissingval
+---------------------------------------------------------------------
+(0 rows)
+

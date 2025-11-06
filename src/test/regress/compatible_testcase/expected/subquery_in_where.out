@@ -1,0 +1,1152 @@
+-- ===================================================================
+-- test recursive planning functionality with subqueries in WHERE
+-- ===================================================================
+CREATE SCHEMA subquery_in_where;
+SET search_path TO subquery_in_where, public;
+SET client_min_messages TO DEBUG1;
+--CTEs can be used as a recurring tuple with subqueries in WHERE
+WITH event_id
+     AS MATERIALIZED (SELECT user_id AS events_user_id,
+                time    AS events_time,
+                event_type
+         FROM   events_table)
+SELECT Count(*)
+FROM   event_id
+WHERE  events_user_id IN (SELECT user_id
+                          FROM   users_table);
+DEBUG:  generating subplan XXX_1 for CTE EVENT_ID: SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) EVENT_ID WHERE (EVENTS_USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ COUNT 
+-------
+   101
+(1 row)
+
+--Correlated subqueries can not be used in WHERE clause
+WITH event_id
+     AS(SELECT user_id AS events_user_id,
+                time    AS events_time,
+                event_type
+         FROM   events_table)
+SELECT Count(*)
+FROM   event_id
+WHERE  events_user_id IN (SELECT user_id
+                          FROM   users_table
+                          WHERE  users_table.time = events_time);
+DEBUG:  CTE EVENT_ID is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for CTE EVENT_ID: SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) EVENT_ID WHERE (EVENTS_USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE."TIME" OPERATOR(UX_CATALOG.=) EVENT_ID.EVENTS_TIME)))
+ERROR:  correlated subqueries are not supported when the FROM clause contains a CTE or subquery
+-- Recurring tuples as empty join tree
+SELECT *
+FROM   (SELECT 1 AS id, 2 AS value_1, 3 AS value_3
+		UNION ALL SELECT 2 as id, 3 as value_1, 4 as value_3) AS tt1
+WHERE  id IN (SELECT user_id
+              FROM   events_table);
+DEBUG:  generating subplan XXX_1 for subquery SELECT 1 AS ID, 2 AS VALUE_1, 3 AS VALUE_3 UNION ALL SELECT 2 AS ID, 3 AS VALUE_1, 4 AS VALUE_3
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT ID, VALUE_1, VALUE_3 FROM (SELECT "intermediate_result".ID, "intermediate_result".VALUE_1, "intermediate_result".VALUE_3 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, VALUE_1 INTEGER, VALUE_3 INTEGER)) TT1 WHERE (ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ ID | VALUE_1 | VALUE_3 
+----+---------+---------
+  1 |       2 |       3
+  2 |       3 |       4
+(2 rows)
+
+-- Recurring tuples in from clause as CTE and SET operation in WHERE clause
+SELECT Count(*)
+FROM   (WITH event_id AS
+       (SELECT user_id AS events_user_id, time AS events_time, event_type
+        FROM events_table)
+       SELECT events_user_id, events_time, event_type
+	   FROM event_id
+	   ORDER BY 1,2,3
+	   LIMIT 10) AS sub_table
+WHERE  events_user_id IN (
+       (SELECT user_id
+        FROM users_table
+        ORDER BY 1
+        LIMIT 10)
+		UNION ALL
+       (SELECT value_1
+        FROM users_table
+        ORDER BY 1
+        limit 10));
+DEBUG:  CTE EVENT_ID is going to be inlined via distributed planning
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE ORDER BY VALUE_1 LIMIT 10
+DEBUG:  generating subplan XXX_3 for subquery SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION ALL SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER)
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_4 for subquery SELECT EVENTS_USER_ID, EVENTS_TIME, EVENT_TYPE FROM (SELECT EVENTS_TABLE.USER_ID AS EVENTS_USER_ID, EVENTS_TABLE."TIME" AS EVENTS_TIME, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.EVENTS_TABLE) EVENT_ID ORDER BY EVENTS_USER_ID, EVENTS_TIME, EVENT_TYPE LIMIT 10
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) SUB_TABLE WHERE (EVENTS_USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- Recurring tuples in from clause as SET operation on recursively plannable
+-- queries and CTE in WHERE clause
+SELECT
+	*
+FROM
+	(
+		(SELECT
+			user_id
+		FROM
+			users_table
+		ORDER BY
+			user_id ASC
+		LIMIT
+			10
+		)
+		UNION ALL
+		(SELECT
+			value_1
+		FROM
+			users_table
+		ORDER BY
+			value_1 ASC
+		LIMIT
+			10
+		)
+	) as SUB_TABLE
+WHERE
+	user_id
+IN
+	(
+	WITH event_id AS (
+		SELECT
+			user_id as events_user_id, time as events_time, event_type
+		FROM
+			events_table
+	)
+	SELECT
+		events_user_id
+	FROM
+		event_id
+	ORDER BY
+		events_user_id
+	LIMIT
+		10
+	);
+DEBUG:  CTE EVENT_ID is going to be inlined via distributed planning
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT EVENTS_USER_ID FROM (SELECT EVENTS_TABLE.USER_ID AS EVENTS_USER_ID, EVENTS_TABLE."TIME" AS EVENTS_TIME, EVENTS_TABLE.EVENT_TYPE FROM PUBLIC.EVENTS_TABLE) EVENT_ID ORDER BY EVENTS_USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_3 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE ORDER BY VALUE_1 LIMIT 10
+DEBUG:  generating subplan XXX_4 for subquery SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER) UNION ALL SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) SUB_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".EVENTS_USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER)))
+ USER_ID 
+---------
+       1
+       1
+       1
+       1
+       1
+       1
+       1
+(7 rows)
+
+-- Complex target list in WHERE clause
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		user_id as events_user_id, time as events_time, event_type
+	FROM
+		events_table
+	ORDER BY
+		1,2
+	LIMIT
+		10
+	) as SUB_TABLE
+WHERE
+	events_user_id
+<=ANY (
+	SELECT
+		max(abs(user_id * 1) + mod(user_id, 3)) as val_1
+	FROM
+		users_table
+	GROUP BY
+		user_id
+);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE ORDER BY USER_ID, "TIME" LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT MAX((ABS((USER_ID OPERATOR(UX_CATALOG.*) 1)) OPERATOR(UX_CATALOG.+) MOD(USER_ID, 3))) AS VAL_1 FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) SUB_TABLE WHERE (EVENTS_USER_ID OPERATOR(UX_CATALOG.<=) ANY (SELECT "intermediate_result".VAL_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VAL_1 INTEGER)))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- DISTINCT clause in WHERE
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		user_id as events_user_id, time as events_time, event_type
+	FROM
+		events_table
+	LIMIT
+		10
+	) as SUB_TABLE
+WHERE
+	events_user_id
+IN (
+	SELECT
+		distinct user_id
+	FROM
+		users_table
+	GROUP BY
+		user_id
+);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT DISTINCT USER_ID FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) SUB_TABLE WHERE (EVENTS_USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- AND in WHERE clause
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		user_id as events_user_id, time as events_time, event_type
+	FROM
+		events_table
+	ORDER BY
+		1,2,3
+	LIMIT
+		10
+	) as SUB_TABLE
+WHERE
+	events_user_id
+>=ANY (
+	SELECT
+		min(user_id)
+	FROM
+		users_table
+	GROUP BY
+		user_id
+)
+AND
+	events_user_id
+<=ANY (
+	SELECT
+		max(user_id)
+	FROM
+		users_table
+	GROUP BY
+		user_id
+);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE ORDER BY USER_ID, "TIME", EVENT_TYPE LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT MIN(USER_ID) AS MIN FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  generating subplan XXX_3 for subquery SELECT MAX(USER_ID) AS MAX FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) SUB_TABLE WHERE ((EVENTS_USER_ID OPERATOR(UX_CATALOG.>=) ANY (SELECT "intermediate_result".MIN FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MIN INTEGER))) AND (EVENTS_USER_ID OPERATOR(UX_CATALOG.<=) ANY (SELECT "intermediate_result".MAX FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MAX INTEGER))))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- AND in WHERE clause, part of the AND is pushdownable other is not
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		user_id as events_user_id, time as events_time, event_type
+	FROM
+		events_table
+	ORDER BY
+		1,2,3
+	LIMIT
+		10
+	) as SUB_TABLE
+WHERE
+	events_user_id
+>=ANY (
+	SELECT
+		min(user_id)
+	FROM
+		users_table
+	GROUP BY
+		user_id
+)
+AND
+	events_user_id
+<=ANY (
+	SELECT
+		max(value_2)
+	FROM
+		users_table
+	GROUP BY
+		user_id
+);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID AS EVENTS_USER_ID, "TIME" AS EVENTS_TIME, EVENT_TYPE FROM PUBLIC.EVENTS_TABLE ORDER BY USER_ID, "TIME", EVENT_TYPE LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT MIN(USER_ID) AS MIN FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  generating subplan XXX_3 for subquery SELECT MAX(VALUE_2) AS MAX FROM PUBLIC.USERS_TABLE GROUP BY USER_ID
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".EVENTS_USER_ID, "intermediate_result".EVENTS_TIME, "intermediate_result".EVENT_TYPE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(EVENTS_USER_ID INTEGER, EVENTS_TIME TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER)) SUB_TABLE WHERE ((EVENTS_USER_ID OPERATOR(UX_CATALOG.>=) ANY (SELECT "intermediate_result".MIN FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MIN INTEGER))) AND (EVENTS_USER_ID OPERATOR(UX_CATALOG.<=) ANY (SELECT "intermediate_result".MAX FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MAX INTEGER))))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- Planning subqueries in WHERE clause in CTE recursively
+WITH cte AS (
+	SELECT
+		*
+	FROM
+		(SELECT
+			*
+		FROM
+			users_table
+		ORDER BY
+			user_id ASC,
+			value_2 DESC
+		LIMIT
+			10
+		) as sub_table
+	WHERE
+		user_id
+	IN
+		(SELECT
+			value_2
+		FROM
+			events_table
+		)
+)
+SELECT
+	COUNT(*)
+FROM
+	cte;
+DEBUG:  CTE CTE is going to be inlined via distributed planning
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID, VALUE_2 DESC LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_3 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) SUB_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) CTE
+ COUNT 
+-------
+    10
+(1 row)
+
+-- Planing subquery in WHERE clause in FROM clause of a subquery recursively
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		*
+	FROM
+		(SELECT
+			*
+		FROM
+			users_table
+		ORDER BY
+			user_id ASC,
+			value_2 DESC
+		LIMIT
+			10
+		) as sub_table_1
+	WHERE
+		user_id
+	IN
+		(SELECT
+			value_2
+		FROM
+			events_table
+		)
+	) as sub_table_2;
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID, VALUE_2 DESC LIMIT 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_3 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) SUB_TABLE_1 WHERE (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) SUB_TABLE_2
+ COUNT 
+-------
+    10
+(1 row)
+
+-- Recurring table in the FROM clause of a subquery in the FROM clause
+-- Recurring table is created by joining a two recurrign table
+SELECT
+	SUM(user_id)
+FROM
+	(SELECT
+		*
+	FROM
+		(SELECT
+			user_id
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT 10) as t1
+		INNER JOIN
+		(SELECT
+			user_id as user_id_2
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT
+			10) as t2
+	ON
+		t1.user_id = t2.user_id_2
+	WHERE
+		t1.user_id
+	IN
+		(SELECT
+			value_2
+		FROM
+			events_table)
+	) as t3
+WHERE
+	user_id
+>ANY
+	(SELECT
+		min(user_id)
+	FROM
+		events_table
+	GROUP BY
+		user_id);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID AS USER_ID_2 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  generating subplan XXX_3 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_4 for subquery SELECT T1.USER_ID, T2.USER_ID_2 FROM ((SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) T1 JOIN (SELECT "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID_2 INTEGER)) T2 ON ((T1.USER_ID OPERATOR(UX_CATALOG.=) T2.USER_ID_2))) WHERE (T1.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)))
+DEBUG:  generating subplan XXX_5 for subquery SELECT MIN(USER_ID) AS MIN FROM PUBLIC.EVENTS_TABLE GROUP BY USER_ID
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT SUM(USER_ID) AS SUM FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, USER_ID_2 INTEGER)) T3 WHERE (USER_ID OPERATOR(UX_CATALOG.>) ANY (SELECT "intermediate_result".MIN FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MIN INTEGER)))
+ SUM 
+-----
+  18
+(1 row)
+
+-- Same example with the above query, but now check the rows with EXISTS
+SELECT
+	SUM(user_id)
+FROM
+	(SELECT
+		*
+	FROM
+		(SELECT
+			user_id
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT 10) as t1
+		INNER JOIN
+		(SELECT
+			user_id as user_id_2
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT
+			10) as t2
+	ON
+		t1.user_id = t2.user_id_2
+	WHERE
+		t1.user_id
+	IN
+		(SELECT
+			value_2
+		FROM
+			events_table)
+	) as t3
+WHERE EXISTS
+	(SELECT
+		1,2
+	FROM
+		events_table
+	WHERE
+		events_table.value_2 = events_table.user_id);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID AS USER_ID_2 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  generating subplan XXX_3 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_4 for subquery SELECT T1.USER_ID, T2.USER_ID_2 FROM ((SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) T1 JOIN (SELECT "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID_2 INTEGER)) T2 ON ((T1.USER_ID OPERATOR(UX_CATALOG.=) T2.USER_ID_2))) WHERE (T1.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)))
+DEBUG:  generating subplan XXX_5 for subquery SELECT 1 AS "?COLUMN?", 2 AS "?COLUMN?" FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_2 OPERATOR(UX_CATALOG.=) USER_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT SUM(USER_ID) AS SUM FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, USER_ID_2 INTEGER)) T3 WHERE (EXISTS (SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER)))
+ SUM 
+-----
+  67
+(1 row)
+
+-- Same query with the above one, yet now we check the row's NON-existence
+-- by NOT EXISTS. Note that, max value_2 of events_table is 5
+SELECT
+	SUM(user_id)
+FROM
+	(SELECT
+		*
+	FROM
+		(SELECT
+			user_id
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT 10) as t1
+		INNER JOIN
+		(SELECT
+			user_id as user_id_2
+		FROM
+			users_table
+		ORDER BY
+			user_id
+		LIMIT
+			10) as t2
+	ON
+		t1.user_id = t2.user_id_2
+	WHERE
+		t1.user_id
+	IN
+		(SELECT
+			value_2
+		FROM
+			events_table)
+	) as t3
+WHERE NOT EXISTS
+	(SELECT
+		1,2
+	FROM
+		events_table
+	WHERE
+		events_table.value_2 = events_table.user_id + 6);
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID AS USER_ID_2 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  generating subplan XXX_3 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  generating subplan XXX_4 for subquery SELECT T1.USER_ID, T2.USER_ID_2 FROM ((SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) T1 JOIN (SELECT "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID_2 INTEGER)) T2 ON ((T1.USER_ID OPERATOR(UX_CATALOG.=) T2.USER_ID_2))) WHERE (T1.USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)))
+DEBUG:  generating subplan XXX_5 for subquery SELECT 1 AS "?COLUMN?", 2 AS "?COLUMN?" FROM PUBLIC.EVENTS_TABLE WHERE (VALUE_2 OPERATOR(UX_CATALOG.=) (USER_ID OPERATOR(UX_CATALOG.+) 6))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT SUM(USER_ID) AS SUM FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".USER_ID_2 FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, USER_ID_2 INTEGER)) T3 WHERE (NOT (EXISTS (SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_5'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER))))
+ SUM 
+-----
+  67
+(1 row)
+
+-- Check the existence of row by comparing it with the result of subquery in
+-- WHERE clause. Note that subquery is planned recursively since there is no
+-- distributed table in the from
+SELECT
+	*
+FROM
+	(SELECT
+		user_id, value_1
+	FROM
+		users_table
+	ORDER BY
+		user_id ASC,
+		value_1 ASC
+	LIMIT 10) as t3
+WHERE row(user_id, value_1) =
+	(SELECT
+		min(user_id) + 1, min(user_id) + 1
+	FROM
+		events_table);
+DEBUG:  generating subplan XXX_1 for subquery SELECT (MIN(USER_ID) OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (MIN(USER_ID) OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?" FROM PUBLIC.EVENTS_TABLE
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, VALUE_1 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID, VALUE_1 LIMIT 10
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID, VALUE_1 FROM (SELECT "intermediate_result".USER_ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, VALUE_1 INTEGER)) T3 WHERE ((USER_ID, VALUE_1) OPERATOR(UX_CATALOG.=) (SELECT "intermediate_result"."?COLUMN?", "intermediate_result"."?COLUMN?_1" AS "?COLUMN?" FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("?COLUMN?" INTEGER, "?COLUMN?_1" INTEGER)))
+ USER_ID | VALUE_1 
+---------+---------
+(0 rows)
+
+-- Recursively plan subquery in WHERE clause when the FROM clause has a subquery
+-- generated by generate_series function
+SELECT
+	*
+FROM
+	(SELECT
+		*
+	FROM
+		generate_series(1,10)
+	) as gst
+WHERE
+	generate_series
+IN
+	(SELECT
+		value_2
+	FROM
+		events_table
+	)
+ORDER BY
+	generate_series ASC;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT GENERATE_SERIES FROM (SELECT GENERATE_SERIES.GENERATE_SERIES FROM GENERATE_SERIES(1, 10) GENERATE_SERIES(GENERATE_SERIES)) GST WHERE (GENERATE_SERIES OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER))) ORDER BY GENERATE_SERIES
+ GENERATE_SERIES 
+-----------------
+               1
+               2
+               3
+               4
+               5
+(5 rows)
+
+-- Similar to the test above, now we also have a generate_series in WHERE clause
+SELECT
+	*
+FROM
+	(SELECT
+		*
+	FROM
+		generate_series(1,10)
+	) as gst
+WHERE
+	generate_series
+IN
+	(SELECT
+		user_id
+	FROM
+		users_table
+	WHERE
+		user_id
+	IN
+		(SELECT
+			*
+		FROM
+			generate_series(1,3)
+		)
+	)
+ORDER BY
+	generate_series ASC;
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT GENERATE_SERIES.GENERATE_SERIES FROM GENERATE_SERIES(1, 3) GENERATE_SERIES(GENERATE_SERIES)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT GENERATE_SERIES FROM (SELECT GENERATE_SERIES.GENERATE_SERIES FROM GENERATE_SERIES(1, 10) GENERATE_SERIES(GENERATE_SERIES)) GST WHERE (GENERATE_SERIES OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER))) ORDER BY GENERATE_SERIES
+ GENERATE_SERIES 
+-----------------
+               1
+               2
+               3
+(3 rows)
+
+-- non-colocated subquery in WHERE clause ANDed with false
+SELECT count(*)
+FROM users_Table
+WHERE (FALSE AND EXISTS (SELECT * FROM events_table));
+ COUNT 
+-------
+     0
+(1 row)
+
+-- multiple non-colocated subqueries in WHERE clause ANDed with false
+SELECT count(*)
+FROM users_Table
+WHERE value_1 IN
+    (SELECT value_1
+     FROM users_Table) OR (FALSE AND EXISTS (SELECT * FROM events_table));
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.USERS_TABLE WHERE ((VALUE_1 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER))) OR (false AND (EXISTS (SELECT EVENTS_TABLE.USER_ID, EVENTS_TABLE."TIME", EVENTS_TABLE.EVENT_TYPE, EVENTS_TABLE.VALUE_2, EVENTS_TABLE.VALUE_3, EVENTS_TABLE.VALUE_4 FROM PUBLIC.EVENTS_TABLE))))
+ COUNT 
+-------
+   101
+(1 row)
+
+-- multiple non-colocated subqueries in WHERE clause ANDed with false
+SELECT count(*)
+FROM users_Table
+WHERE value_1 IN
+    (SELECT value_1
+     FROM users_Table) AND (FALSE AND EXISTS (SELECT * FROM events_table));
+ COUNT 
+-------
+     0
+(1 row)
+
+-- non-colocated subquery in WHERE clause ANDed with true
+SELECT count(*)
+FROM users_Table
+WHERE (TRUE AND EXISTS (SELECT * FROM events_table));
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.USERS_TABLE WHERE (true AND (EXISTS (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT))))
+ COUNT 
+-------
+   101
+(1 row)
+
+-- multiple non-colocated subqueries in WHERE clause ANDed with true
+SELECT count(*)
+FROM users_Table
+WHERE value_1 IN
+    (SELECT value_1
+     FROM users_Table) OR (EXISTS (SELECT * FROM events_table));
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_1 FROM PUBLIC.USERS_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, "TIME", EVENT_TYPE, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.EVENTS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.USERS_TABLE WHERE ((VALUE_1 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_1 INTEGER))) OR (EXISTS (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".EVENT_TYPE, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, EVENT_TYPE INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT))))
+ COUNT 
+-------
+   101
+(1 row)
+
+-- correlated subquery with aggregate in WHERE
+SELECT
+    *
+FROM
+    users_table
+WHERE
+    user_id IN
+    (
+        SELECT
+            SUM(events_table.user_id)
+        FROM
+            events_table
+        WHERE
+            users_table.user_id = events_table.user_id
+    )
+;
+ USER_ID | TIME | VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------+------+---------+---------+---------+---------
+(0 rows)
+
+-- correlated subquery with aggregate in HAVING
+SELECT
+    *
+FROM
+    users_table
+WHERE
+    user_id IN
+    (
+        SELECT
+            SUM(events_table.user_id)
+        FROM
+            events_table
+        WHERE
+            events_table.user_id = users_table.user_id
+        HAVING
+            MIN(value_2) > 2
+    )
+;
+ USER_ID | TIME | VALUE_1 | VALUE_2 | VALUE_3 | VALUE_4 
+---------+------+---------+---------+---------+---------
+(0 rows)
+
+-- Local tables also planned recursively, so using it as part of the FROM clause
+-- make the clause recurring
+CREATE TABLE local_table(id int, value_1 int);
+INSERT INTO local_table VALUES(1,1), (2,2);
+SELECT
+	*
+FROM
+	(SELECT
+		*
+	FROM
+		local_table) as sub_table
+WHERE
+	id
+IN
+	(SELECT
+		user_id
+	FROM
+		users_table);
+DEBUG:  generating subplan XXX_1 for subquery SELECT ID, VALUE_1 FROM SUBQUERY_IN_WHERE.LOCAL_TABLE
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT ID, VALUE_1 FROM (SELECT "intermediate_result".ID, "intermediate_result".VALUE_1 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, VALUE_1 INTEGER)) SUB_TABLE WHERE (ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)))
+ ID | VALUE_1 
+----+---------
+  1 |       1
+  2 |       2
+(2 rows)
+
+-- Use local table in WHERE clause
+SELECT
+	COUNT(*)
+FROM
+	(SELECT
+		*
+	FROM
+		users_table
+	ORDER BY
+		user_id
+	LIMIT
+		10) as sub_table
+WHERE
+	user_id
+IN
+	(SELECT
+		id
+	FROM
+		local_table);
+DEBUG:  generating subplan XXX_1 for subquery SELECT ID FROM SUBQUERY_IN_WHERE.LOCAL_TABLE
+DEBUG:  push down of limit count: 10
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID, "TIME", VALUE_1, VALUE_2, VALUE_3, VALUE_4 FROM PUBLIC.USERS_TABLE ORDER BY USER_ID LIMIT 10
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".USER_ID, "intermediate_result"."TIME", "intermediate_result".VALUE_1, "intermediate_result".VALUE_2, "intermediate_result".VALUE_3, "intermediate_result".VALUE_4 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER, "TIME" TIMESTAMP WITHOUT TIME ZONE, VALUE_1 INTEGER, VALUE_2 INTEGER, VALUE_3 DOUBLE PRECISION, VALUE_4 BIGINT)) SUB_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER)))
+ COUNT 
+-------
+    10
+(1 row)
+
+-- basic NOT IN correlated subquery
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_2 NOT IN (SELECT value_2 FROM users_table WHERE user_id = e.user_id);
+ COUNT 
+-------
+     7
+(1 row)
+
+-- correlated subquery with limit
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_2 IN (SELECT value_2 FROM users_table WHERE user_id = e.user_id ORDER BY value_2 LIMIT 1);
+ COUNT 
+-------
+    10
+(1 row)
+
+-- correlated subquery with distinct
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_2 IN (SELECT DISTINCT (value_3) FROM users_table WHERE user_id = e.user_id);
+ COUNT 
+-------
+    90
+(1 row)
+
+-- correlated subquery with aggregate
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_2 = (SELECT max(value_2) FROM users_table WHERE user_id = e.user_id);
+ COUNT 
+-------
+    11
+(1 row)
+
+-- correlated subquery with window function
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_2 IN (SELECT row_number() OVER () FROM users_table WHERE user_id = e.user_id);
+ COUNT 
+-------
+    94
+(1 row)
+
+-- correlated subquery with group by
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (SELECT min(value_3) FROM users_table WHERE user_id = e.user_id GROUP BY value_2);
+ COUNT 
+-------
+    72
+(1 row)
+
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (SELECT min(value_3) FROM users_table WHERE user_id = e.user_id GROUP BY value_2);
+ COUNT 
+-------
+    72
+(1 row)
+
+-- correlated subquery with group by
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (SELECT min(value_3) v FROM users_table WHERE user_id = e.user_id GROUP BY e.value_2);
+ COUNT 
+-------
+    10
+(1 row)
+
+-- correlated subquery with having
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (SELECT min(value_3) v FROM users_table WHERE user_id = e.user_id GROUP BY e.value_2 HAVING min(value_3) > (SELECT 1));
+ COUNT 
+-------
+     0
+(1 row)
+
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (SELECT min(value_3) v FROM users_table WHERE user_id = e.user_id GROUP BY e.value_2 HAVING min(value_3) > (SELECT e.value_3));
+ERROR:  Subqueries in HAVING cannot refer to outer query
+-- nested correlated subquery
+SELECT
+ count(*)
+FROM
+ events_table e
+WHERE
+ value_3 IN (
+   SELECT min(r.value_3) v FROM users_reference_table r JOIN (SELECT * FROM users_table WHERE user_id = e.user_id) u USING (user_id)
+   WHERE u.value_2 > 3
+   GROUP BY e.value_2 HAVING min(r.value_3) > e.value_3);
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- not co-located correlated subquery
+SELECT
+ count(*)
+FROM
+ events_table e
+WHERE
+ value_3 IN (
+   SELECT min(r.value_3) v FROM users_reference_table r JOIN (SELECT * FROM users_table WHERE value_2 = e.user_id) u USING (user_id)
+   WHERE u.value_2 > 3
+   GROUP BY e.value_2 HAVING min(r.value_3) > e.value_3);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- cartesian correlated subquery
+SELECT
+ count(*)
+FROM
+ events_table e
+WHERE
+ value_3 IN (
+   SELECT min(r.value_3) v FROM users_reference_table r JOIN users_table u USING (user_id)
+   WHERE u.value_2 > 3
+   GROUP BY e.value_2 HAVING min(r.value_3) > e.value_3);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- even more subtle cartesian correlated subquery
+SELECT
+ count(*)
+FROM
+ events_table e
+WHERE
+ value_3 IN (
+   SELECT min(r.value_3) v FROM users_reference_table r JOIN users_table u USING (user_id)
+   WHERE u.value_2 > 3
+   GROUP BY u.value_2 HAVING min(r.value_3) > e.value_3);
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- not a correlated subquery, uses recursive planning
+SELECT
+  count(*)
+FROM
+  events_table e
+WHERE
+  value_3 IN (
+    SELECT min(r.value_3) v FROM users_reference_table r JOIN users_table u USING (user_id)
+    WHERE u.value_2 > 3
+    GROUP BY r.value_2 HAVING min(r.value_3) > 0);
+DEBUG:  generating subplan XXX_1 for subquery SELECT MIN(R.VALUE_3) AS V FROM (PUBLIC.USERS_REFERENCE_TABLE R JOIN PUBLIC.USERS_TABLE U USING (USER_ID)) WHERE (U.VALUE_2 OPERATOR(UX_CATALOG.>) 3) GROUP BY R.VALUE_2 HAVING (MIN(R.VALUE_3) OPERATOR(UX_CATALOG.>) (0)::DOUBLE PRECISION)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM PUBLIC.EVENTS_TABLE E WHERE (VALUE_3 OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".V FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(V DOUBLE PRECISION)))
+ COUNT 
+-------
+    24
+(1 row)
+
+-- two levels of correlation should also allow
+-- merge step in the subquery
+SELECT sum(value_1)
+FROM users_table u
+WHERE EXISTS
+    (SELECT 1
+     FROM events_table e
+     WHERE u.user_id = e.user_id AND
+        EXISTS
+         (SELECT 1
+          FROM users_table u2
+          WHERE u2.user_id = u.user_id AND u2.value_1 = 5
+          LIMIT 1));
+ SUM 
+-----
+ 216
+(1 row)
+
+-- correlated subquery in WHERE, with a slightly
+-- different syntax that the result of the subquery
+-- is compared with a constant
+SELECT sum(value_1)
+FROM users_table u1
+WHERE (SELECT COUNT(DISTINCT e1.value_2)
+     FROM events_table e1
+     WHERE e1.user_id = u1.user_id
+          ) > 115;
+ SUM 
+-----
+    
+(1 row)
+
+-- a correlated subquery which requires merge step
+-- can be pushed down on UPDATE/DELETE queries as well
+-- rollback to keep the rest of the tests unchanged
+BEGIN;
+UPDATE users_table u1
+ SET value_1 = (SELECT count(DISTINCT value_2)
+             	 	 FROM events_table e1
+               		WHERE e1.user_id = u1.user_id);
+DELETE FROM users_table u1 WHERE (SELECT count(DISTINCT value_2)
+             	 	 FROM events_table e1
+               		WHERE e1.user_id = u1.user_id) > 10;
+ROLLBACK;
+-- a correlated anti-join can also be pushed down even if the subquery
+-- has a LIMIT
+SELECT avg(value_1)
+FROM users_table u
+WHERE NOT EXISTS
+    (SELECT 'XXX'
+     FROM events_table e
+     WHERE u.user_id = e.user_id and e.value_2 > 10000 LIMIT 1);
+        AVG         
+--------------------
+ 2.5544554455445545
+(1 row)
+
+-- a [correlated] lateral join can also be pushed down even if the subquery
+-- has an aggregate wout a GROUP BY
+SELECT
+	max(min_of_val_2), max(u1.value_1)
+FROM
+	users_table u1
+		LEFT JOIN LATERAL
+	(SELECT min(e1.value_2) as min_of_val_2 FROM events_table e1 WHERE e1.user_id = u1.user_id)  as foo ON (true);
+ MAX | MAX 
+-----+-----
+   1 |   5
+(1 row)
+
+-- a self join is followed by a correlated subquery
+EXPLAIN (COSTS OFF)
+SELECT
+	*
+FROM
+	users_table u1 JOIN users_table u2 USING (user_id)
+WHERE
+	u1.value_1 < u2.value_1 AND
+	(SELECT
+		count(*)
+	FROM
+		events_table e1
+	WHERE
+		e1.user_id = u2.user_id) > 10;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   Task Count: 4
+   Tasks Shown: One of 4
+   ->  Task
+         Node: host=localhost port=57637 dbname=REGRESSION
+         ->  Hash Join
+               Hash Cond: (U2.USER_ID = U1.USER_ID)
+               Join Filter: (U1.VALUE_1 < U2.VALUE_1)
+               ->  Seq Scan on USERS_TABLE_1400256 U2
+                     Filter: ((SubPlan 1) > 10)
+                     SubPlan 1
+                       ->  Aggregate
+                             ->  Seq Scan on EVENTS_TABLE_1400260 E1
+                                   Filter: (USER_ID = U2.USER_ID)
+               ->  Hash
+                     ->  Seq Scan on USERS_TABLE_1400256 U1
+(16 rows)
+
+-- when the colocated join of the FROM clause
+-- entries happen on WHERE clause, UXmpp cannot
+-- pushdown
+-- Likely that the colocation checks should be
+-- improved
+SELECT
+	u1.user_id, u2.user_id
+FROM
+	users_table u1, users_table u2
+WHERE
+	u1.value_1 < u2.value_1 AND
+	(SELECT
+		count(*)
+	FROM
+		events_table e1
+	WHERE
+		e1.user_id = u2.user_id AND
+		u1.user_id = u2.user_id) > 10
+ORDER BY 1,2;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- create a view that contains correlated subquery
+CREATE TEMPORARY VIEW correlated_subquery_view AS
+	SELECT u1.user_id
+	FROM users_table u1
+	WHERE (SELECT COUNT(DISTINCT e1.value_2)
+	     FROM events_table e1
+	     WHERE e1.user_id = u1.user_id
+	          ) > 0;
+WARNING:  "view CORRELATED_SUBQUERY_VIEW" has dependency on unsupported object "schema UX_TEMP_xxx"
+DETAIL:  "view CORRELATED_SUBQUERY_VIEW" will be created only locally
+SELECT sum(user_id) FROM correlated_subquery_view;
+ SUM 
+-----
+ 376
+(1 row)
+
+-- now, join the view with another correlated subquery
+SELECT
+	sum(mx)
+FROM
+	correlated_subquery_view
+		LEFT JOIN LATERAL
+	(SELECT max(value_2) as mx FROM events_table WHERE correlated_subquery_view.user_id = events_table.user_id) as foo ON (true);
+ SUM 
+-----
+ 459
+(1 row)
+
+-- as an edge case, JOIN is on false
+SELECT
+	sum(mx)
+FROM
+	correlated_subquery_view
+		LEFT JOIN LATERAL
+	(SELECT max(value_2) as mx FROM events_table WHERE correlated_subquery_view.user_id = events_table.user_id) as foo ON (false);
+ SUM 
+-----
+    
+(1 row)
+
+SELECT sum(value_1)
+FROM users_table u1
+WHERE (SELECT COUNT(DISTINCT e1.value_2)
+     FROM events_table e1
+     WHERE e1.user_id = u1.user_id AND false
+          ) > 115;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+SELECT sum(value_1)
+FROM users_table u1
+WHERE (SELECT COUNT(DISTINCT e1.value_2)
+     FROM events_table e1
+     WHERE e1.user_id = u1.user_id
+          ) > 115 AND false;
+ SUM 
+-----
+    
+(1 row)
+
+SET client_min_messages TO DEFAULT;
+DROP TABLE local_table;
+DROP SCHEMA subquery_in_where CASCADE;
+SET search_path TO public;

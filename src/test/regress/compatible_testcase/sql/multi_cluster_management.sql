@@ -1,0 +1,503 @@
+SET uxmpp.next_shard_id TO 1220000;
+ALTER SEQUENCE ux_catalog.ux_dist_colocationid_seq RESTART 1390000;
+ALTER SEQUENCE ux_catalog.ux_dist_groupid_seq RESTART 1;
+
+-- Tests functions related to cluster membership
+
+-- add the nodes to the cluster
+SELECT 1 FROM master_add_node('localhost', :WORKER_1_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+
+-- I am coordinator
+SELECT uxmpp_is_coordinator();
+-- workers are not coordinator
+SELECT result FROM run_command_on_workers('SELECT uxmpp_is_coordinator()');
+
+-- get the active nodes
+SELECT master_get_active_worker_nodes();
+
+-- try to add a node that is already in the cluster
+SELECT * FROM master_add_node('localhost', :WORKER_1_PORT);
+
+-- get the active nodes
+SELECT master_get_active_worker_nodes();
+
+-- try to remove a node (with no placements)
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+
+-- verify that the node has been deleted
+SELECT master_get_active_worker_nodes();
+
+-- try to disable a node with no placements see that node is removed
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+SELECT uxmpp_disable_node('localhost', :WORKER_2_PORT);
+SELECT public.wait_until_metadata_sync();
+SELECT master_get_active_worker_nodes();
+
+-- add some shard placements to the cluster
+SET uxmpp.shard_count TO 16;
+SET uxmpp.shard_replication_factor TO 1;
+
+-- test warnings on setting the deprecated guc for replication model
+BEGIN;
+SET uxmpp.replication_model to 'statement';
+ROLLBACK;
+
+-- check that the rebalancer works even if there are no distributed tables
+SELECT * FROM get_rebalance_table_shards_plan();
+SELECT * FROM rebalance_table_shards();
+
+-- TODO: Figure out why this is necessary, rebalance_table_shards shouldn't
+-- insert stuff into ux_dist_colocation
+TRUNCATE ux_dist_colocation;
+SELECT run_command_on_workers('TRUNCATE ux_dist_colocation');
+ALTER SEQUENCE ux_catalog.ux_dist_colocationid_seq RESTART 1390000;
+SELECT 1 FROM uxmpp_activate_node('localhost', :WORKER_2_PORT);
+-- disable node with sync/force options
+SELECT uxmpp_disable_node('localhost', :WORKER_1_PORT);
+SELECT uxmpp_disable_node('localhost', :WORKER_1_PORT, synchronous:=true);
+SELECT run_command_on_workers($$SELECT array_agg(isactive ORDER BY nodeport) FROM ux_dist_node WHERE hasmetadata and noderole='PRIMARY'::noderole AND nodecluster='DEFAULT'$$);
+SELECT 1 FROM uxmpp_activate_node('localhost', :WORKER_1_PORT);
+
+-- disable node with sync/force options
+SELECT uxmpp_disable_node('localhost', :WORKER_2_PORT, synchronous:=true);
+SELECT run_command_on_workers($$SELECT array_agg(isactive ORDER BY nodeport) FROM ux_dist_node WHERE hasmetadata and noderole='PRIMARY'::noderole AND nodecluster='DEFAULT'$$);
+SELECT 1 FROM uxmpp_activate_node('localhost', :WORKER_2_PORT);
+
+SELECT 1 FROM uxmpp_activate_node('localhost', :WORKER_1_PORT);
+
+CREATE TABLE cluster_management_test (col_1 text, col_2 int);
+SELECT create_distributed_table('CLUSTER_MANAGEMENT_TEST', 'COL_1', 'HASH');
+
+-- see that there are some active placements in the candidate node
+SELECT shardid, shardstate, nodename, nodeport FROM ux_dist_shard_placement WHERE nodeport=:WORKER_2_PORT;
+
+-- try to remove a node with active placements and see that node removal is failed
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT master_get_active_worker_nodes();
+
+-- insert a row so that master_disable_node() exercises closing connections
+CREATE TABLE test_reference_table (y int primary key, name text);
+SELECT create_reference_table('test_reference_table');
+INSERT INTO test_reference_table VALUES (1, '1');
+
+-- try to remove a node with active placements and reference tables
+SELECT uxmpp_remove_node('localhost', :WORKER_2_PORT);
+
+-- try to disable a node with active placements see that node is removed
+-- observe that a notification is displayed
+SELECT uxmpp_disable_node('localhost', :WORKER_2_PORT);
+SELECT master_get_active_worker_nodes();
+
+-- try to disable a node which does not exist and see that an error is thrown
+SELECT uxmpp_disable_node('localhost.noexist', 2345);
+
+-- drop the table without leaving a shard placement behind (messes up other tests)
+SELECT master_activate_node('localhost', :WORKER_2_PORT);
+DROP TABLE test_reference_table, cluster_management_test;
+
+-- create users like this so results of community and enterprise are same
+SET client_min_messages TO ERROR;
+
+CREATE USER non_super_user;
+CREATE USER node_metadata_user;
+SELECT 1 FROM run_command_on_workers('CREATE USER node_metadata_user');
+RESET client_min_messages;
+GRANT EXECUTE ON FUNCTION master_activate_node(text,int) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION master_add_inactive_node(text,int,int,noderole,name) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION master_add_node(text,int,int,noderole,name) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION master_add_secondary_node(text,int,text,int,name) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION uxmpp_disable_node(text,int,bool) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION uxmpp_disable_node_and_wait(text,int,bool) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION master_remove_node(text,int) TO node_metadata_user;
+GRANT EXECUTE ON FUNCTION master_update_node(int,text,int,bool,int) TO node_metadata_user;
+
+-- user needs permission for the ux_dist_node and ux_dist_local_group for metadata syncing
+SELECT run_command_on_workers('GRANT ALL ON ux_dist_node TO node_metadata_user');
+SELECT run_command_on_workers('GRANT ALL ON ux_dist_local_group TO node_metadata_user');
+SELECT run_command_on_workers('GRANT ALL ON ALL TABLES IN SCHEMA uxmpp TO node_metadata_user');
+SELECT run_command_on_workers('GRANT ALL ON SCHEMA uxmpp TO node_metadata_user');
+
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+
+-- Removing public schema from ux_dist_object because it breaks the next tests
+DELETE FROM ux_catalog.ux_dist_object WHERE objid = 'public'::regnamespace::oid;
+DELETE FROM ux_catalog.ux_dist_object WHERE objid = (SELECT oid FROM ux_extension WHERE extname = 'pluxsql');
+
+-- try to manipulate node metadata via non-super user
+SET ROLE non_super_user;
+SELECT 1 FROM master_add_inactive_node('localhost', :WORKER_2_PORT + 1);
+SELECT 1 FROM master_activate_node('localhost', :WORKER_2_PORT + 1);
+SELECT 1 FROM uxmpp_disable_node('localhost', :WORKER_2_PORT + 1);
+SELECT 1 FROM master_remove_node('localhost', :WORKER_2_PORT + 1);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT + 1);
+SELECT 1 FROM master_add_secondary_node('localhost', :WORKER_2_PORT + 2, 'localhost', :WORKER_2_PORT);
+SELECT master_update_node(nodeid, 'localhost', :WORKER_2_PORT + 3) FROM ux_dist_node WHERE nodeport = :WORKER_2_PORT;
+
+-- try to manipulate node metadata via privileged user
+SET ROLE node_metadata_user;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+BEGIN;
+SELECT 1 FROM master_add_inactive_node('localhost', :WORKER_2_PORT);
+SELECT 1 FROM master_remove_node('localhost', :WORKER_2_PORT);
+SELECT 1 FROM master_add_secondary_node('localhost', :WORKER_2_PORT + 2, 'localhost', :WORKER_1_PORT);
+SELECT master_update_node(nodeid, 'localhost', :WORKER_2_PORT + 3) FROM ux_dist_node WHERE nodeport = :WORKER_2_PORT;
+SELECT nodename, nodeport, noderole FROM ux_dist_node ORDER BY nodeport;
+ABORT;
+
+\c - UXDB - :MASTER_PORT
+SET uxmpp.next_shard_id TO 1220000;
+SET uxmpp.shard_count TO 16;
+SET uxmpp.shard_replication_factor TO 1;
+SELECT master_get_active_worker_nodes();
+
+-- restore the node for next tests
+SELECT * FROM master_add_node('localhost', :WORKER_2_PORT);
+ALTER SEQUENCE ux_dist_node_nodeid_seq RESTART with 7;
+ALTER SEQUENCE ux_dist_groupid_seq RESTART with 6;
+
+CREATE TABLE cluster_management_test (col_1 text, col_2 int);
+SELECT create_distributed_table('CLUSTER_MANAGEMENT_TEST', 'COL_1', 'HASH');
+
+-- try to remove a node with active placements and see that node removal is failed
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+
+-- mark all placements in the candidate node as inactive
+SELECT groupid AS worker_2_group FROM ux_dist_node WHERE nodeport=:WORKER_2_PORT \gset
+UPDATE ux_dist_placement SET shardstate=3 WHERE groupid=:WORKER_2_GROUP;
+-- manual updates to ux_dist* tables are not automatically reflected to the workers, so we manually do that too
+SELECT run_command_on_workers('UPDATE ux_dist_placement SET shardstate=3 WHERE groupid=' || :'WORKER_2_GROUP');
+SELECT shardid, shardstate, nodename, nodeport FROM ux_dist_shard_placement WHERE nodeport=:WORKER_2_PORT;
+
+-- try to remove a node with only inactive placements and see that removal still fails
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT master_get_active_worker_nodes();
+
+-- clean-up
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+UPDATE ux_dist_placement SET shardstate=1 WHERE groupid=:WORKER_2_GROUP;
+SELECT run_command_on_workers('UPDATE ux_dist_placement SET shardstate=1 WHERE groupid=' || :'WORKER_2_GROUP');
+
+-- when there is no primary we should get a pretty error
+UPDATE ux_dist_node SET noderole = 'SECONDARY' WHERE nodeport=:WORKER_2_PORT;
+SELECT * FROM cluster_management_test;
+
+-- when there is no node at all in the group we should get a different error
+DELETE FROM ux_dist_node WHERE nodeport=:WORKER_2_PORT;
+SELECT run_command_on_workers('DELETE FROM ux_dist_node WHERE nodeport=' || :'WORKER_2_PORT');
+SELECT * FROM cluster_management_test;
+
+-- clean-up
+SELECT * INTO old_placements FROM ux_dist_placement WHERE groupid = :WORKER_2_GROUP;
+DELETE FROM ux_dist_placement WHERE groupid = :WORKER_2_GROUP;
+SELECT master_add_node('localhost', :WORKER_2_PORT) AS new_node \gset
+INSERT INTO ux_dist_placement SELECT * FROM old_placements;
+SELECT groupid AS new_group FROM ux_dist_node WHERE nodeid = :NEW_NODE \gset
+UPDATE ux_dist_placement SET groupid = :NEW_GROUP WHERE groupid = :WORKER_2_GROUP;
+SELECT run_command_on_workers('UPDATE ux_dist_placement SET groupid = ' || :'NEW_GROUP' || ' WHERE groupid = ' || :'WORKER_2_GROUP');
+SELECT start_metadata_sync_to_node('localhost', :WORKER_2_PORT);
+
+-- test that you are allowed to remove secondary nodes even if there are placements
+SELECT 1 FROM master_add_node('localhost', 9990, groupid => :NEW_GROUP, noderole => 'SECONDARY');
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT master_remove_node('localhost', 9990);
+
+-- clean-up
+DROP TABLE cluster_management_test;
+
+-- check that adding/removing nodes are propagated to nodes with metadata
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+\c - - - :WORKER_1_PORT
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+\c - - - :MASTER_PORT
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+\c - - - :WORKER_1_PORT
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+\c - - - :MASTER_PORT
+
+-- check that added nodes are not propagated to nodes without metadata
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+\c - - - :WORKER_1_PORT
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+\c - - - :MASTER_PORT
+
+-- check that removing two nodes in the same transaction works
+SELECT
+	master_remove_node('localhost', :WORKER_1_PORT),
+	master_remove_node('localhost', :WORKER_2_PORT);
+SELECT count(1) FROM ux_dist_node;
+
+-- check that adding two nodes in the same transaction works
+SELECT
+	master_add_node('localhost', :WORKER_1_PORT),
+	master_add_node('localhost', :WORKER_2_PORT);
+SELECT * FROM ux_dist_node ORDER BY nodeid;
+
+-- check that mixed add/remove node commands work fine inside transaction
+BEGIN;
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+COMMIT;
+
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+BEGIN;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+COMMIT;
+
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+
+\c - - - :WORKER_1_PORT
+SELECT nodename, nodeport FROM ux_dist_node WHERE nodename='localhost' AND nodeport=:WORKER_2_PORT;
+\c - - - :MASTER_PORT
+
+SELECT master_remove_node(nodename, nodeport) FROM ux_dist_node;
+SELECT 1 FROM master_add_node('localhost', :WORKER_1_PORT);
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+
+-- check that a distributed table can be created after adding a node in a transaction
+SET uxmpp.shard_count TO 4;
+
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+BEGIN;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+CREATE TABLE temp(col1 text, col2 int);
+SELECT create_distributed_table('TEMP', 'COL1');
+INSERT INTO temp VALUES ('row1', 1);
+INSERT INTO temp VALUES ('row2', 2);
+COMMIT;
+
+SELECT col1, col2 FROM temp ORDER BY col1;
+
+SELECT
+	count(*)
+FROM
+	ux_dist_shard_placement, ux_dist_shard
+WHERE
+	ux_dist_shard_placement.shardid = ux_dist_shard.shardid
+	AND ux_dist_shard.logicalrelid = 'temp'::regclass
+	AND ux_dist_shard_placement.nodeport = :WORKER_2_PORT;
+
+DROP TABLE temp;
+
+\c - - - :WORKER_1_PORT
+DELETE FROM ux_dist_partition;
+DELETE FROM ux_dist_shard;
+DELETE FROM ux_dist_placement;
+DELETE FROM ux_dist_node;
+\c - - - :MASTER_PORT
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_2_PORT);
+
+-- check that you can't add a primary to a non-default cluster
+SELECT master_add_node('localhost', 9999, nodecluster => 'OLAP');
+
+-- check that you can't add more than one primary to a group
+SELECT groupid AS worker_1_group FROM ux_dist_node WHERE nodeport = :WORKER_1_PORT \gset
+SELECT master_add_node('localhost', 9999, groupid => :WORKER_1_GROUP, noderole => 'PRIMARY');
+
+-- check that you can add secondaries and unavailable nodes to a group
+SELECT groupid AS worker_2_group FROM ux_dist_node WHERE nodeport = :WORKER_2_PORT \gset
+SELECT 1 FROM master_add_node('localhost', 9998, groupid => :WORKER_1_GROUP, noderole => 'SECONDARY');
+SELECT 1 FROM master_add_node('localhost', 9997, groupid => :WORKER_1_GROUP, noderole => 'UNAVAILABLE');
+-- add_inactive_node also works with secondaries
+SELECT 1 FROM master_add_inactive_node('localhost', 9996, groupid => :WORKER_2_GROUP, noderole => 'SECONDARY');
+
+-- check that you can add a seconary to a non-default cluster, and activate it, and remove it
+SELECT master_add_inactive_node('localhost', 9999, groupid => :WORKER_2_GROUP, nodecluster => 'OLAP', noderole => 'SECONDARY');
+SELECT master_activate_node('localhost', 9999);
+SELECT uxmpp_disable_node('localhost', 9999);
+SELECT public.wait_until_metadata_sync();
+SELECT master_remove_node('localhost', 9999);
+
+-- check that you can't manually add two primaries to a group
+INSERT INTO ux_dist_node (nodename, nodeport, groupid, noderole)
+  VALUES ('localhost', 5000, :WORKER_1_GROUP, 'PRIMARY');
+UPDATE ux_dist_node SET noderole = 'PRIMARY'
+  WHERE groupid = :WORKER_1_GROUP AND nodeport = 9998;
+
+-- check that you can't manually add a primary to a non-default cluster
+INSERT INTO ux_dist_node (nodename, nodeport, groupid, noderole, nodecluster)
+  VALUES ('localhost', 5000, 1000, 'PRIMARY', 'olap');
+UPDATE ux_dist_node SET nodecluster = 'OLAP'
+  WHERE nodeport = :WORKER_1_PORT;
+
+-- check that you /can/ add a secondary node to a non-default cluster
+SELECT groupid AS worker_2_group FROM ux_dist_node WHERE nodeport = :WORKER_2_PORT \gset
+SELECT master_add_node('localhost', 8888, groupid => :WORKER_1_GROUP, noderole => 'SECONDARY', nodecluster=> 'OLAP');
+
+-- check that super-long cluster names are truncated
+SELECT master_add_node('localhost', 8887, groupid => :WORKER_1_GROUP, noderole => 'SECONDARY', nodecluster=>
+	'thisisasixtyfourcharacterstringrepeatedfourtimestomake256chars.'
+	'thisisasixtyfourcharacterstringrepeatedfourtimestomake256chars.'
+	'thisisasixtyfourcharacterstringrepeatedfourtimestomake256chars.'
+	'thisisasixtyfourcharacterstringrepeatedfourtimestomake256chars.'
+	'overflow'
+);
+SELECT * FROM ux_dist_node WHERE nodeport=8887;
+
+-- don't remove the secondary and unavailable nodes, check that no commands are sent to
+-- them in any of the remaining tests
+
+-- master_add_secondary_node lets you skip looking up the groupid
+SELECT master_add_secondary_node('localhost', 9995, 'localhost', :WORKER_1_PORT);
+SELECT master_add_secondary_node('localhost', 9994, primaryname => 'localhost', primaryport => :WORKER_2_PORT);
+SELECT master_add_secondary_node('localhost', 9993, 'localhost', 2000);
+SELECT master_add_secondary_node('localhost', 9992, 'localhost', :WORKER_1_PORT, nodecluster => 'second-cluster');
+
+SELECT nodeid AS WORK_1_NODE FROM ux_dist_node WHERE nodeport=9992 \gset
+
+-- uxmpp_update_node allows updating a node from the non-default cluster
+SELECT uxmpp_update_node(:WORK_1_NODE, 'localhost', 9991);
+SELECT uxmpp_nodename_for_nodeid(:WORK_1_NODE);
+SELECT uxmpp_nodeport_for_nodeid(:WORK_1_NODE);
+SELECT uxmpp_update_node(:WORK_1_NODE, 'localhost', 9992);
+SELECT uxmpp_nodename_for_nodeid(:WORK_1_NODE);
+SELECT uxmpp_nodeport_for_nodeid(:WORK_1_NODE);
+
+SELECT nodeid AS worker_1_node FROM ux_dist_node WHERE nodeport=:WORKER_1_PORT \gset
+
+-- master_update_node checks node exists
+SELECT master_update_node(100, 'localhost', 8000);
+-- master_update_node disallows aliasing existing node
+SELECT master_update_node(:WORKER_1_NODE, 'localhost', :WORKER_2_PORT);
+
+-- master_update_node moves a node
+SELECT master_update_node(:WORKER_1_NODE, 'somehost', 9000);
+
+SELECT * FROM ux_dist_node WHERE nodeid = :WORKER_1_NODE;
+
+-- cleanup
+SELECT master_update_node(:WORKER_1_NODE, 'localhost', :WORKER_1_PORT);
+SELECT * FROM ux_dist_node WHERE nodeid = :WORKER_1_NODE;
+
+SET client_min_messages TO ERROR;
+SELECT start_metadata_sync_to_node(nodename, nodeport) FROM ux_dist_node WHERE isactive = 't' and noderole = 'PRIMARY';
+RESET client_min_messages;
+
+SET uxmpp.shard_replication_factor TO 1;
+
+CREATE TABLE test_dist (x int, y int);
+SELECT create_distributed_table('TEST_DIST', 'X');
+
+-- testing behaviour when setting shouldhaveshards to false on partially empty node
+SELECT * from master_set_node_property('localhost', :WORKER_2_PORT, 'shouldhaveshards', false);
+CREATE TABLE test_dist_colocated (x int, y int);
+CREATE TABLE test_dist_non_colocated (x int, y int);
+CREATE TABLE test_dist_colocated_with_non_colocated (x int, y int);
+CREATE TABLE test_ref (a int, b int);
+SELECT create_distributed_table('TEST_DIST_COLOCATED', 'X');
+SELECT create_distributed_table('TEST_DIST_NON_COLOCATED', 'X', colocate_with => 'NONE');
+SELECT create_distributed_table('TEST_DIST_COLOCATED_WITH_NON_COLOCATED', 'X', colocate_with => 'TEST_DIST_NON_COLOCATED');
+SELECT create_reference_table('test_ref');
+
+-- colocated tables should still be placed on shouldhaveshards false nodes for safety
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist_colocated'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- non colocated tables should not be placed on shouldhaveshards false nodes anymore
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist_non_colocated'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- this table should be colocated with the test_dist_non_colocated table
+-- correctly only on nodes with shouldhaveshards true
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist_colocated_with_non_colocated'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- reference tables should be placed on with shouldhaveshards false
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_ref'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- cleanup for next test
+DROP TABLE test_dist, test_ref, test_dist_colocated, test_dist_non_colocated, test_dist_colocated_with_non_colocated;
+
+-- testing behaviour when setting shouldhaveshards to false on fully empty node
+SELECT * from master_set_node_property('localhost', :WORKER_2_PORT, 'shouldhaveshards', false);
+CREATE TABLE test_dist (x int, y int);
+CREATE TABLE test_dist_colocated (x int, y int);
+CREATE TABLE test_dist_non_colocated (x int, y int);
+CREATE TABLE test_ref (a int, b int);
+SELECT create_distributed_table('TEST_DIST', 'X');
+SELECT create_reference_table('TEST_REF');
+
+-- distributed tables should not be placed on nodes with shouldhaveshards false
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- reference tables should be placed on nodes with shouldhaveshards false
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_ref'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+SELECT * from master_set_node_property('localhost', :WORKER_2_PORT, 'shouldhaveshards', true);
+
+-- distributed tables should still not be placed on nodes that were switched to
+-- shouldhaveshards true
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+-- reference tables should still be placed on all nodes with isdatanode 'true'
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'TEST_REF'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+SELECT create_distributed_table('TEST_DIST_COLOCATED', 'X');
+SELECT create_distributed_table('TEST_DIST_NON_COLOCATED', 'X', colocate_with => 'NONE');
+
+-- colocated tables should not be placed on nodedes that were switched to
+-- shouldhaveshards true
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'TEST_DIST_COLOCATED'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+
+-- non colocated tables should be placed on nodedes that were switched to
+-- shouldhaveshards true
+SELECT nodeport, count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'test_dist_non_colocated'::regclass GROUP BY nodeport ORDER BY nodeport;
+
+SELECT * from master_set_node_property('localhost', :WORKER_2_PORT, 'bogusproperty', false);
+
+SELECT nextval('ux_catalog.ux_dist_groupid_seq') AS last_group_id_cls \gset
+SELECT nextval('ux_catalog.ux_dist_node_nodeid_seq') AS last_node_id_cls \gset
+
+BEGIN;
+	-- show that we do not send any metadata to any nodes if not enabled
+	SET LOCAL uxmpp.log_remote_commands TO ON;
+	SET LOCAL uxmpp.grep_remote_commands TO '%ux_dist%';
+	SET uxmpp.enable_metadata_sync TO OFF;
+	SELECT start_metadata_sync_to_all_nodes();
+	DROP TABLE test_dist, test_ref, test_dist_colocated, test_dist_non_colocated;
+	SELECT 1 FROM uxmpp_remove_node('localhost', :WORKER_1_PORT);
+	SELECT 1 FROM uxmpp_remove_node('localhost', :WORKER_2_PORT);
+	SELECT 1 FROM uxmpp_add_node('localhost', :WORKER_1_PORT);
+	SELECT 1 FROM uxmpp_add_node('localhost', :WORKER_2_PORT);
+ROLLBACK;
+
+-- keep the rest of the tests inact that depends node/group ids
+ALTER SEQUENCE ux_catalog.ux_dist_groupid_seq RESTART :LAST_GROUP_ID_CLS;
+ALTER SEQUENCE ux_catalog.ux_dist_node_nodeid_seq RESTART :LAST_NODE_ID_CLS;
+
+DROP TABLE test_dist, test_ref, test_dist_colocated, test_dist_non_colocated;
+
+BEGIN;
+	SELECT start_metadata_sync_to_all_nodes();
+COMMIT;
+SELECT start_metadata_sync_to_all_nodes();
+
+-- verify that at the end of this file, all primary nodes have metadata synced
+SELECT bool_and(hasmetadata) AND bool_and(metadatasynced) FROM ux_dist_node WHERE isactive = 'T' and noderole = 'PRIMARY';

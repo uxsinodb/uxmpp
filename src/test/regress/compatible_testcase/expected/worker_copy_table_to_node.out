@@ -1,0 +1,81 @@
+CREATE SCHEMA worker_copy_table_to_node;
+SET search_path TO worker_copy_table_to_node;
+SET uxmpp.shard_count TO 1; -- single shard table for ease of testing
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.next_shard_id TO 62629600;
+SELECT nodeid AS WORKER_1_NODE FROM ux_dist_node WHERE nodeport=:WORKER_1_PORT \gset
+SELECT nodeid AS WORKER_2_NODE FROM ux_dist_node WHERE nodeport=:WORKER_2_PORT \gset
+CREATE TABLE t(a int);
+INSERT INTO t SELECT generate_series(1, 100);
+CREATE TABLE ref(a int);
+INSERT INTO ref SELECT generate_series(1, 100);
+select create_distributed_table('t', 'A');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$WORKER_COPY_TABLE_TO_NODE.T$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+select create_reference_table('ref');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$WORKER_COPY_TABLE_TO_NODE.REF$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SET search_path TO worker_copy_table_to_node;
+-- Create empty shard on worker 2 too
+CREATE TABLE t_62629600(a int);
+\c - - - :WORKER_1_PORT
+SET search_path TO worker_copy_table_to_node;
+-- Make sure that the UDF doesn't work on UXmpp tables
+SELECT worker_copy_table_to_node('t', :WORKER_1_NODE);
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+SELECT worker_copy_table_to_node('ref', :WORKER_1_NODE);
+ERROR:  cannot execute a distributed query from a query on a shard
+DETAIL:  Executing a distributed query in a function call that may be pushed to a remote node can lead to incorrect results.
+-- It should work on shards
+SELECT worker_copy_table_to_node('t_62629600', :WORKER_1_NODE);
+ WORKER_COPY_TABLE_TO_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT count(*) FROM t;
+ COUNT
+---------------------------------------------------------------------
+   200
+(1 row)
+
+SELECT count(*) FROM t_62629600;
+ COUNT
+---------------------------------------------------------------------
+   200
+(1 row)
+
+SELECT worker_copy_table_to_node('t_62629600', :WORKER_2_NODE);
+ WORKER_COPY_TABLE_TO_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SET search_path TO worker_copy_table_to_node;
+SELECT count(*) FROM t_62629600;
+ COUNT
+---------------------------------------------------------------------
+   200
+(1 row)
+
+\c - - - :MASTER_PORT
+SET search_path TO worker_copy_table_to_node;
+SET client_min_messages TO WARNING;
+DROP SCHEMA worker_copy_table_to_node CASCADE;

@@ -1,0 +1,561 @@
+--
+-- Hide shard names on MX worker nodes
+--
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 1130000;
+-- make sure that the signature of the UXMPP_TABLE_IS_VISIBLE
+-- and UX_TABLE_IS_VISIBLE are the same since the logic
+-- relies on that
+SELECT
+	proname, proisstrict, proretset, provolatile,
+	proparallel, pronargs, pronargdefaults ,prorettype,
+	proargtypes, proacl
+FROM
+	ux_proc
+WHERE
+	proname LIKE '%TABLE_IS_VISIBLE%'
+ORDER BY 1;
+        PRONAME         | PROISSTRICT | PRORETSET | PROVOLATILE | PROPARALLEL | PRONARGS | PRONARGDEFAULTS | PRORETTYPE | PROARGTYPES | PROACL
+---------------------------------------------------------------------
+ UXMPP_TABLE_IS_VISIBLE | t           | f         | s           | s           |        1 |               0 |         16 | 26          |
+ UX_TABLE_IS_VISIBLE    | t           | f         | s           | s           |        1 |               0 |         16 | 26          |
+(2 rows)
+
+CREATE SCHEMA MX_HIDE_SHARD_NAMES;
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+SELECT START_METADATA_SYNC_TO_NODE('localhost', :WORKER_1_PORT);
+ START_METADATA_SYNC_TO_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT START_METADATA_SYNC_TO_NODE('localhost', :WORKER_2_PORT);
+ START_METADATA_SYNC_TO_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE test_table(id int, time date);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- first show that the views does not show
+-- any shards on the coordinator as expected
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES';
+ SCHEMA | NAME | TYPE | OWNER
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES';
+ SCHEMA | NAME | TYPE | OWNER | TABLE
+---------------------------------------------------------------------
+(0 rows)
+
+-- now show that we see the shards, but not the
+-- indexes as there are no indexes
+\c uxsinodb://UXDB@localhost::WORKER_1_PORT/REGRESSION?application_name=uxsql
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |        NAME        | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130000 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130002 | table | UXDB
+(2 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+ SCHEMA | NAME | TYPE | OWNER | TABLE
+---------------------------------------------------------------------
+(0 rows)
+
+-- make sure that ux_class queries do not get blocked on table locks
+begin;
+SET LOCAL uxmpp.enable_ddl_propagation TO OFF;
+lock table test_table in access exclusive mode;
+prepare transaction 'take-aggressive-lock';
+-- shards are hidden when using uxsql as application_name
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(4 rows)
+
+commit prepared 'take-aggressive-lock';
+-- now create an index
+\c - - - :MASTER_PORT
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+CREATE INDEX test_index ON MX_HIDE_SHARD_NAMES.test_table(id);
+-- now show that we see the shards, and the
+-- indexes as well
+\c uxsinodb://UXDB@localhost::WORKER_1_PORT/REGRESSION?application_name=uxsql
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |        NAME        | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130000 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130002 | table | UXDB
+(2 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |        NAME        | TYPE  |  OWNER   |       TABLE
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_INDEX_1130000 | index | UXDB | TEST_TABLE_1130000
+ MX_HIDE_SHARD_NAMES | TEST_INDEX_1130002 | index | UXDB | TEST_TABLE_1130002
+(2 rows)
+
+-- shards are hidden when using uxsql as application_name
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+-- changing application_name reveals the shards
+SET application_name TO 'ux_regress';
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+      RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_INDEX_1130000
+ TEST_INDEX_1130002
+ TEST_TABLE
+ TEST_TABLE_1130000
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(9 rows)
+
+RESET application_name;
+-- shards are hidden again after GUCs are reset
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+-- changing application_name in transaction reveals the shards
+BEGIN;
+SET LOCAL application_name TO 'ux_regress';
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+      RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_INDEX_1130000
+ TEST_INDEX_1130002
+ TEST_TABLE
+ TEST_TABLE_1130000
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(9 rows)
+
+ROLLBACK;
+-- shards are hidden again after GUCs are reset
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+-- now with session-level GUC, but ROLLBACK;
+BEGIN;
+SET application_name TO 'ux_regress';
+ROLLBACK;
+-- shards are hidden again after GUCs are reset
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+-- we should hide correctly based on application_name with savepoints
+BEGIN;
+SAVEPOINT s1;
+SET application_name TO 'ux_regress';
+-- changing application_name reveals the shards
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+      RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_INDEX_1130000
+ TEST_INDEX_1130002
+ TEST_TABLE
+ TEST_TABLE_1130000
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(9 rows)
+
+ROLLBACK TO SAVEPOINT s1;
+-- shards are hidden again after GUCs are reset
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+ROLLBACK;
+-- changing uxmpp.show_shards_for_app_name_prefix reveals the shards
+BEGIN;
+SET LOCAL uxmpp.show_shards_for_app_name_prefixes TO 'uxsql';
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+      RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_INDEX_1130000
+ TEST_INDEX_1130002
+ TEST_TABLE
+ TEST_TABLE_1130000
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(9 rows)
+
+ROLLBACK;
+-- shards are hidden again after GUCs are reset
+SELECT relname FROM ux_catalog.ux_class WHERE relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+  RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_1130000_UXDB_ROWID_SEQ
+ TEST_TABLE_1130002_UXDB_ROWID_SEQ
+ TEST_TABLE_UXDB_ROWID_SEQ
+(5 rows)
+
+-- we should be able to select from the shards directly if we
+-- know the name of the tables
+SELECT count(*) FROM test_table_1130000;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- shards on the search_path still match UX_TABLE_IS_VISIBLE
+SELECT UX_TABLE_IS_VISIBLE('TEST_TABLE_1130000'::regclass);
+ UX_TABLE_IS_VISIBLE
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- shards on the search_path do not match UXMPP_TABLE_IS_VISIBLE
+SELECT UXMPP_TABLE_IS_VISIBLE('TEST_TABLE_1130000'::regclass);
+ UXMPP_TABLE_IS_VISIBLE
+---------------------------------------------------------------------
+ f
+(1 row)
+
+\c - - - :MASTER_PORT
+-- make sure that we're resilient to the edge cases
+-- such that the table name includes the shard number
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+-- not existing shard ids appended to the distributed table name
+CREATE TABLE test_table_102008(id int, time date);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE_102008', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+-- existing shard ids appended to a local table name
+-- note that we cannot create a distributed or local table
+-- with the same name since a table with the same
+-- name already exists :)
+CREATE TABLE test_table_2_1130000(id int, time date);
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |           NAME            | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130004 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130006 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130000        | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130002        | table | UXDB
+(4 rows)
+
+\d
+                       List of relations
+       Schema        |                   Name                   |   Type   | Owner
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE                               | TABLE    | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008                        | TABLE    | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130004_UXDB_ROWID_SEQ | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130006_UXDB_ROWID_SEQ | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_UXDB_ROWID_SEQ         | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130000_UXDB_ROWID_SEQ        | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130002_UXDB_ROWID_SEQ        | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_2_1130000                     | TABLE    | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_2_1130000_UXDB_ROWID_SEQ      | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_UXDB_ROWID_SEQ                | SEQUENCE | UXDB
+(10 rows)
+
+\c - - - :MASTER_PORT
+-- make sure that don't mess up with schemas
+CREATE SCHEMA MX_HIDE_SHARD_NAMES_2;
+SET search_path TO 'MX_HIDE_SHARD_NAMES_2';
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE TABLE test_table(id int, time date);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE INDEX test_index ON MX_HIDE_SHARD_NAMES_2.test_table(id);
+\c - - - :WORKER_1_PORT
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |           NAME            | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130004 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_1130006 | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130000        | table | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_1130002        | table | UXDB
+(4 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES' ORDER BY 2;
+       SCHEMA        |        NAME        | TYPE  |  OWNER   |       TABLE
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_INDEX_1130000 | index | UXDB | TEST_TABLE_1130000
+ MX_HIDE_SHARD_NAMES | TEST_INDEX_1130002 | index | UXDB | TEST_TABLE_1130002
+(2 rows)
+
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES_2' ORDER BY 2;
+        SCHEMA         |        NAME        | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES_2 | TEST_TABLE_1130008 | table | UXDB
+ MX_HIDE_SHARD_NAMES_2 | TEST_TABLE_1130010 | table | UXDB
+(2 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES_2' ORDER BY 2;
+        SCHEMA         |        NAME        | TYPE  |  OWNER   |       TABLE
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES_2 | TEST_INDEX_1130008 | index | UXDB | TEST_TABLE_1130008
+ MX_HIDE_SHARD_NAMES_2 | TEST_INDEX_1130010 | index | UXDB | TEST_TABLE_1130010
+(2 rows)
+
+-- now try very long table names
+\c - - - :MASTER_PORT
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE SCHEMA MX_HIDE_SHARD_NAMES_3;
+SET search_path TO 'MX_HIDE_SHARD_NAMES_3';
+-- Verify that a table name > 56 characters handled properly.
+CREATE TABLE too_long_12345678901234567890123456789012345678901234567890 (
+        col1 integer not null,
+        col2 integer not null);
+SELECT CREATE_DISTRIBUTED_TABLE('TOO_LONG_12345678901234567890123456789012345678901234567890', 'COL1');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO 'MX_HIDE_SHARD_NAMES_3';
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'MX_HIDE_SHARD_NAMES_3' ORDER BY 2;
+        SCHEMA         |                              NAME                               | TYPE  |  OWNER
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES_3 | TOO_LONG_123456789012345678901234567890123456_746C18A8_1130012 | table | UXDB
+ MX_HIDE_SHARD_NAMES_3 | TOO_LONG_123456789012345678901234567890123456_746C18A8_1130014 | table | UXDB
+(2 rows)
+
+\dt
+                                           List of relations
+        Schema         |                            Name                             | Type  |  Owner
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES_3 | TOO_LONG_12345678901234567890123456789012345678901234567890 | TABLE | UXDB
+(1 row)
+
+-- now try weird schema names
+\c - - - :MASTER_PORT
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE SCHEMA "CiTuS.TeeN";
+SET search_path TO "CiTuS.TeeN";
+CREATE TABLE "TeeNTabLE.1!?!"(id int, "TeNANt_Id" int);
+CREATE INDEX "MyTenantIndex" ON  "CiTuS.TeeN"."TeeNTabLE.1!?!"("TeNANt_Id");
+-- create distributed table with weird names
+SELECT CREATE_DISTRIBUTED_TABLE('"CiTuS.TeeN"."TeeNTabLE.1!?!"', 'TeNANt_Id');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SET search_path TO "CiTuS.TeeN";
+SELECT * FROM uxmpp_shards_on_worker WHERE "SCHEMA" = 'CiTuS.TeeN' ORDER BY 2;
+   SCHEMA   |          NAME          | TYPE  |  OWNER
+---------------------------------------------------------------------
+ CiTuS.TeeN | TeeNTabLE.1!?!_1130016 | table | UXDB
+ CiTuS.TeeN | TeeNTabLE.1!?!_1130018 | table | UXDB
+(2 rows)
+
+SELECT * FROM uxmpp_shard_indexes_on_worker WHERE "SCHEMA" = 'CiTuS.TeeN' ORDER BY 2;
+   SCHEMA   |         NAME          | TYPE  |  OWNER   |         TABLE
+---------------------------------------------------------------------
+ CiTuS.TeeN | MyTenantIndex_1130016 | index | UXDB | TeeNTabLE.1!?!_1130016
+ CiTuS.TeeN | MyTenantIndex_1130018 | index | UXDB | TeeNTabLE.1!?!_1130018
+(2 rows)
+
+\d
+               List of relations
+   Schema   |                 Name                  |   Type   | Owner
+---------------------------------------------------------------------
+ CiTuS.TeeN | TeeNTabLE.1!?!                        | TABLE    | UXDB
+ CiTuS.TeeN | TeeNTabLE.1!?!_1130016_UXDB_ROWID_SEQ | SEQUENCE | UXDB
+ CiTuS.TeeN | TeeNTabLE.1!?!_1130018_UXDB_ROWID_SEQ | SEQUENCE | UXDB
+ CiTuS.TeeN | TeeNTabLE.1!?!_UXDB_ROWID_SEQ         | SEQUENCE | UXDB
+(4 rows)
+
+\di
+                       List of relations
+   Schema   |     Name      | Type  | Owner |     Table      
+---------------------------------------------------------------------
+ CiTuS.TeeN | MyTenantIndex | INDEX | UXDB | TeeNTabLE.1!?!
+(1 row)
+
+\c - - - :WORKER_1_PORT
+-- re-connect to the worker node and show that only
+-- client backends can filter shards
+SET search_path TO "CiTuS.TeeN";
+-- Create the necessary test utility function
+SET uxmpp.enable_metadata_sync TO off;
+CREATE OR REPLACE FUNCTION SET_BACKEND_TYPE(backend_type int)
+    RETURNS void
+    LANGUAGE C STRICT
+    AS 'uxmpp';
+RESET uxmpp.enable_metadata_sync;
+-- the shards and indexes do not show up
+SELECT relname FROM ux_catalog.ux_class WHERE relkind != 'S' and relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+       RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_102008
+ TEST_TABLE_2_1130000
+(4 rows)
+
+-- say, we set it to bgworker
+-- the shards and indexes do not show up
+SELECT SET_BACKEND_TYPE(4);
+NOTICE:  backend type switched to: background worker
+ SET_BACKEND_TYPE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT relname FROM ux_catalog.ux_class WHERE relkind != 'S' and relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+       RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_102008
+ TEST_TABLE_2_1130000
+(4 rows)
+
+-- or, we set it to walsender
+-- the shards and indexes do show up
+SELECT SET_BACKEND_TYPE(9);
+NOTICE:  backend type switched to: walsender
+ SET_BACKEND_TYPE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT relname FROM ux_catalog.ux_class WHERE relkind != 'S' and relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+          RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_INDEX_1130000
+ TEST_INDEX_1130002
+ TEST_TABLE
+ TEST_TABLE_102008
+ TEST_TABLE_102008_1130004
+ TEST_TABLE_102008_1130006
+ TEST_TABLE_1130000
+ TEST_TABLE_1130002
+ TEST_TABLE_2_1130000
+(10 rows)
+
+-- but, client backends to see the shards
+SELECT SET_BACKEND_TYPE(3);
+NOTICE:  backend type switched to: client backend
+ SET_BACKEND_TYPE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT relname FROM ux_catalog.ux_class WHERE relkind != 'S' and relnamespace = 'MX_HIDE_SHARD_NAMES'::regnamespace ORDER BY relname;
+       RELNAME
+---------------------------------------------------------------------
+ TEST_INDEX
+ TEST_TABLE
+ TEST_TABLE_102008
+ TEST_TABLE_2_1130000
+(4 rows)
+
+-- clean-up
+\c - - - :MASTER_PORT
+-- show that common uxsql functions do not show shards
+-- including the ones that are not in the current schema
+SET search_path TO 'MX_HIDE_SHARD_NAMES';
+\d
+                     List of relations
+       Schema        |               Name               |   Type   | Owner
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_TABLE                       | TABLE    | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008                | TABLE    | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_102008_UXDB_ROWID_SEQ | SEQUENCE | UXDB
+ MX_HIDE_SHARD_NAMES | TEST_TABLE_UXDB_ROWID_SEQ        | SEQUENCE | UXDB
+(4 rows)
+
+\di
+                        List of relations
+       Schema        |    Name    | Type  | Owner |   Table
+---------------------------------------------------------------------
+ MX_HIDE_SHARD_NAMES | TEST_INDEX | INDEX | UXDB | TEST_TABLE
+(1 row)
+
+DROP SCHEMA MX_HIDE_SHARD_NAMES CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table TEST_TABLE
+drop cascades to table TEST_TABLE_102008
+DROP SCHEMA MX_HIDE_SHARD_NAMES_2 CASCADE;
+NOTICE:  drop cascades to table MX_HIDE_SHARD_NAMES_2.TEST_TABLE
+DROP SCHEMA MX_HIDE_SHARD_NAMES_3 CASCADE;
+NOTICE:  drop cascades to table MX_HIDE_SHARD_NAMES_3.TOO_LONG_12345678901234567890123456789012345678901234567890
+DROP SCHEMA "CiTuS.TeeN" CASCADE;
+NOTICE:  drop cascades to table "CiTuS.TeeN"."TeeNTabLE.1!?!"

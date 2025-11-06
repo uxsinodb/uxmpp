@@ -1,0 +1,204 @@
+CREATE SCHEMA UXDB_LOCAL_TABLE;
+SET SEARCH_PATH TO UXDB_LOCAL_TABLE;
+CREATE TABLE LOCAL_TABLE(A INT);
+INSERT INTO LOCAL_TABLE VALUES (1),(2),(3);
+CREATE RECURSIVE VIEW RECURSIVE_VIEW(VAL_1, VAL_2) AS
+(
+		VALUES(0,1)
+	UNION ALL
+		SELECT GREATEST(VAL_1,VAL_2),VAL_1 + VAL_2 AS LOCAL_TABLE
+	FROM
+		RECURSIVE_VIEW
+	WHERE VAL_2 < 50
+);
+CREATE RECURSIVE VIEW RECURSIVE_DEFINED_NON_RECURSIVE_VIEW(C) AS (SELECT 1 FROM LOCAL_TABLE);
+WARNING:  "view RECURSIVE_DEFINED_NON_RECURSIVE_VIEW" has dependency to "table LOCAL_TABLE" that is not in UXmpp' metadata
+DETAIL:  "view RECURSIVE_DEFINED_NON_RECURSIVE_VIEW" will be created only locally
+HINT:  Distribute "table LOCAL_TABLE" first to distribute "view RECURSIVE_DEFINED_NON_RECURSIVE_VIEW"
+CREATE TABLE REF_TABLE(A INT, B INT);
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REF_TABLE VALUES (1,1);
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_VIEW WHERE FALSE) AS SUB ON FALSE;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE FALSE) AS SUB ON FALSE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_VIEW WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_VIEW WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(10 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(3 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_VIEW WHERE FALSE) AS SUB ON FALSE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE FALSE) AS SUB ON FALSE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_VIEW WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_VIEW WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(10 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM (SELECT 1, RANDOM() FROM LOCAL_TABLE) AS S WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(3 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE FALSE) AS SUB ON FALSE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE LEFT OUTER JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(3 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE FALSE) AS SUB ON FALSE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE FALSE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE JOIN (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW WHERE TRUE) AS SUB ON TRUE ORDER BY 1,2;
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+ 1 | 1
+ 1 | 1
+(3 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM LOCAL_TABLE L WHERE L.A = REF_TABLE.A);
+ERROR:  direct joins between distributed and local tables are not supported
+HINT:  Use CTE's or subqueries to select from local tables and use them in joins
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM LOCAL_TABLE L WHERE L.A = REF_TABLE.A) AND FALSE;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM LOCAL_TABLE L WHERE L.A = REF_TABLE.A AND FALSE);
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_VIEW L WHERE L.VAL_1 = REF_TABLE.A);
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_VIEW L WHERE L.VAL_1 = REF_TABLE.A) AND FALSE;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_VIEW L WHERE L.VAL_1 = REF_TABLE.A AND FALSE);
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW L WHERE L.C = REF_TABLE.A);
+ A | B
+---------------------------------------------------------------------
+ 1 | 1
+(1 row)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW L WHERE L.C = REF_TABLE.A) AND FALSE;
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT REF_TABLE.* FROM REF_TABLE WHERE EXISTS (SELECT * FROM RECURSIVE_DEFINED_NON_RECURSIVE_VIEW L WHERE L.C = REF_TABLE.A AND FALSE);
+ A | B
+---------------------------------------------------------------------
+(0 rows)
+
+DROP SCHEMA UXDB_LOCAL_TABLE CASCADE;
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table LOCAL_TABLE
+drop cascades to view RECURSIVE_VIEW
+drop cascades to view RECURSIVE_DEFINED_NON_RECURSIVE_VIEW
+drop cascades to table REF_TABLE

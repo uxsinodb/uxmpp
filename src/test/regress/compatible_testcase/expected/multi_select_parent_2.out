@@ -1,0 +1,350 @@
+/*
+ * MULTI_SELECT_PARENT.SQL
+ *
+ * @DESCRIPTION: REGRESSION TEST SCRIPT FOR SELECTING FROM PARENT TABLE
+ * @AUTHOR: JIAO LANLAN
+ * @VERSION: V1.0
+ * @DATE: 2019-12-10 
+ * @LASTEDITTIME: 2019-12-10
+ * @LASTEDITORS: JIAO LANLAN
+ *
+ * COPYRIGHT (C) 2019, UXSINO SOFTWARE CO., LTD.
+ * 
+ */
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+CREATE TABLE PARENT_1(NO INT);
+CREATE TABLE CHILD_1(NAME TEXT) INHERITS (PARENT_1);
+-- PARTITION COLUMN OF PARENT IS THE SAME AS THE CHILD.
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT_1','NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD_1','NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO PARENT_1 VALUES(1),(2);
+INSERT INTO CHILD_1 VALUES(11,'ZHANG'), (12, 'WANG');
+-- TEST SELECT AND SELECT ONLY...
+SELECT * FROM PARENT_1;
+ NO 
+----
+  2
+ 11
+ 12
+  1
+(4 rows)
+
+-- SHOULD RETURN TUPLES ONLY IN PARENT
+SELECT * FROM ONLY PARENT_1;
+ NO 
+----
+  2
+  1
+(2 rows)
+
+SELECT * FROM CHILD_1;
+ NO | NAME  
+----+-------
+ 11 | ZHANG
+ 12 | WANG
+(2 rows)
+
+-- SAME AS SELECT * FROM CHILD.
+SELECT * FROM ONLY CHILD_1;
+ NO | NAME  
+----+-------
+ 11 | ZHANG
+ 12 | WANG
+(2 rows)
+
+CREATE TABLE PARENT_2(NO INT);
+CREATE TABLE CHILD_2(NAME TEXT) INHERITS (PARENT_2);
+-- PARTITION COLUMNS OF PARENT AND CHILD ARE DIFFERNT.
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT_2', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD_2', 'NAME');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO PARENT_2 VALUES(1),(2);
+INSERT INTO CHILD_2 VALUES(11,'ZHANG'), (12, 'WANG');
+CREATE TABLE STU_1(NO INT, NAME TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('STU_1', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO STU_1 VALUES(1, 'LI'), (11, 'ZHAO');
+-- TEST SELECT IN ...... 
+SELECT * FROM STU_1 WHERE NO IN (SELECT NO FROM PARENT_1);
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+SELECT * FROM STU_1 WHERE NO IN (SELECT NO FROM ONLY PARENT_1);
+ NO | NAME 
+----+------
+  1 | LI
+(1 row)
+
+-- SUBQUERY INVOLVING PARENT WHICH IS DISTRIBUTED USING DIFFERENT COLUMN WITH CHILD.
+SELECT * FROM STU_1 WHERE NO IN (SELECT NO FROM PARENT_2) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+SELECT * FROM STU_1 WHERE NO IN (SELECT NO FROM ONLY PARENT_2);
+ NO | NAME 
+----+------
+  1 | LI
+(1 row)
+
+-- WHEN NO IS NOT THE PARTITION COLUMN OF STU
+CREATE TABLE STU_2(NO INT, NAME TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('STU_2', 'NAME');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO STU_2 VALUES(1, 'LI'),(11, 'ZHAO');
+-- NO IS NOT THE PARTITION COLUMN OF STU_2 
+-- TEST SELECT IN ON STU_2...
+SELECT * FROM STU_2 WHERE NO IN (SELECT NO FROM PARENT_1) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+SELECT * FROM STU_2 WHERE NO IN (SELECT NO FROM ONLY PARENT_1);
+ NO | NAME 
+----+------
+  1 | LI
+(1 row)
+
+SELECT * FROM STU_2 WHERE NO IN (SELECT NO FROM PARENT_2) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+SELECT * FROM STU_2 WHERE NO IN (SELECT NO FROM ONLY PARENT_2);
+ NO | NAME 
+----+------
+  1 | LI
+(1 row)
+
+--TEST CTES
+WITH PARENT AS (SELECT * FROM PARENT_1) SELECT * FROM STU_1 WHERE NO IN (SELECT * FROM PARENT) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+WITH PARENT AS (SELECT * FROM PARENT_2) SELECT * FROM STU_1 WHERE NO IN (SELECT * FROM PARENT) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+WITH PARENT AS (SELECT * FROM PARENT_1) SELECT * FROM STU_2 WHERE NO IN (SELECT * FROM PARENT) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+WITH PARENT AS (SELECT * FROM PARENT_2) SELECT * FROM STU_2 WHERE NO IN (SELECT * FROM PARENT) ORDER BY NO;
+ NO | NAME 
+----+------
+  1 | LI
+ 11 | ZHAO
+(2 rows)
+
+-- TEST LEFT JOIN
+SELECT * FROM STU_1 LEFT JOIN PARENT_1 ON PARENT_1.NO = STU_1.NO;
+ NO | NAME | NO 
+----+------+----
+  1 | LI   |  1
+ 11 | ZHAO | 11
+(2 rows)
+
+-- FAILS BECAUSE PARENT_2 HAS A CHILD WHICH IS DISTRIBUTED BY NAME.
+SELECT * FROM STU_1 LEFT JOIN PARENT_2 ON PARENT_2.NO = STU_1.NO;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- THE FOLLOWING TWO SELECTS WILL FAIL BECAUSE UXMPP ONLY SUPPORT JOIN ON DISTRIBUTED COLUMNS.
+SELECT * FROM STU_2 LEFT JOIN PARENT_1 ON PARENT_1.NO = STU_2.NO;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+SELECT * FROM STU_2 LEFT JOIN PARENT_2 ON PARENT_2.NO = STU_2.NO;
+ERROR:  complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+-- TEST JOIN BETWEEN INHERITED TABLE AND REFERENCE TABLE.
+CREATE TABLE STU_REF AS SELECT * FROM STU_1;
+SELECT CREATE_REFERENCE_TABLE('STU_REF');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.STU_REF$$)
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+SELECT * FROM STU_REF LEFT JOIN PARENT_1 ON PARENT_1.NO = STU_REF.NO;
+ERROR:  cannot pushdown the subquery
+DETAIL:  There exist a reference table in the outer part of the outer join
+SELECT * FROM PARENT_1 LEFT JOIN STU_REF ON PARENT_1.NO = STU_REF.NO;
+ NO | NO | NAME 
+----+----+------
+  1 |  1 | LI
+  2 |    | 
+ 11 | 11 | ZHAO
+ 12 |    | 
+(4 rows)
+
+DROP TABLE PARENT_1 CASCADE;
+NOTICE:  drop cascades to table CHILD_1
+DROP TABLE PARENT_2 CASCADE;
+NOTICE:  drop cascades to table CHILD_2
+DROP TABLE STU_1;
+DROP TABLE STU_2;
+DROP TABLE STU_REF;
+-------------------------------------------------------
+-- TEST MULTILEVEL INHERITANCE
+------------------------------------------------------
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+SET UXMPP.NEXT_SHARD_ID TO 1500600;
+CREATE TABLE PARENT(NO INT, NAME TEXT);
+CREATE TABLE PARENT_2(OCCUPATION TEXT);
+CREATE TABLE CHILD(HOBBIES TEXT) INHERITS (PARENT, PARENT_2);
+CREATE TABLE CHILD_2(HOBBIES TEXT) INHERITS (PARENT, PARENT_2);
+CREATE TABLE CHILD_CHILD(LOCATION TEXT) INHERITS(CHILD);
+CREATE TABLE CHILD_CHILD_2(LOCATION TEXT) INHERITS(CHILD_2);
+-- PARENT, CHILD, CHILD_CHILD_2 ARE DISTRIBUTED
+-- PARENT_2, CHILD_2, CHILD_CHILD ARE LOCAL
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('CHILD_CHILD_2', 'HOBBIES');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('PARENT', 'NO');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COPY PARENT FROM STDIN;
+COPY PARENT_2 FROM STDIN;
+COPY CHILD FROM STDIN;
+COPY CHILD_2 FROM STDIN;
+COPY CHILD_CHILD FROM STDIN;
+COPY CHILD_CHILD_2 FROM STDIN;
+-- SHOULD FAIL BECAUSE AT LEAST ONE LOCAL DESCENDANT EXISTS IN THE INHERITANCE TREE.
+SELECT * FROM PARENT;
+ERROR:  unsupported DML statement.
+HINT:  "PARENT" and its descendants must be both distributed or both local
+--SHOULD FAIL BECAUSE AT LEAST ONE DISTRIBUTED DESCANDANT EXISTS IN THE INHERITANCE TREE.
+SELECT * FROM PARENT_2;
+ERROR:  cannot perform distributed planning on this query because parameterized queries for SQL functions referencing distributed tables are not supported
+HINT:  Consider using PL/uxSQL functions instead.
+-- SHOULD FAIL BECAUSE THIS IS THE CASE THAT A DISTRIBUTED PARENT HAS A LOCAL CHILD.
+SELECT * FROM CHILD;
+ERROR:  unsupported DML statement.
+HINT:  "CHILD" and its descendants must be both distributed or both local
+-- SHOULD FAIL BECAUSE THIS IS THE CASE THAT A LOCAL PARENT HAS A DISTRIBUTED CHILD.
+SELECT * FROM CHILD_2;
+ERROR:  cannot perform distributed planning on this query because parameterized queries for SQL functions referencing distributed tables are not supported
+HINT:  Consider using PL/uxSQL functions instead.
+-- SHOULD SUCCEED.
+SELECT * FROM CHILD_CHILD;
+ NO | NAME  | OCCUPATION |  HOBBIES   | LOCATION 
+----+-------+------------+------------+----------
+ 21 | ZHANG | WORKER     | READING    | BEIJING
+ 22 | WANG  | FARMER     | BASKETBALL | DALIAN
+(2 rows)
+
+--SHOULD SUCCEED.
+SELECT * FROM CHILD_CHILD_2;
+ NO | NAME  | OCCUPATION | HOBBIES | LOCATION 
+----+-------+------------+---------+----------
+ 25 | ZHANG | TEACHER    | WRITING | BEIJING
+ 26 | WANG  | WORKER     | READING | DALIAN
+(2 rows)
+
+-- SHOULD SUCCEED. 
+SELECT * FROM ONLY PARENT;
+ NO | NAME  
+----+-------
+  1 | ZHANG
+  2 | WANG
+(2 rows)
+
+SELECT * FROM ONLY PARENT_2;
+ OCCUPATION 
+------------
+ WORKER
+ TEACHER
+(2 rows)
+
+SELECT * FROM ONLY CHILD;
+ NO | NAME  | OCCUPATION | HOBBIES 
+----+-------+------------+---------
+ 11 | ZHANG | WORKER     | WRITING
+ 12 | WANG  | TEACHER    | SKATING
+(2 rows)
+
+SELECT * FROM ONLY CHILD_2;
+ NO | NAME  | OCCUPATION |  HOBBIES   
+----+-------+------------+------------
+ 15 | ZHANG | WORKER     | READING
+ 16 | WANG  | TEACHER    | BASKETBALL
+(2 rows)
+
+--SHOULD SUCCEED
+SELECT * FROM ONLY CHILD_CHILD;
+ NO | NAME  | OCCUPATION |  HOBBIES   | LOCATION 
+----+-------+------------+------------+----------
+ 21 | ZHANG | WORKER     | READING    | BEIJING
+ 22 | WANG  | FARMER     | BASKETBALL | DALIAN
+(2 rows)
+
+SELECT * FROM ONLY CHILD_CHILD_2;
+ NO | NAME  | OCCUPATION | HOBBIES | LOCATION 
+----+-------+------------+---------+----------
+ 25 | ZHANG | TEACHER    | WRITING | BEIJING
+ 26 | WANG  | WORKER     | READING | DALIAN
+(2 rows)
+
+DROP TABLE PARENT CASCADE;
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table CHILD
+drop cascades to table CHILD_CHILD
+drop cascades to table CHILD_2
+drop cascades to table CHILD_CHILD_2
+DROP TABLE PARENT_2 CASCADE;

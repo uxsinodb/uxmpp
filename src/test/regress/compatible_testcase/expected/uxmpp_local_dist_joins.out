@@ -1,0 +1,533 @@
+CREATE SCHEMA uxmpp_local_dist_joins;
+SET search_path TO uxmpp_local_dist_joins;
+SET client_min_messages to ERROR;
+SELECT master_add_node('localhost', :master_port, groupId => 0) AS coordinator_nodeid \gset
+CREATE TABLE uxmpp_local(key int, value text);
+SELECT uxmpp_add_local_table_to_metadata('uxmpp_local');
+ uxmpp_add_local_table_to_metadata
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE uxdb_table (key int, value text, value_2 jsonb);
+CREATE TABLE reference_table (key int, value text, value_2 jsonb);
+SELECT create_reference_table('reference_table');
+ create_reference_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE distributed_table (key int, value text, value_2 jsonb);
+SELECT create_distributed_table('distributed_table', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE distributed_table_pkey (key int primary key, value text, value_2 jsonb);
+SELECT create_distributed_table('distributed_table_pkey', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE distributed_table_windex (key int primary key, value text, value_2 jsonb);
+SELECT create_distributed_table('distributed_table_windex', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE UNIQUE INDEX key_index ON distributed_table_windex (key);
+CREATE TABLE distributed_partitioned_table(key int, value text) PARTITION BY RANGE (key);
+CREATE TABLE distributed_partitioned_table_1 PARTITION OF distributed_partitioned_table FOR VALUES FROM (0) TO (50);
+CREATE TABLE distributed_partitioned_table_2 PARTITION OF distributed_partitioned_table FOR VALUES FROM (50) TO (200);
+SELECT create_distributed_table('distributed_partitioned_table', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE local_partitioned_table(key int, value text) PARTITION BY RANGE (key);
+CREATE TABLE local_partitioned_table_1 PARTITION OF local_partitioned_table FOR VALUES FROM (0) TO (50);
+CREATE TABLE local_partitioned_table_2 PARTITION OF local_partitioned_table FOR VALUES FROM (50) TO (200);
+CREATE TABLE distributed_table_composite (key int, value text, value_2 jsonb, primary key (key, value));
+SELECT create_distributed_table('distributed_table_composite', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE MATERIALIZED VIEW mv1 AS SELECT * FROM uxdb_table;
+CREATE MATERIALIZED VIEW mv2 AS SELECT * FROM distributed_table;
+-- set log messages to debug1 so that we can see which tables are recursively planned.
+SET client_min_messages TO DEBUG1;
+INSERT INTO uxdb_table SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+INSERT INTO reference_table SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO distributed_table_windex SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO distributed_table SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO distributed_table_pkey SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO distributed_partitioned_table SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO distributed_table_composite SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+INSERT INTO local_partitioned_table SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+INSERT INTO uxmpp_local SELECT i, i::varchar(256) FROM generate_series(1, 100) i;
+DEBUG:  distributed INSERT ... SELECT can only select from distributed tables
+DEBUG:  Collecting INSERT ... SELECT results on coordinator
+-- a unique index on key so dist table should be recursively planned
+SELECT count(*) FROM uxmpp_local JOIN distributed_table_windex USING(key);
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table_windex USING (key))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table_windex USING(value);
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT value FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT NULL::integer AS key, uxmpp_local_1.value FROM (SELECT intermediate_result.value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(value text)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table_windex USING (value))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table_windex ON uxmpp_local.key = distributed_table_windex.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table_windex ON ((uxmpp_local.key OPERATOR(ux_catalog.=) distributed_table_windex.key)))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table_windex ON distributed_table_windex.key = 10;
+DEBUG:  Wrapping relation "distributed_table_windex" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.distributed_table_windex WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (uxmpp_local_dist_joins.uxmpp_local JOIN (SELECT distributed_table_windex_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) distributed_table_windex_1) distributed_table_windex ON ((distributed_table_windex.key OPERATOR(ux_catalog.=) 10)))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- no unique index, uxmpp local table should be recursively planned
+SELECT count(*) FROM uxmpp_local JOIN distributed_table USING(key);
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table USING (key))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table USING(value);
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT value FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT NULL::integer AS key, uxmpp_local_1.value FROM (SELECT intermediate_result.value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(value text)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table USING (value))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table ON uxmpp_local.key = distributed_table.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table ON ((uxmpp_local.key OPERATOR(ux_catalog.=) distributed_table.key)))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table ON distributed_table.key = 10;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT NULL::integer AS "dummy-1" FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT NULL::integer AS key, NULL::text AS value FROM (SELECT intermediate_result."dummy-1" FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result("dummy-1" integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table ON ((distributed_table.key OPERATOR(ux_catalog.=) 10)))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM uxmpp_local JOIN distributed_table USING(key) JOIN uxdb_table USING (key) JOIN reference_table USING(key);
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Wrapping relation "uxdb_table" to a subquery
+DEBUG:  generating subplan XXX_2 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((((SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local JOIN uxmpp_local_dist_joins.distributed_table USING (key)) JOIN (SELECT uxdb_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_2'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxdb_table_1) uxdb_table USING (key)) JOIN uxmpp_local_dist_joins.reference_table USING (key))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+SELECT count(*) FROM distributed_partitioned_table JOIN uxdb_table USING(key) JOIN reference_table USING (key)
+	JOIN uxmpp_local USING(key) WHERE distributed_partitioned_table.key > 10 and distributed_partitioned_table.key = 10;
+DEBUG:  Wrapping relation "uxdb_table" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_2 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (((uxmpp_local_dist_joins.distributed_partitioned_table JOIN (SELECT uxdb_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxdb_table_1) uxdb_table USING (key)) JOIN uxmpp_local_dist_joins.reference_table USING (key)) JOIN (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_2'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local USING (key)) WHERE ((distributed_partitioned_table.key OPERATOR(ux_catalog.>) 10) AND (distributed_partitioned_table.key OPERATOR(ux_catalog.=) 10))
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- update
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM uxmpp_local;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+UPDATE
+	uxmpp_local
+SET
+	value = 'test'
+FROM
+	distributed_table
+WHERE
+	distributed_table.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "distributed_table" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.distributed_table WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE uxmpp_local_dist_joins.uxmpp_local SET value = 'test'::text FROM (SELECT distributed_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) distributed_table_1) distributed_table WHERE (distributed_table.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM uxmpp_local;
+ count
+---------------------------------------------------------------------
+     1
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+UPDATE
+	distributed_table
+SET
+	value = 'test'
+FROM
+	uxmpp_local
+WHERE
+	distributed_table.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE uxmpp_local_dist_joins.distributed_table SET value = 'test'::text FROM (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table;
+ count
+---------------------------------------------------------------------
+     1
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table_pkey;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+UPDATE
+	distributed_table_pkey
+SET
+	value = 'test'
+FROM
+	uxmpp_local
+WHERE
+	distributed_table_pkey.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE uxmpp_local_dist_joins.distributed_table_pkey SET value = 'test'::text FROM (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table_pkey.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table_pkey;
+ count
+---------------------------------------------------------------------
+     1
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table_windex;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+UPDATE
+	distributed_table_windex
+SET
+	value = 'test'
+FROM
+	uxmpp_local
+WHERE
+	distributed_table_windex.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE uxmpp_local_dist_joins.distributed_table_windex SET value = 'test'::text FROM (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table_windex.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table_windex;
+ count
+---------------------------------------------------------------------
+     1
+(1 row)
+
+ROLLBACK;
+BEGIN;
+UPDATE
+	mv1
+SET
+	value = 'test'
+FROM
+	uxmpp_local
+WHERE
+	mv1.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+ROLLBACK;
+BEGIN;
+UPDATE
+	uxmpp_local
+SET
+	value = 'test'
+FROM
+	mv1
+WHERE
+	mv1.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+ROLLBACK;
+BEGIN;
+UPDATE
+	uxmpp_local
+SET
+	value = 'test'
+FROM
+	mv2
+WHERE
+	mv2.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+ROLLBACK;
+-- DELETE operations
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM uxmpp_local;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+DELETE FROM
+	uxmpp_local
+USING
+	distributed_table
+WHERE
+	distributed_table.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "distributed_table" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.distributed_table WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: DELETE FROM uxmpp_local_dist_joins.uxmpp_local USING (SELECT distributed_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) distributed_table_1) distributed_table WHERE (distributed_table.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM uxmpp_local;
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+DELETE FROM
+	distributed_table
+USING
+	uxmpp_local
+WHERE
+	distributed_table.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: DELETE FROM uxmpp_local_dist_joins.distributed_table USING (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table;
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table_pkey;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+DELETE FROM
+	distributed_table_pkey
+USING
+	uxmpp_local
+WHERE
+	distributed_table_pkey.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: DELETE FROM uxmpp_local_dist_joins.distributed_table_pkey USING (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table_pkey.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table_pkey;
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+ROLLBACK;
+BEGIN;
+SELECT COUNT(DISTINCT value) FROM distributed_table_windex;
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+DELETE FROM
+	distributed_table_windex
+USING
+	uxmpp_local
+WHERE
+	distributed_table_windex.key = uxmpp_local.key;
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: DELETE FROM uxmpp_local_dist_joins.distributed_table_windex USING (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local WHERE (distributed_table_windex.key OPERATOR(ux_catalog.=) uxmpp_local.key)
+SELECT COUNT(DISTINCT value) FROM distributed_table_windex;
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+ROLLBACK;
+DELETE FROM
+	mv1
+USING
+	uxmpp_local
+WHERE
+	mv1.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+DELETE FROM
+	uxmpp_local
+USING
+	mv1
+WHERE
+	mv1.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+DELETE FROM
+	uxmpp_local
+USING
+	mv2
+WHERE
+	mv2.key = uxmpp_local.key;
+ERROR:  materialized views in modify queries are not supported
+SELECT count(*) FROM uxdb_table JOIN (SELECT * FROM (SELECT * FROM distributed_table LIMIT 1) d1) d2 using (key) JOIN reference_table USING(key) JOIN uxmpp_local USING (key) JOIN (SELECT * FROM uxmpp_local) c1  USING (key) WHERE d2.key > 10 AND d2.key = 10;
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, value_2 FROM uxmpp_local_dist_joins.distributed_table LIMIT 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT key, value FROM uxmpp_local_dist_joins.uxmpp_local
+DEBUG:  Wrapping relation "uxdb_table" to a subquery
+DEBUG:  generating subplan XXX_3 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_4 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (((((SELECT uxdb_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_3'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxdb_table_1) uxdb_table JOIN (SELECT d1.key, d1.value, d1.value_2 FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.value_2 FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, value_2 jsonb)) d1) d2 USING (key)) JOIN uxmpp_local_dist_joins.reference_table USING (key)) JOIN (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_4'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local USING (key)) JOIN (SELECT intermediate_result.key, intermediate_result.value FROM read_intermediate_result('XXX_2'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text)) c1 USING (key)) WHERE ((d2.key OPERATOR(ux_catalog.>) 10) AND (d2.key OPERATOR(ux_catalog.=) 10))
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT count(*) FROM uxdb_table JOIN (SELECT * FROM (SELECT * FROM distributed_table LIMIT 1) d1) d2 using (key) JOIN reference_table USING(key) JOIN uxmpp_local USING (key) JOIN (SELECT * FROM uxmpp_local) c1  USING (key) WHERE d2.key > 10 AND d2.key = 10;
+DEBUG:  push down of limit count: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, value_2 FROM uxmpp_local_dist_joins.distributed_table LIMIT 1
+DEBUG:  generating subplan XXX_2 for subquery SELECT key, value FROM uxmpp_local_dist_joins.uxmpp_local
+DEBUG:  Wrapping relation "uxdb_table" to a subquery
+DEBUG:  generating subplan XXX_3 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Wrapping relation "uxmpp_local" to a subquery
+DEBUG:  generating subplan XXX_4 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local WHERE (key OPERATOR(ux_catalog.=) 10)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (((((SELECT uxdb_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_3'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxdb_table_1) uxdb_table JOIN (SELECT d1.key, d1.value, d1.value_2 FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.value_2 FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, value_2 jsonb)) d1) d2 USING (key)) JOIN uxmpp_local_dist_joins.reference_table USING (key)) JOIN (SELECT uxmpp_local_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_4'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxmpp_local_1) uxmpp_local USING (key)) JOIN (SELECT intermediate_result.key, intermediate_result.value FROM read_intermediate_result('XXX_2'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text)) c1 USING (key)) WHERE ((d2.key OPERATOR(ux_catalog.>) 10) AND (d2.key OPERATOR(ux_catalog.=) 10))
+ count
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT
+	COUNT(*)
+FROM
+	uxdb_table p1
+JOIN
+	distributed_partitioned_table dp1
+USING (key)
+JOIN
+	distributed_table d1
+USING (key)
+JOIN
+	uxmpp_local c1
+USING (key)
+JOIN
+	uxdb_table p2
+USING (key)
+JOIN
+	reference_table r1
+USING (key)
+JOIN
+	distributed_table d2
+USING (key)
+JOIN
+	uxmpp_local c2
+USING (key);
+DEBUG:  Wrapping relation "uxdb_table" "p1" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table p1 WHERE true
+DEBUG:  Wrapping relation "uxmpp_local" "c1" to a subquery
+DEBUG:  generating subplan XXX_2 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local c1 WHERE true
+DEBUG:  Wrapping relation "uxdb_table" "p2" to a subquery
+DEBUG:  generating subplan XXX_3 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table p2 WHERE true
+DEBUG:  Wrapping relation "uxmpp_local" "c2" to a subquery
+DEBUG:  generating subplan XXX_4 for subquery SELECT key FROM uxmpp_local_dist_joins.uxmpp_local c2 WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((((((((SELECT p1_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) p1_1) p1 JOIN uxmpp_local_dist_joins.distributed_partitioned_table dp1 USING (key)) JOIN uxmpp_local_dist_joins.distributed_table d1 USING (key)) JOIN (SELECT c1_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_2'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) c1_1) c1 USING (key)) JOIN (SELECT p2_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_3'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) p2_1) p2 USING (key)) JOIN uxmpp_local_dist_joins.reference_table r1 USING (key)) JOIN uxmpp_local_dist_joins.distributed_table d2 USING (key)) JOIN (SELECT c2_1.key, NULL::text AS value FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_4'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) c2_1) c2 USING (key))
+ count
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- prefer-distributed option causes recursive planner passes the query 2 times and errors out
+-- planner recursively plans one of the distributed_table in its first pass. Then, at its second
+-- pass, it also recursively plans other distributed_table as modification at first step caused it.
+SET uxmpp.local_table_join_policy TO 'prefer-distributed';
+SELECT
+	COUNT(*)
+FROM
+	uxdb_table
+JOIN
+	distributed_table
+USING
+	(key)
+JOIN
+	(SELECT  key, NULL, NULL FROM distributed_table) foo
+USING
+	(key);
+DEBUG:  Wrapping relation "distributed_table" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.distributed_table WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((uxmpp_local_dist_joins.uxdb_table JOIN (SELECT distributed_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) distributed_table_1) distributed_table USING (key)) JOIN (SELECT distributed_table_1.key, NULL::text, NULL::text FROM uxmpp_local_dist_joins.distributed_table distributed_table_1) foo(key, "?column?", "?column?_1") USING (key))
+DEBUG:  Wrapping relation "uxdb_table" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT key FROM uxmpp_local_dist_joins.uxdb_table WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (((SELECT uxdb_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) uxdb_table_1) uxdb_table JOIN (SELECT distributed_table_1.key, NULL::text AS value, NULL::jsonb AS value_2 FROM (SELECT intermediate_result.key FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer)) distributed_table_1) distributed_table USING (key)) JOIN (SELECT distributed_table_1.key, NULL::text, NULL::text FROM uxmpp_local_dist_joins.distributed_table distributed_table_1) foo(key, "?column?", "?column?_1") USING (key))
+ERROR:  recursive complex joins are only supported when all distributed tables are co-located and joined on their distribution columns
+RESET uxmpp.local_table_join_policy;
+SET client_min_messages to ERROR;
+DROP TABLE uxmpp_local;
+SELECT master_remove_node('localhost', :master_port);
+ master_remove_node
+---------------------------------------------------------------------
+
+(1 row)
+
+\set VERBOSITY terse
+DROP SCHEMA uxmpp_local_dist_joins CASCADE;

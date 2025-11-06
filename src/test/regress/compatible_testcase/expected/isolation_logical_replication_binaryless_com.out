@@ -1,0 +1,43 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s3-acquire-advisory-lock s1-move-placement s2-insert s3-release-advisory-lock s1-select
+step s3-acquire-advisory-lock: 
+    SELECT ux_advisory_lock(44000, 55152);
+
+UX_ADVISORY_LOCK
+----------------
+                
+(1 row)
+
+step s1-move-placement: 
+ SELECT uxmpp_move_shard_placement(45076800, 'localhost', 57637, 'localhost', 57638, shard_transfer_mode:='force_logical');
+
+ERROR:  invalid input value for enum UXMPP.SHARD_TRANSFER_MODE: "force_logical"
+step s2-insert: 
+ INSERT INTO t_nonbinary (SELECT i, 'user UXDB=r/UXDB' FROM generate_series(6, 10) i);
+
+step s3-release-advisory-lock: 
+    SELECT ux_advisory_unlock(44000, 55152);
+
+UX_ADVISORY_UNLOCK
+------------------
+t                 
+(1 row)
+
+step s1-select: 
+  SELECT * FROM t_nonbinary order by id;
+
+ID|NONBINARY  
+--+-----------
+ 1|UXDB=r/UXDB
+ 2|UXDB=r/UXDB
+ 3|UXDB=r/UXDB
+ 4|UXDB=r/UXDB
+ 5|UXDB=r/UXDB
+ 6|UXDB=r/UXDB
+ 7|UXDB=r/UXDB
+ 8|UXDB=r/UXDB
+ 9|UXDB=r/UXDB
+10|UXDB=r/UXDB
+(10 rows)
+

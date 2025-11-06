@@ -1,0 +1,2461 @@
+--
+-- LOCAL_SHARD_EXECUTION_REPLICATED
+--
+-- This test file has an alternative output because of the change in the
+-- display of SQL-standard function's arguments in INSERT/SELECT in UX15.
+-- The alternative output can be deleted when we drop support for UX14
+--
+SHOW server_version \gset
+SELECT substring(:'server_version', '\d+')::int >= 15 AS server_version_ge_15;
+ SERVER_VERSION_GE_15
+---------------------------------------------------------------------
+ t
+(1 row)
+
+CREATE SCHEMA local_shard_execution_replicated;
+SET search_path TO local_shard_execution_replicated;
+SET uxmpp.shard_count TO 4;
+SET uxmpp.shard_replication_factor TO 2;
+SET uxmpp.next_shard_id TO 1500000;
+CREATE TABLE reference_table (key int PRIMARY KEY);
+SELECT create_reference_table('reference_table');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE distributed_table (key int PRIMARY KEY , value text, age bigint CHECK (age > 10));
+SELECT CREATE_DISTRIBUTED_TABLE('DISTRIBUTED_TABLE','KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE second_distributed_table (key int PRIMARY KEY , value text);
+SELECT CREATE_DISTRIBUTED_TABLE('SECOND_DISTRIBUTED_TABLE','KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- ingest some data to enable some tests with data
+INSERT INTO distributed_table VALUES (1, '1', 20);
+-- This GUC prevents to acquire the remote lock for replicated
+-- tables
+BEGIN;
+	SET LOCAL uxmpp.allow_modifications_from_workers_to_replicated_tables TO false;
+	INSERT INTO second_distributed_table VALUES (1, '1');
+	INSERT INTO reference_table VALUES (1);
+COMMIT;
+-- a simple test for
+CREATE TABLE collections_list (
+	key bigserial,
+	ser bigserial,
+	ts timestamptz,
+	collection_id integer,
+	value numeric,
+	PRIMARY KEY(key, collection_id)
+) PARTITION BY LIST (collection_id );
+SELECT CREATE_DISTRIBUTED_TABLE('COLLECTIONS_LIST', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE collections_list_0
+	PARTITION OF collections_list (key, ser, ts, collection_id, value)
+	FOR VALUES IN ( 0 );
+-- create a volatile function that returns the local node id
+CREATE OR REPLACE FUNCTION get_local_node_id_volatile()
+RETURNS INT AS $$
+DECLARE localGroupId int;
+BEGIN
+        SELECT groupid INTO localGroupId FROM ux_dist_local_group;
+  RETURN localGroupId;
+END; $$ language pluxsql VOLATILE;
+SELECT create_distributed_function('get_local_node_id_volatile()');
+NOTICE:  procedure LOCAL_SHARD_EXECUTION_REPLICATED.GET_LOCAL_NODE_ID_VOLATILE is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+-- test case for issue #3556
+CREATE TABLE accounts (id text PRIMARY KEY);
+CREATE TABLE stats (account_id text PRIMARY KEY, spent int);
+SELECT CREATE_DISTRIBUTED_TABLE('ACCOUNTS', 'ID', COLOCATE_WITH => 'NONE');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('STATS', 'ACCOUNT_ID', COLOCATE_WITH => 'ACCOUNTS');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO accounts (id) VALUES ('foo');
+INSERT INTO stats (account_id, spent) VALUES ('foo', 100);
+CREATE TABLE abcd(a int, b int, c int, d int);
+SELECT CREATE_DISTRIBUTED_TABLE('ABCD', 'B');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO abcd VALUES (1,2,3,4);
+INSERT INTO abcd VALUES (2,3,4,5);
+INSERT INTO abcd VALUES (3,4,5,6);
+ALTER TABLE abcd DROP COLUMN a;
+-- connection worker and get ready for the tests
+\c - - - :WORKER_1_PORT
+SET search_path TO local_shard_execution_replicated;
+-- test case for issue #3556
+SET uxmpp.log_intermediate_results TO TRUE;
+SET client_min_messages TO DEBUG1;
+SELECT *
+FROM
+(
+    WITH accounts_cte AS (
+        SELECT id AS account_id
+        FROM accounts
+    ),
+    joined_stats_cte_1 AS (
+        SELECT spent, account_id
+        FROM stats
+        INNER JOIN accounts_cte USING (account_id)
+    ),
+    joined_stats_cte_2 AS (
+        SELECT spent, account_id
+        FROM joined_stats_cte_1
+        INNER JOIN accounts_cte USING (account_id)
+    )
+    SELECT SUM(spent) OVER (PARTITION BY coalesce(account_id, NULL))
+    FROM accounts_cte
+    INNER JOIN joined_stats_cte_2 USING (account_id)
+) inner_query;
+DEBUG:  CTE JOINED_STATS_CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE JOINED_STATS_CTE_2 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for CTE ACCOUNTS_CTE: SELECT ID AS ACCOUNT_ID FROM LOCAL_SHARD_EXECUTION_REPLICATED.ACCOUNTS
+DEBUG:  generating subplan XXX_2 for subquery SELECT SUM(JOINED_STATS_CTE_2.SPENT) OVER (PARTITION BY COALESCE(ACCOUNTS_CTE.ACCOUNT_ID, NULL::TEXT)) AS SUM FROM ((SELECT "intermediate_result".ACCOUNT_ID FROM READ_INTERMEDIATE_RESULT('2_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ACCOUNT_ID TEXT)) ACCOUNTS_CTE JOIN (SELECT JOINED_STATS_CTE_1.SPENT, JOINED_STATS_CTE_1.ACCOUNT_ID FROM ((SELECT STATS.SPENT, STATS.ACCOUNT_ID FROM (LOCAL_SHARD_EXECUTION_REPLICATED.STATS JOIN (SELECT "intermediate_result".ACCOUNT_ID FROM READ_INTERMEDIATE_RESULT('2_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ACCOUNT_ID TEXT)) ACCOUNTS_CTE_2 USING (ACCOUNT_ID))) JOINED_STATS_CTE_1 JOIN (SELECT "intermediate_result".ACCOUNT_ID FROM READ_INTERMEDIATE_RESULT('2_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ACCOUNT_ID TEXT)) ACCOUNTS_CTE_1 USING (ACCOUNT_ID))) JOINED_STATS_CTE_2 USING (ACCOUNT_ID))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT SUM FROM (SELECT "intermediate_result".SUM FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(SUM BIGINT)) INNER_QUERY
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_1 will be sent to localhost:xxxxx
+DEBUG:  Subplan XXX_2 will be written to local file
+ SUM
+---------------------------------------------------------------------
+ 100
+(1 row)
+
+SET uxmpp.log_intermediate_results TO DEFAULT;
+SET client_min_messages TO DEFAULT;
+--- enable logging to see which tasks are executed locally
+SET uxmpp.log_local_commands TO ON;
+-- first, make sure that local execution works fine
+-- with simple queries that are not in transcation blocks
+SELECT COUNT(*) FROM distributed_table WHERE key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- multiple tasks both of which are local should NOT use local execution
+-- because local execution means executing the tasks locally, so the executor
+-- favors parallel execution even if everyting is local to node
+SELECT COUNT(*) FROM distributed_table WHERE key IN (1,6);
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- queries that hit any remote shards should NOT use local execution
+SELECT COUNT(*) FROM distributed_table WHERE key IN (1,11);
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM distributed_table;
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- modifications also follow the same rules
+INSERT INTO reference_table VALUES (1) ON CONFLICT DO NOTHING;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 AS UXMPP_TABLE_ALIAS (KEY) VALUES (1) ON CONFLICT DO NOTHING
+INSERT INTO distributed_table VALUES (1, '1', 21) ON CONFLICT DO NOTHING;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '1'::TEXT, 21) ON CONFLICT DO NOTHING
+-- local query
+DELETE FROM distributed_table WHERE key = 1 AND age = 21;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((KEY OPERATOR(UX_CATALOG.=) 1) AND (AGE OPERATOR(UX_CATALOG.=) 21))
+-- hitting multiple shards, so should be a distributed execution
+DELETE FROM distributed_table WHERE age = 21;
+-- although both shards are local, the executor choose the parallel execution
+-- over the wire because as noted above local execution is sequential
+DELETE FROM second_distributed_table WHERE key IN (1,6);
+-- similarly, any multi-shard query just follows distributed execution
+DELETE FROM second_distributed_table;
+-- load some more data for the following tests
+INSERT INTO second_distributed_table VALUES (1, '1');
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 (KEY, VALUE) VALUES (1, '1'::TEXT)
+-- INSERT .. SELECT hitting a single single (co-located) shard(s) should
+-- be executed locally
+INSERT INTO distributed_table
+SELECT
+	distributed_table.*
+FROM
+	distributed_table, second_distributed_table
+WHERE
+	distributed_table.key = 1 and distributed_table.key=second_distributed_table.key
+ON CONFLICT(key) DO UPDATE SET VALUE = '22'
+RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE, LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 SECOND_DISTRIBUTED_TABLE WHERE (((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) SECOND_DISTRIBUTED_TABLE.KEY)) AND (DISTRIBUTED_TABLE.KEY IS NOT NULL)) ON CONFLICT(KEY) DO UPDATE SET VALUE = '22'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 22    |  20
+(1 row)
+
+-- INSERT .. SELECT hitting multi-shards should go thourgh distributed execution
+INSERT INTO distributed_table
+SELECT
+	distributed_table.*
+FROM
+	distributed_table, second_distributed_table
+WHERE
+	distributed_table.key != 1 and distributed_table.key=second_distributed_table.key
+ON CONFLICT(key) DO UPDATE SET VALUE = '22'
+RETURNING *;
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+(0 rows)
+
+-- INSERT..SELECT via coordinator consists of two steps, select + COPY
+-- that's why it is disallowed to use local execution even if the SELECT
+-- can be executed locally
+INSERT INTO distributed_table SELECT * FROM distributed_table WHERE key = 1 OFFSET 0 ON CONFLICT DO NOTHING;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) OFFSET 0
+NOTICE:  executing the copy locally for colocated file with shard xxxxx
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('insert_select_XXX_1500001'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT) ON CONFLICT DO NOTHING
+INSERT INTO distributed_table SELECT 1, '1',15 FROM distributed_table WHERE key = 2 LIMIT 1 ON CONFLICT DO NOTHING;
+NOTICE:  executing the command locally: SELECT 1 AS KEY, '1'::TEXT AS VALUE, INT8(15) AS AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 2) LIMIT 1
+-- sanity check: multi-shard INSERT..SELECT pushdown goes through distributed execution
+INSERT INTO distributed_table SELECT * FROM distributed_table ON CONFLICT DO NOTHING;
+-- Ensure tuple data in explain analyze output is the same on all UX versions
+SET uxmpp.enable_binary_protocol = TRUE;
+-- EXPLAIN for local execution just works fine
+-- though going through distributed execution
+EXPLAIN (COSTS OFF) SELECT * FROM distributed_table WHERE key = 1 AND age = 20;
+                                                 QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=xxxxx dbname=REGRESSION
+         ->  Index Scan using DISTRIBUTED_TABLE_PKEY_1500001 on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+               Index Cond: (KEY = 1)
+               Filter: (AGE = 20)
+(8 rows)
+
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF)   SELECT * FROM distributed_table WHERE key = 1 AND age = 20;
+                                                             QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+   Task Count: 1
+   Tuple data received from nodes: 14 bytes
+   Tasks Shown: All
+   ->  Task
+         Tuple data received from node: 14 bytes
+         Node: host=localhost port=xxxxx dbname=REGRESSION
+         ->  Index Scan using DISTRIBUTED_TABLE_PKEY_1500001 on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE (actual rows=xxxx loops=1)
+               Index Cond: (KEY = 1)
+               Filter: (AGE = 20)
+(10 rows)
+
+EXPLAIN (ANALYZE ON, COSTS OFF, SUMMARY OFF, TIMING OFF)
+WITH r AS ( SELECT GREATEST(random(), 2) z,* FROM distributed_table)
+SELECT 1 FROM r WHERE z < 3;
+                                               QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+   ->  Distributed Subplan XXX_1
+         Intermediate Data Size: 40 bytes
+         Result destination: Write locally
+         ->  Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+               Task Count: 4
+               Tuple data received from nodes: 22 bytes
+               Tasks Shown: One of 4
+               ->  Task
+                     Tuple data received from node: 22 bytes
+                     Node: host=localhost port=xxxxx dbname=REGRESSION
+                     ->  Seq Scan on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE (actual rows=xxxx loops=1)
+   Task Count: 1
+   Tuple data received from nodes: 4 bytes
+   Tasks Shown: All
+   ->  Task
+         Tuple data received from node: 4 bytes
+         Node: host=localhost port=xxxxx dbname=REGRESSION
+         ->  Function Scan on READ_INTERMEDIATE_RESULT "intermediate_result" (actual rows=xxxx loops=1)
+               Filter: (Z < '3'::DOUBLE PRECISION)
+(20 rows)
+
+EXPLAIN (COSTS OFF) DELETE FROM distributed_table WHERE key = 1 AND age = 20;
+                                                    QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=xxxxx dbname=REGRESSION
+         ->  Delete on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+               ->  Index Scan using DISTRIBUTED_TABLE_PKEY_1500001 on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+                     Index Cond: (KEY = 1)
+                     Filter: (AGE = 20)
+(9 rows)
+
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF) DELETE FROM distributed_table WHERE key = 1 AND age = 20;
+                                                                QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive) (actual rows=xxxx loops=1)
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=xxxxx dbname=REGRESSION
+         ->  Delete on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE (actual rows=xxxx loops=1)
+               ->  Index Scan using DISTRIBUTED_TABLE_PKEY_1500001 on DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE (actual rows=xxxx loops=1)
+                     Index Cond: (KEY = 1)
+                     Filter: (AGE = 20)
+(9 rows)
+
+-- show that EXPLAIN ANALYZE deleted the row
+SELECT * FROM distributed_table WHERE key = 1 AND age = 20 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((KEY OPERATOR(UX_CATALOG.=) 1) AND (AGE OPERATOR(UX_CATALOG.=) 20)) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT * FROM second_distributed_table WHERE key = 1 ORDER BY 1,2;
+NOTICE:  executing the command locally: SELECT KEY, VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 SECOND_DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE
+ KEY | VALUE
+---------------------------------------------------------------------
+   1 | 1
+(1 row)
+
+-- Put row back for other tests
+INSERT INTO distributed_table VALUES (1, '22', 20);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 (KEY, VALUE, AGE) VALUES (1, '22'::TEXT, 20)
+SET uxmpp.enable_ddl_propagation TO OFF;
+CREATE VIEW abcd_view AS SELECT * FROM abcd;
+RESET uxmpp.enable_ddl_propagation;
+SELECT * FROM abcd firsttb join abcd second on FIRSTTB.b = second.b ORDER BY 1,2,3,4;
+ B | C | D | B | C | D
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 2 | 3 | 4
+ 3 | 4 | 5 | 3 | 4 | 5
+ 4 | 5 | 6 | 4 | 5 | 6
+(3 rows)
+
+BEGIN;
+SELECT * FROM abcd firsttb join abcd second on FIRSTTB.b = second.b ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.B, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.B, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.B, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.B, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+ B | C | D | B | C | D
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 2 | 3 | 4
+ 3 | 4 | 5 | 3 | 4 | 5
+ 4 | 5 | 6 | 4 | 5 | 6
+(3 rows)
+
+END;
+BEGIN;
+SELECT * FROM abcd_view firsttb join abcd_view second on FIRSTTB.b = second.b ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT ABCD.B, ABCD.C, ABCD.D, ABCD_1.B, ABCD_1.C, ABCD_1.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 ABCD JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 ABCD_1 ON ((ABCD.B OPERATOR(UX_CATALOG.=) ABCD_1.B))) WHERE true
+NOTICE:  executing the command locally: SELECT ABCD.B, ABCD.C, ABCD.D, ABCD_1.B, ABCD_1.C, ABCD_1.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 ABCD JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 ABCD_1 ON ((ABCD.B OPERATOR(UX_CATALOG.=) ABCD_1.B))) WHERE true
+NOTICE:  executing the command locally: SELECT ABCD.B, ABCD.C, ABCD.D, ABCD_1.B, ABCD_1.C, ABCD_1.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 ABCD JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 ABCD_1 ON ((ABCD.B OPERATOR(UX_CATALOG.=) ABCD_1.B))) WHERE true
+NOTICE:  executing the command locally: SELECT ABCD.B, ABCD.C, ABCD.D, ABCD_1.B, ABCD_1.C, ABCD_1.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 ABCD JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 ABCD_1 ON ((ABCD.B OPERATOR(UX_CATALOG.=) ABCD_1.B))) WHERE true
+ B | C | D | B | C | D
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 2 | 3 | 4
+ 3 | 4 | 5 | 3 | 4 | 5
+ 4 | 5 | 6 | 4 | 5 | 6
+(3 rows)
+
+END;
+BEGIN;
+SELECT * FROM abcd firsttb full join abcd second on FIRSTTB.b = second.b ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS B, WORKER_COLUMN_2 AS C, WORKER_COLUMN_3 AS D, WORKER_COLUMN_4 AS B, WORKER_COLUMN_5 AS C, WORKER_COLUMN_6 AS D FROM (SELECT FIRSTTB.B AS WORKER_COLUMN_1, FIRSTTB.C AS WORKER_COLUMN_2, FIRSTTB.D AS WORKER_COLUMN_3, SECOND.B AS WORKER_COLUMN_4, SECOND.C AS WORKER_COLUMN_5, SECOND.D AS WORKER_COLUMN_6 FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 FIRSTTB FULL JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B)))) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS B, WORKER_COLUMN_2 AS C, WORKER_COLUMN_3 AS D, WORKER_COLUMN_4 AS B, WORKER_COLUMN_5 AS C, WORKER_COLUMN_6 AS D FROM (SELECT FIRSTTB.B AS WORKER_COLUMN_1, FIRSTTB.C AS WORKER_COLUMN_2, FIRSTTB.D AS WORKER_COLUMN_3, SECOND.B AS WORKER_COLUMN_4, SECOND.C AS WORKER_COLUMN_5, SECOND.D AS WORKER_COLUMN_6 FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 FIRSTTB FULL JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B)))) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS B, WORKER_COLUMN_2 AS C, WORKER_COLUMN_3 AS D, WORKER_COLUMN_4 AS B, WORKER_COLUMN_5 AS C, WORKER_COLUMN_6 AS D FROM (SELECT FIRSTTB.B AS WORKER_COLUMN_1, FIRSTTB.C AS WORKER_COLUMN_2, FIRSTTB.D AS WORKER_COLUMN_3, SECOND.B AS WORKER_COLUMN_4, SECOND.C AS WORKER_COLUMN_5, SECOND.D AS WORKER_COLUMN_6 FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 FIRSTTB FULL JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B)))) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS B, WORKER_COLUMN_2 AS C, WORKER_COLUMN_3 AS D, WORKER_COLUMN_4 AS B, WORKER_COLUMN_5 AS C, WORKER_COLUMN_6 AS D FROM (SELECT FIRSTTB.B AS WORKER_COLUMN_1, FIRSTTB.C AS WORKER_COLUMN_2, FIRSTTB.D AS WORKER_COLUMN_3, SECOND.B AS WORKER_COLUMN_4, SECOND.C AS WORKER_COLUMN_5, SECOND.D AS WORKER_COLUMN_6 FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 FIRSTTB FULL JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B)))) WORKER_SUBQUERY
+ B | C | D | B | C | D
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 2 | 3 | 4
+ 3 | 4 | 5 | 3 | 4 | 5
+ 4 | 5 | 6 | 4 | 5 | 6
+(3 rows)
+
+END;
+BEGIN;
+SELECT * FROM abcd firsttb join abcd second USING(b) ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D FROM (LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) WHERE true
+ B | C | D | C | D 
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 3 | 4
+ 3 | 4 | 5 | 4 | 5
+ 4 | 5 | 6 | 5 | 6
+(3 rows)
+
+END;
+BEGIN;
+SELECT * FROM abcd firsttb join abcd second USING(b) join abcd third on FIRSTTB.b=third.b ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D, THIRD.B, THIRD.C, THIRD.D FROM ((LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500025 THIRD ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) THIRD.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D, THIRD.B, THIRD.C, THIRD.D FROM ((LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500026 THIRD ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) THIRD.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D, THIRD.B, THIRD.C, THIRD.D FROM ((LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500027 THIRD ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) THIRD.B))) WHERE true
+NOTICE:  executing the command locally: SELECT FIRSTTB.B, FIRSTTB.C, FIRSTTB.D, SECOND.C, SECOND.D, THIRD.B, THIRD.C, THIRD.D FROM ((LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 FIRSTTB JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 SECOND ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) SECOND.B))) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.ABCD_1500028 THIRD ON ((FIRSTTB.B OPERATOR(UX_CATALOG.=) THIRD.B))) WHERE true
+ B | C | D | C | D | B | C | D 
+---------------------------------------------------------------------
+ 2 | 3 | 4 | 3 | 4 | 2 | 3 | 4
+ 3 | 4 | 5 | 4 | 5 | 3 | 4 | 5
+ 4 | 5 | 6 | 5 | 6 | 4 | 5 | 6
+(3 rows)
+
+END;
+-- copy always happens via distributed execution irrespective of the
+-- shards that are accessed
+COPY reference_table FROM STDIN;
+COPY distributed_table FROM STDIN WITH CSV;
+COPY second_distributed_table FROM STDIN WITH CSV;
+-- the behaviour in transaction blocks is the following:
+	-- (a) Unless the first query is a local query, always use distributed execution.
+	-- (b) If the executor has used local execution, it has to use local execution
+	--     for the remaining of the transaction block. If that's not possible, the
+	-- 	   executor has to error out
+-- rollback should be able to rollback local execution
+BEGIN;
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 29    |  20
+(1 row)
+
+	SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 29    |  20
+(1 row)
+
+ROLLBACK;
+-- make sure that the value is rollbacked
+SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 22    |  20
+(1 row)
+
+-- rollback should be able to rollback both the local and distributed executions
+BEGIN;
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 29    |  20
+(1 row)
+
+	DELETE FROM distributed_table;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE
+	SELECT COUNT(*) FROM second_distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500006 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500007 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500008 SECOND_DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+ROLLBACK;
+-- make sure that everything is rollbacked
+SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 22    |  20
+(1 row)
+
+SELECT COUNT(*) FROM second_distributed_table;
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT * FROM second_distributed_table;
+ KEY | VALUE
+---------------------------------------------------------------------
+   1 | 1
+   6 | '6'
+(2 rows)
+
+-- very simple examples, an SELECTs should see the modifications
+-- that has done before
+BEGIN;
+	-- INSERT is executed locally
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '23' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '23'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 23    |  20
+(1 row)
+
+	-- since the INSERT is executed locally, the SELECT should also be
+	-- executed locally and see the changes
+	SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 23    |  20
+(1 row)
+
+	-- multi-shard SELECTs are now forced to use local execution on
+	-- the shards that reside on this node
+	SELECT * FROM distributed_table WHERE value = '23' ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 23    |  20
+(1 row)
+
+	-- similarly, multi-shard modifications should use local exection
+	-- on the shards that reside on this node
+	DELETE FROM distributed_table WHERE value = '23';
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+	-- make sure that the value is deleted
+	SELECT * FROM distributed_table WHERE value = '23' ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '23'::TEXT)
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+(0 rows)
+
+COMMIT;
+-- make sure that we've committed everything
+SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+(0 rows)
+
+-- if we start with a distributed execution, we should keep
+-- using that and never switch back to local execution
+BEGIN;
+	DELETE FROM distributed_table WHERE value = '11';
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '11'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '11'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '11'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.=) '11'::TEXT)
+	-- although this command could have been executed
+	-- locally, it is not going to be executed locally
+	SELECT * FROM distributed_table WHERE key = 1 ORDER BY 1,2,3;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1) ORDER BY KEY, VALUE, AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+(0 rows)
+
+	-- but we can still execute parallel queries, even if
+	-- they are utility commands
+	TRUNCATE distributed_table CASCADE;
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+	-- TRUNCATE didn't cascade into second_distributed_table
+	SELECT COUNT(*) FROM second_distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500006 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500007 SECOND_DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500008 SECOND_DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+ROLLBACK;
+-- load some data
+INSERT INTO reference_table SELECT i FROM generate_series(500, 600) i;
+NOTICE:  executing the copy locally for shard xxxxx
+-- show that complex tx blocks work fine
+BEGIN;
+	INSERT INTO reference_table VALUES (701);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (701)
+	INSERT INTO distributed_table VALUES (701, '701', 701);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 (KEY, VALUE, AGE) VALUES (701, '701'::TEXT, 701)
+	INSERT INTO second_distributed_table VALUES (701, '701');
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 (KEY, VALUE) VALUES (701, '701'::TEXT)
+	DELETE FROM reference_table WHERE key = 701;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 701)
+	SELECT COUNT(*) FROM distributed_table WHERE key = 701;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 701)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	SELECT COUNT(*) FROM second_distributed_table WHERE key = 701;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500005 SECOND_DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 701)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	-- multi-shard commands should also see the changes
+	SELECT COUNT(*) FROM distributed_table WHERE key > 700;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.>) 700)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.>) 700)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.>) 700)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.>) 700)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	-- we can still do multi-shard commands
+	DELETE FROM distributed_table;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE
+ROLLBACK;
+-- multiple queries hitting different shards can be executed locally
+BEGIN;
+	SELECT COUNT(*) FROM distributed_table WHERE key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	SELECT COUNT(*) FROM distributed_table WHERE key = 6;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	SELECT COUNT(*) FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+ROLLBACK;
+-- a local query followed by TRUNCATE command can be executed locally
+BEGIN;
+	SELECT COUNT(*) FROM distributed_table WHERE key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	TRUNCATE distributed_table CASCADE;
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+ROLLBACK;
+-- a local query is followed by an INSERT..SELECT via the coordinator
+BEGIN;
+	SELECT COUNT(*) FROM distributed_table WHERE key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	INSERT INTO distributed_table (key) SELECT i FROM generate_series(1,1) i;
+NOTICE:  executing the copy locally for shard xxxxx
+ROLLBACK;
+BEGIN;
+SET uxmpp.enable_repartition_joins TO ON;
+SET uxmpp.enable_unique_job_ids TO off;
+SELECT COUNT(*) FROM distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT COUNT(*) FROM distributed_table d1 join distributed_table d2 using(age);
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartition_64_1', '_', partition_index::text) , rows_written FROM ux_catalog.worker_partition_query_result('repartition_64_1','SELECT AGE AS "column1" FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D1 WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true,true,true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartition_64_3', '_', partition_index::text) , rows_written FROM ux_catalog.worker_partition_query_result('repartition_64_3','SELECT AGE AS "column1" FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 D1 WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true,true,true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartition_65_1', '_', partition_index::text) , rows_written FROM ux_catalog.worker_partition_query_result('repartition_65_1','SELECT AGE AS "column1" FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D2 WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true,true,true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartition_65_3', '_', partition_index::text) , rows_written FROM ux_catalog.worker_partition_query_result('repartition_65_3','SELECT AGE AS "column1" FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 D2 WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true,true,true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_1_0']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_2_0']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_3_0']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_4_0']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_1_0']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_2_0']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_3_0']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_4_0']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_1_1']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_2_1']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_3_1']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_4_1']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_1_1']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_2_1']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_3_1']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_4_1']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_1_2']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_2_2']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_3_2']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_4_2']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_1_2']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_2_2']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_3_2']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_4_2']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_1_3']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_2_3']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_3_3']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_64_4_3']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_1_3']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_2_3']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_3_3']::text[],'localhost',57637) bytes
+NOTICE:  executing the command locally: SELECT bytes FROM fetch_intermediate_results(ARRAY['repartition_65_4_3']::text[],'localhost',57638) bytes
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM (READ_INTERMEDIATE_RESULTS('{repartition_64_1_0,repartition_64_2_0,repartition_64_3_0,repartition_64_4_0}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("column1" BIGINT) JOIN READ_INTERMEDIATE_RESULTS('{repartition_65_1_0,repartition_65_2_0,repartition_65_3_0,repartition_65_4_0}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result_1"("column1" BIGINT) ON (("intermediate_result"."column1" OPERATOR(UX_CATALOG.=) "intermediate_result_1"."column1"))) WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM (READ_INTERMEDIATE_RESULTS('{repartition_64_1_1,repartition_64_2_1,repartition_64_3_1,repartition_64_4_1}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("column1" BIGINT) JOIN READ_INTERMEDIATE_RESULTS('{repartition_65_1_1,repartition_65_2_1,repartition_65_3_1,repartition_65_4_1}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result_1"("column1" BIGINT) ON (("intermediate_result"."column1" OPERATOR(UX_CATALOG.=) "intermediate_result_1"."column1"))) WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM (READ_INTERMEDIATE_RESULTS('{repartition_64_1_2,repartition_64_2_2,repartition_64_3_2,repartition_64_4_2}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("column1" BIGINT) JOIN READ_INTERMEDIATE_RESULTS('{repartition_65_1_2,repartition_65_2_2,repartition_65_3_2,repartition_65_4_2}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result_1"("column1" BIGINT) ON (("intermediate_result"."column1" OPERATOR(UX_CATALOG.=) "intermediate_result_1"."column1"))) WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM (READ_INTERMEDIATE_RESULTS('{repartition_64_1_3,repartition_64_2_3,repartition_64_3_3,repartition_64_4_3}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"("column1" BIGINT) JOIN READ_INTERMEDIATE_RESULTS('{repartition_65_1_3,repartition_65_2_3,repartition_65_3_3,repartition_65_4_3}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result_1"("column1" BIGINT) ON (("intermediate_result"."column1" OPERATOR(UX_CATALOG.=) "intermediate_result_1"."column1"))) WHERE true
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+ROLLBACK;
+-- a local query is followed by an INSERT..SELECT with re-partitioning
+BEGIN;
+	SELECT COUNT(*) FROM distributed_table WHERE key = 6;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	INSERT INTO reference_table (key) SELECT -key FROM distributed_table;
+NOTICE:  executing the command locally: SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the copy locally for shard xxxxx
+	INSERT INTO distributed_table (key) SELECT -key FROM distributed_table;
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartitioned_results_3942764291031109_from_1500001_to', '_', partition_index::text) , rows_written FROM worker_partition_query_result('repartitioned_results_3942764291031109_from_1500001_to','SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartitioned_results_3942764291031109_from_1500002_to', '_', partition_index::text) , rows_written FROM worker_partition_query_result('repartitioned_results_3942764291031109_from_1500002_to','SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartitioned_results_3942764291031109_from_1500003_to', '_', partition_index::text) , rows_written FROM worker_partition_query_result('repartitioned_results_3942764291031109_from_1500003_to','SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true) WHERE rows_written > 0
+NOTICE:  executing the command locally: SELECT partition_index, ux_catalog.concat('repartitioned_results_3942764291031109_from_1500004_to', '_', partition_index::text) , rows_written FROM worker_partition_query_result('repartitioned_results_3942764291031109_from_1500004_to','SELECT (OPERATOR(UX_CATALOG.-) KEY) AS KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true',0,'HASH','{-2147483648,-1073741824,0,1073741824}'::TEXT[],'{-1073741825,-1,1073741823,2147483647}'::TEXT[],true) WHERE rows_written > 0
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY) SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULTS('{repartitioned_results_3942306608578629_from_1500003_to_0}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 AS UXMPP_TABLE_ALIAS (KEY) SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULTS('{repartitioned_results_3942306608578629_from_1500004_to_3}'::TEXT[], 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)
+	SELECT COUNT(*) FROM distributed_table WHERE key = -6;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) '-6'::INTEGER)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+ROLLBACK;
+INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 11    |  21
+(1 row)
+
+BEGIN;
+	DELETE FROM distributed_table WHERE key = 1;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+	EXPLAIN ANALYZE DELETE FROM distributed_table WHERE key = 1;
+ERROR:  cannot execute command because a local execution has accessed a placement in the transaction
+DETAIL:  Some parallel commands cannot be executed if a previous command has already been executed locally
+HINT:  Try re-running the transaction with "SET LOCAL uxmpp.enable_local_execution TO OFF;"
+ROLLBACK;
+BEGIN;
+	INSERT INTO distributed_table VALUES (11, '111',29) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (11, '111'::TEXT, 29) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+  11 | 29    | 121
+(1 row)
+
+	-- this is already disallowed on the nodes, adding it in case we
+	-- support DDLs from the worker nodes in the future
+	ALTER TABLE distributed_table ADD COLUMN x INT;
+ERROR:  operation is not allowed on this node
+HINT:  Connect to the coordinator and run it again.
+ROLLBACK;
+BEGIN;
+	INSERT INTO distributed_table VALUES (11, '111',29) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (11, '111'::TEXT, 29) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+  11 | 29    | 121
+(1 row)
+
+	-- this is already disallowed because VACUUM cannot be executed in tx block
+	-- adding in case this is supported some day
+	VACUUM second_distributed_table;
+ERROR:  VACUUM cannot run inside a transaction block
+ROLLBACK;
+-- make sure that functions can use local execution
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE PROCEDURE only_local_execution() AS $$
+		DECLARE cnt INT;
+		BEGIN
+			INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29';
+			SELECT COUNT(*) INTO cnt FROM distributed_table WHERE key = 1;
+			DELETE FROM distributed_table WHERE key = 1;
+        END;
+$$ LANGUAGE pluxsql;
+CALL only_local_execution();
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT
+CONTEXT:  SQL statement "INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29'"
+PL/uxSQL function ONLY_LOCAL_EXECUTION() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table WHERE key = 1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION() line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "DELETE FROM distributed_table WHERE key = 1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION() line XX at SQL statement
+-- insert a row that we need in the next tests
+INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29';
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT
+-- make sure that functions can use local execution
+CREATE OR REPLACE PROCEDURE only_local_execution_with_function_evaluation() AS $$
+		DECLARE nodeId INT;
+		BEGIN
+			-- fast path router
+			SELECT get_local_node_id_volatile() INTO nodeId FROM distributed_table WHERE key = 1;
+			IF nodeId <= 0 THEN
+				RAISE NOTICE 'unexpected node id';
+			END IF;
+
+			-- regular router
+			SELECT get_local_node_id_volatile() INTO nodeId FROM distributed_table d1 JOIN distributed_table d2 USING (key) WHERE d1.key = 1;
+			IF nodeId <= 0 THEN
+				RAISE NOTICE 'unexpected node id';
+			END IF;
+		END;
+$$ LANGUAGE pluxsql;
+CALL only_local_execution_with_function_evaluation();
+NOTICE:  executing the command locally: SELECT LOCAL_SHARD_EXECUTION_REPLICATED.GET_LOCAL_NODE_ID_VOLATILE() AS GET_LOCAL_NODE_ID_VOLATILE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT get_local_node_id_volatile()             FROM distributed_table WHERE key = 1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_FUNCTION_EVALUATION() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT LOCAL_SHARD_EXECUTION_REPLICATED.GET_LOCAL_NODE_ID_VOLATILE() AS GET_LOCAL_NODE_ID_VOLATILE FROM (LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D1(KEY, VALUE, AGE) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D2(KEY, VALUE, AGE) USING (KEY)) WHERE (D1.KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT get_local_node_id_volatile()             FROM distributed_table d1 JOIN distributed_table d2 USING (key) WHERE d1.key = 1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_FUNCTION_EVALUATION() line XX at SQL statement
+CREATE OR REPLACE PROCEDURE only_local_execution_with_params(int) AS $$
+		DECLARE cnt INT;
+		BEGIN
+			INSERT INTO distributed_table VALUES ($1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29';
+			SELECT COUNT(*) INTO cnt FROM distributed_table WHERE key = $1;
+			DELETE FROM distributed_table WHERE key = $1;
+        END;
+$$ LANGUAGE pluxsql;
+CALL only_local_execution_with_params(1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT
+CONTEXT:  SQL statement "INSERT INTO distributed_table VALUES ($1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29'"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_PARAMS(INTEGER) line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table WHERE key = $1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_PARAMS(INTEGER) line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "DELETE FROM distributed_table WHERE key = $1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_PARAMS(INTEGER) line XX at SQL statement
+CREATE OR REPLACE PROCEDURE only_local_execution_with_function_evaluation_param(int) AS $$
+		DECLARE nodeId INT;
+		BEGIN
+			-- fast path router
+			SELECT get_local_node_id_volatile() INTO nodeId FROM distributed_table WHERE key = $1;
+			IF nodeId <= 0 THEN
+				RAISE NOTICE 'unexpected node id';
+			END IF;
+
+			-- regular router
+			SELECT get_local_node_id_volatile() INTO nodeId FROM distributed_table d1 JOIN distributed_table d2 USING (key) WHERE d1.key = $1;
+			IF nodeId <= 0 THEN
+				RAISE NOTICE 'unexpected node id';
+			END IF;
+		END;
+$$ LANGUAGE pluxsql;
+CALL only_local_execution_with_function_evaluation_param(1);
+NOTICE:  executing the command locally: SELECT LOCAL_SHARD_EXECUTION_REPLICATED.GET_LOCAL_NODE_ID_VOLATILE() AS GET_LOCAL_NODE_ID_VOLATILE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT get_local_node_id_volatile()             FROM distributed_table WHERE key = $1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_FUNCTION_EVALUATION_PARAM(INTEGER) line XX at SQL statement
+NOTICE:  executing the command locally: SELECT LOCAL_SHARD_EXECUTION_REPLICATED.GET_LOCAL_NODE_ID_VOLATILE() AS GET_LOCAL_NODE_ID_VOLATILE FROM (LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D1(KEY, VALUE, AGE) JOIN LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 D2(KEY, VALUE, AGE) USING (KEY)) WHERE (D1.KEY OPERATOR(UX_CATALOG.=) $1)
+CONTEXT:  SQL statement "SELECT get_local_node_id_volatile()             FROM distributed_table d1 JOIN distributed_table d2 USING (key) WHERE d1.key = $1"
+PL/uxSQL function ONLY_LOCAL_EXECUTION_WITH_FUNCTION_EVALUATION_PARAM(INTEGER) line XX at SQL statement
+CREATE OR REPLACE PROCEDURE local_execution_followed_by_dist() AS $$
+		DECLARE cnt INT;
+		BEGIN
+			INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29';
+			SELECT COUNT(*) INTO cnt FROM distributed_table WHERE key = 1;
+			DELETE FROM distributed_table;
+			SELECT COUNT(*) INTO cnt FROM distributed_table;
+        END;
+$$ LANGUAGE pluxsql;
+RESET uxmpp.enable_metadata_sync;
+CALL local_execution_followed_by_dist();
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT
+CONTEXT:  SQL statement "INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29'"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table WHERE key = 1"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+CONTEXT:  SQL statement "DELETE FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE
+CONTEXT:  SQL statement "DELETE FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE
+CONTEXT:  SQL statement "DELETE FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE
+CONTEXT:  SQL statement "DELETE FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+CONTEXT:  SQL statement "SELECT COUNT(*)          FROM distributed_table"
+PL/uxSQL function LOCAL_EXECUTION_FOLLOWED_BY_DIST() line XX at SQL statement
+-- test CTEs, including modifying CTEs
+WITH local_insert AS (INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *),
+distributed_local_mixed AS (SELECT * FROM reference_table WHERE key IN (SELECT key FROM local_insert))
+SELECT * FROM local_insert, distributed_local_mixed;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+NOTICE:  executing the command locally: SELECT KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT LOCAL_INSERT.KEY FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('99_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT))
+NOTICE:  executing the command locally: SELECT LOCAL_INSERT.KEY, LOCAL_INSERT.VALUE, LOCAL_INSERT.AGE, DISTRIBUTED_LOCAL_MIXED.KEY FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('99_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT, (SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('99_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)) DISTRIBUTED_LOCAL_MIXED
+ KEY | VALUE | AGE | KEY
+---------------------------------------------------------------------
+   1 | 11    |  21 |   1
+(1 row)
+
+-- since we start with parallel execution, we do not switch back to local execution in the
+-- latter CTEs
+WITH distributed_local_mixed AS (SELECT * FROM distributed_table),
+local_insert AS (INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '29' RETURNING *)
+SELECT * FROM local_insert, distributed_local_mixed ORDER BY 1,2,3,4,5;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '29'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS KEY, WORKER_COLUMN_2 AS VALUE, WORKER_COLUMN_3 AS AGE, WORKER_COLUMN_4 AS KEY, WORKER_COLUMN_5 AS VALUE, WORKER_COLUMN_6 AS AGE FROM (SELECT LOCAL_INSERT.KEY AS WORKER_COLUMN_1, LOCAL_INSERT.VALUE AS WORKER_COLUMN_2, LOCAL_INSERT.AGE AS WORKER_COLUMN_3, DISTRIBUTED_LOCAL_MIXED.KEY AS WORKER_COLUMN_4, DISTRIBUTED_LOCAL_MIXED.VALUE AS WORKER_COLUMN_5, DISTRIBUTED_LOCAL_MIXED.AGE AS WORKER_COLUMN_6 FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('103_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT, (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE) DISTRIBUTED_LOCAL_MIXED) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS KEY, WORKER_COLUMN_2 AS VALUE, WORKER_COLUMN_3 AS AGE, WORKER_COLUMN_4 AS KEY, WORKER_COLUMN_5 AS VALUE, WORKER_COLUMN_6 AS AGE FROM (SELECT LOCAL_INSERT.KEY AS WORKER_COLUMN_1, LOCAL_INSERT.VALUE AS WORKER_COLUMN_2, LOCAL_INSERT.AGE AS WORKER_COLUMN_3, DISTRIBUTED_LOCAL_MIXED.KEY AS WORKER_COLUMN_4, DISTRIBUTED_LOCAL_MIXED.VALUE AS WORKER_COLUMN_5, DISTRIBUTED_LOCAL_MIXED.AGE AS WORKER_COLUMN_6 FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('103_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT, (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE) DISTRIBUTED_LOCAL_MIXED) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS KEY, WORKER_COLUMN_2 AS VALUE, WORKER_COLUMN_3 AS AGE, WORKER_COLUMN_4 AS KEY, WORKER_COLUMN_5 AS VALUE, WORKER_COLUMN_6 AS AGE FROM (SELECT LOCAL_INSERT.KEY AS WORKER_COLUMN_1, LOCAL_INSERT.VALUE AS WORKER_COLUMN_2, LOCAL_INSERT.AGE AS WORKER_COLUMN_3, DISTRIBUTED_LOCAL_MIXED.KEY AS WORKER_COLUMN_4, DISTRIBUTED_LOCAL_MIXED.VALUE AS WORKER_COLUMN_5, DISTRIBUTED_LOCAL_MIXED.AGE AS WORKER_COLUMN_6 FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('103_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT, (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE) DISTRIBUTED_LOCAL_MIXED) WORKER_SUBQUERY
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS KEY, WORKER_COLUMN_2 AS VALUE, WORKER_COLUMN_3 AS AGE, WORKER_COLUMN_4 AS KEY, WORKER_COLUMN_5 AS VALUE, WORKER_COLUMN_6 AS AGE FROM (SELECT LOCAL_INSERT.KEY AS WORKER_COLUMN_1, LOCAL_INSERT.VALUE AS WORKER_COLUMN_2, LOCAL_INSERT.AGE AS WORKER_COLUMN_3, DISTRIBUTED_LOCAL_MIXED.KEY AS WORKER_COLUMN_4, DISTRIBUTED_LOCAL_MIXED.VALUE AS WORKER_COLUMN_5, DISTRIBUTED_LOCAL_MIXED.AGE AS WORKER_COLUMN_6 FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('103_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) LOCAL_INSERT, (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE) DISTRIBUTED_LOCAL_MIXED) WORKER_SUBQUERY
+ KEY | VALUE | AGE | KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 29    |  21 |   1 | 11    |  21
+(1 row)
+
+-- router CTE pushdown
+WITH all_data AS (SELECT * FROM distributed_table WHERE key = 1)
+SELECT
+	count(*)
+FROM
+	distributed_table, all_data
+WHERE
+	distributed_table.key = all_data.key AND distributed_table.key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE, (SELECT DISTRIBUTED_TABLE_1.KEY, DISTRIBUTED_TABLE_1.VALUE, DISTRIBUTED_TABLE_1.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE_1 WHERE (DISTRIBUTED_TABLE_1.KEY OPERATOR(UX_CATALOG.=) 1)) ALL_DATA WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ALL_DATA.KEY) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1))
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+INSERT INTO reference_table VALUES (2);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (2)
+INSERT INTO distributed_table VALUES (2, '29', 29);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 (KEY, VALUE, AGE) VALUES (2, '29'::TEXT, 29)
+INSERT INTO second_distributed_table VALUES (2, '29');
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500008 (KEY, VALUE) VALUES (2, '29'::TEXT)
+-- single shard that is not a local query followed by a local query
+WITH all_data AS (SELECT * FROM second_distributed_table WHERE key = 2)
+SELECT
+	distributed_table.key
+FROM
+	distributed_table, all_data
+WHERE
+	distributed_table.value = all_data.value AND distributed_table.key = 1
+ORDER BY
+	1 DESC;
+NOTICE:  executing the command locally: SELECT DISTRIBUTED_TABLE.KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE, (SELECT SECOND_DISTRIBUTED_TABLE.KEY, SECOND_DISTRIBUTED_TABLE.VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_1500008 SECOND_DISTRIBUTED_TABLE WHERE (SECOND_DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 2)) ALL_DATA WHERE ((DISTRIBUTED_TABLE.VALUE OPERATOR(UX_CATALOG.=) ALL_DATA.VALUE) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1)) ORDER BY DISTRIBUTED_TABLE.KEY DESC
+ KEY
+---------------------------------------------------------------------
+   1
+(1 row)
+
+-- multi-shard CTE is followed by a query which could be executed locally, but
+-- since the query started with a parallel query, it doesn't use local execution
+-- note that if we allow Uxdb to inline the CTE (e.g., not have the EXISTS
+-- subquery), then it'd pushdown the filters and the query becomes single-shard,
+-- locally executable query
+WITH all_data AS (SELECT * FROM distributed_table)
+SELECT
+	count(*)
+FROM
+	distributed_table, all_data
+WHERE
+	distributed_table.key = all_data.key AND distributed_table.key = 1
+	AND EXISTS (SELECT * FROM all_data);
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE, (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) ALL_DATA WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ALL_DATA.KEY) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1) AND (EXISTS (SELECT ALL_DATA_1.KEY, ALL_DATA_1.VALUE, ALL_DATA_1.AGE FROM (SELECT "intermediate_result".KEY, "intermediate_result".VALUE, "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER, VALUE TEXT, AGE BIGINT)) ALL_DATA_1)))
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- in ux12, the following CTE can be inlined, still the query becomes
+-- a subquery that needs to be recursively planned and a parallel
+-- query, so do not use local execution
+WITH all_data AS (SELECT age FROM distributed_table)
+SELECT
+	count(*)
+FROM
+	distributed_table, all_data
+WHERE
+	distributed_table.key = all_data.age AND distributed_table.key = 1;
+NOTICE:  executing the command locally: SELECT AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE, (SELECT "intermediate_result".AGE FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(AGE BIGINT)) ALL_DATA WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ALL_DATA.AGE) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1))
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- get ready for the next commands
+TRUNCATE reference_table, distributed_table, second_distributed_table;
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_xxxxx CASCADE
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.SECOND_DISTRIBUTED_TABLE_xxxxx CASCADE
+-- local execution of returning of reference tables
+INSERT INTO reference_table VALUES (1),(2),(3),(4),(5),(6) RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 AS UXMPP_TABLE_ALIAS (KEY) VALUES (1), (2), (3), (4), (5), (6) RETURNING UXMPP_TABLE_ALIAS.KEY
+ KEY
+---------------------------------------------------------------------
+   1
+   2
+   3
+   4
+   5
+   6
+(6 rows)
+
+-- local execution of multi-row INSERTs
+INSERT INTO distributed_table VALUES (1, '11',21), (5,'55',22) ON CONFLICT(key) DO UPDATE SET VALUE = (EXCLUDED.value::int + 1)::text RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'11'::TEXT,'21'::BIGINT), (5,'55'::TEXT,'22'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = (((EXCLUDED.VALUE)::INTEGER OPERATOR(UX_CATALOG.+) 1))::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 11    |  21
+   5 | 55    |  22
+(2 rows)
+
+-- distributed execution of multi-rows INSERTs, where executor
+-- is smart enough to execute local tasks via local execution
+INSERT INTO distributed_table VALUES (1, '11',21), (2,'22',22), (3,'33',33), (4,'44',44),(5,'55',55) ON CONFLICT(key) DO UPDATE SET VALUE = (EXCLUDED.value::int + 1)::text RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'11'::TEXT,'21'::BIGINT), (5,'55'::TEXT,'55'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = (((EXCLUDED.VALUE)::INTEGER OPERATOR(UX_CATALOG.+) 1))::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (3,'33'::TEXT,'33'::BIGINT), (4,'44'::TEXT,'44'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = (((EXCLUDED.VALUE)::INTEGER OPERATOR(UX_CATALOG.+) 1))::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (2,'22'::TEXT,'22'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = (((EXCLUDED.VALUE)::INTEGER OPERATOR(UX_CATALOG.+) 1))::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 12    |  21
+   2 | 22    |  22
+   3 | 33    |  33
+   4 | 44    |  44
+   5 | 56    |  22
+(5 rows)
+
+PREPARE local_prepare_no_param AS SELECT COUNT(*) FROM distributed_table WHERE key = 1;
+PREPARE local_prepare_no_param_subquery AS
+SELECT DISTINCT trim(value) FROM (
+    SELECT value FROM distributed_table
+    WHERE
+        key IN (1, 6, 500, 701)
+        AND (select 2) > random()
+        order by 1
+        limit 2
+    ) t;
+PREPARE local_prepare_param (int) AS SELECT COUNT(*) FROM distributed_table WHERE key = $1;
+PREPARE remote_prepare_param (int) AS SELECT COUNT(*) FROM distributed_table WHERE key != $1;
+BEGIN;
+	-- 8 local execution without params
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_no_param;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	-- 8 local execution without params and some subqueries
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	EXECUTE local_prepare_no_param_subquery;
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT WORKER_COLUMN_1 AS VALUE FROM (SELECT DISTRIBUTED_TABLE.VALUE AS WORKER_COLUMN_1 FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 6, 500, 701])) AND (((SELECT 2 AS "?COLUMN?"))::DOUBLE PRECISION OPERATOR(UX_CATALOG.>) RANDOM()))) WORKER_SUBQUERY ORDER BY WORKER_COLUMN_1 LIMIT '2'::BIGINT
+NOTICE:  executing the command locally: SELECT DISTINCT TRIM(BOTH FROM VALUE) AS BTRIM FROM (SELECT "intermediate_result".VALUE FROM READ_INTERMEDIATE_RESULT('121_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE TEXT)) T
+ BTRIM
+---------------------------------------------------------------------
+ 12
+(1 row)
+
+	-- 8 local executions with params
+	EXECUTE local_prepare_param(1);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_param(5);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 5)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_param(6);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	EXECUTE local_prepare_param(1);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_param(5);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 5)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	EXECUTE local_prepare_param(6);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	EXECUTE local_prepare_param(6);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	EXECUTE local_prepare_param(6);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 6)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+	-- followed by a non-local execution
+	EXECUTE remote_prepare_param(1);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 1)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 1)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 1)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 1)
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+COMMIT;
+PREPARE local_insert_prepare_no_param AS INSERT INTO distributed_table VALUES (1+0*random(), '11',21::int) ON CONFLICT(key) DO UPDATE SET VALUE = '29' || '28' RETURNING *, key + 1, value || '30', age * 15;
+PREPARE local_insert_prepare_param (int) AS INSERT INTO distributed_table VALUES ($1+0*random(), '11',21::int) ON CONFLICT(key) DO UPDATE SET VALUE = '29' || '28' RETURNING *, key + 1, value || '30', age * 15;
+BEGIN;
+	-- 8 local execution without params
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	-- 8 local executions with params
+	EXECUTE local_insert_prepare_param(1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_param(5);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   5 | 2928  |  22 |        6 | 292830   |      330
+(1 row)
+
+	EXECUTE local_insert_prepare_param(6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   6 | 11    |  21 |        7 | 1130     |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_param(1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   1 | 2928  |  21 |        2 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_param(5);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   5 | 2928  |  22 |        6 | 292830   |      330
+(1 row)
+
+	EXECUTE local_insert_prepare_param(6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   6 | 2928  |  21 |        7 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_param(6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   6 | 2928  |  21 |        7 | 292830   |      315
+(1 row)
+
+	EXECUTE local_insert_prepare_param(6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6, '11'::TEXT, '21'::BIGINT) ON CONFLICT(KEY) DO UPDATE SET VALUE = '2928'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE, (UXMPP_TABLE_ALIAS.KEY OPERATOR(UX_CATALOG.+) 1) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.VALUE OPERATOR(UX_CATALOG.||) '30'::TEXT) AS "?COLUMN?", (UXMPP_TABLE_ALIAS.AGE OPERATOR(UX_CATALOG.*) 15) AS "?COLUMN?"
+ KEY | VALUE | AGE | ?COLUMN? | ?COLUMN? | ?COLUMN?
+---------------------------------------------------------------------
+   6 | 2928  |  21 |        7 | 292830   |      315
+(1 row)
+
+	-- followed by a non-local execution
+	EXECUTE remote_prepare_param(2);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 2)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 2)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 2)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.<>) 2)
+ COUNT
+---------------------------------------------------------------------
+     5
+(1 row)
+
+COMMIT;
+PREPARE local_multi_row_insert_prepare_no_param AS
+	INSERT INTO distributed_table VALUES (1,'55', 21), (5,'15',33) ON CONFLICT (key) WHERE key > 3 and key < 4 DO UPDATE SET VALUE = '88' || EXCLUDED.value;
+PREPARE local_multi_row_insert_prepare_no_param_multi_shard AS
+	INSERT INTO distributed_table VALUES (6,'55', 21), (5,'15',33) ON CONFLICT (key) WHERE key > 3 AND key < 4 DO UPDATE SET VALUE = '88' || EXCLUDED.value;;
+PREPARE local_multi_row_insert_prepare_params(int,int) AS
+	INSERT INTO distributed_table VALUES ($1,'55', 21), ($2,'15',33) ON CONFLICT (key) WHERE key > 3 and key < 4 DO UPDATE SET VALUE = '88' || EXCLUDED.value;;
+INSERT INTO reference_table VALUES (11);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (11)
+BEGIN;
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_no_param_multi_shard;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(1,6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(1,5);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(6,5);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(5,1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'55'::TEXT,'21'::BIGINT), (1,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(5,6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(5,1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'55'::TEXT,'21'::BIGINT), (1,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(1,6);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (6,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	EXECUTE local_multi_row_insert_prepare_params(1,5);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1,'55'::TEXT,'21'::BIGINT), (5,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+	-- one task is remote
+	EXECUTE local_multi_row_insert_prepare_params(5,11);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (5,'55'::TEXT,'21'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (11,'15'::TEXT,'33'::BIGINT) ON CONFLICT(KEY) WHERE ((KEY OPERATOR(UX_CATALOG.>) 3) AND (KEY OPERATOR(UX_CATALOG.<) 4)) DO UPDATE SET VALUE = ('88'::TEXT OPERATOR(UX_CATALOG.||) EXCLUDED.VALUE)
+ROLLBACK;
+-- failures of local execution should rollback both the
+-- local execution and remote executions
+-- fail on a local execution
+BEGIN;
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '100' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '100'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 100   |  21
+(1 row)
+
+	UPDATE distributed_table SET value = '200';
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE SET VALUE = '200'::TEXT
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE SET VALUE = '200'::TEXT
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE SET VALUE = '200'::TEXT
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE SET VALUE = '200'::TEXT
+	INSERT INTO distributed_table VALUES (1, '100',21) ON CONFLICT(key) DO UPDATE SET VALUE = (1 / (100.0 - EXCLUDED.value::int))::text RETURNING *;
+ERROR:  division by zero
+CONTEXT:  while executing command on localhost:xxxxx
+ROLLBACK;
+-- we've rollbacked everything
+SELECT COUNT(*) FROM distributed_table WHERE value = '200';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- RETURNING should just work fine for reference tables
+INSERT INTO reference_table VALUES (500) RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (500) RETURNING KEY
+ KEY
+---------------------------------------------------------------------
+ 500
+(1 row)
+
+DELETE FROM reference_table WHERE key = 500 RETURNING *;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500) RETURNING KEY
+ KEY
+---------------------------------------------------------------------
+ 500
+(1 row)
+
+-- should be able to skip local execution even if in a sequential mode of execution
+BEGIN;
+	SET LOCAL uxmpp.multi_shard_modify_mode TO sequential ;
+	DELETE FROM distributed_table;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '100' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '100'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 11    |  21
+(1 row)
+
+ROLLBACK;
+-- sequential execution should just work fine after a local execution
+BEGIN;
+	SET uxmpp.multi_shard_modify_mode TO sequential ;
+	INSERT INTO distributed_table VALUES (1, '11',21) ON CONFLICT(key) DO UPDATE SET VALUE = '100' RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 AS UXMPP_TABLE_ALIAS (KEY, VALUE, AGE) VALUES (1, '11'::TEXT, 21) ON CONFLICT(KEY) DO UPDATE SET VALUE = '100'::TEXT RETURNING UXMPP_TABLE_ALIAS.KEY, UXMPP_TABLE_ALIAS.VALUE, UXMPP_TABLE_ALIAS.AGE
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+   1 | 100   |  21
+(1 row)
+
+	DELETE FROM distributed_table;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE
+ROLLBACK;
+-- load some data so that foreign keys won't complain with the next tests
+TRUNCATE reference_table CASCADE;
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_xxxxx CASCADE
+INSERT INTO reference_table SELECT i FROM generate_series(500, 600) i;
+NOTICE:  executing the copy locally for shard xxxxx
+INSERT INTO distributed_table SELECT i, i::text, i % 10 + 25 FROM generate_series(500, 600) i;
+NOTICE:  executing the copy locally for shard xxxxx
+NOTICE:  executing the copy locally for shard xxxxx
+NOTICE:  executing the copy locally for shard xxxxx
+NOTICE:  executing the copy locally for shard xxxxx
+-- show that both local, and mixed local-distributed executions
+-- calculate rows processed correctly
+BEGIN;
+	DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+	DELETE FROM distributed_table WHERE value != '123123213123213';
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.<>) '123123213123213'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.<>) '123123213123213'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.<>) '123123213123213'::TEXT)
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE (VALUE OPERATOR(UX_CATALOG.<>) '123123213123213'::TEXT)
+ROLLBACK;
+BEGIN;
+	DELETE FROM reference_table WHERE key = 500 RETURNING *;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500) RETURNING KEY
+ KEY
+---------------------------------------------------------------------
+ 500
+(1 row)
+
+	DELETE FROM reference_table;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE
+ROLLBACK;
+BEGIN;
+	DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+	SELECT COUNT(*) FROM distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+   106
+(1 row)
+
+ROLLBACK;
+BEGIN;
+	SET LOCAL client_min_messages TO INFO;
+	SELECT COUNT(*) FROM distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+   107
+(1 row)
+
+	SET LOCAL client_min_messages TO LOG;
+	DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+ROLLBACK;
+-- probably not a realistic case since views are not very
+-- well supported with MX
+SET uxmpp.enable_ddl_propagation TO OFF;
+CREATE VIEW v_local_query_execution AS
+SELECT * FROM distributed_table WHERE key = 500;
+RESET uxmpp.enable_ddl_propagation;
+SELECT * FROM v_local_query_execution;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 500)) V_LOCAL_QUERY_EXECUTION
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+ 500 | 500   |  25
+(1 row)
+
+-- similar test, but this time the view itself is a non-local
+-- query, but the query on the view is local
+SET uxmpp.enable_ddl_propagation TO OFF;
+CREATE VIEW v_local_query_execution_2 AS
+SELECT * FROM distributed_table;
+RESET uxmpp.enable_ddl_propagation;
+SELECT * FROM v_local_query_execution_2 WHERE key = 500;
+NOTICE:  executing the command locally: SELECT KEY, VALUE, AGE FROM (SELECT DISTRIBUTED_TABLE.KEY, DISTRIBUTED_TABLE.VALUE, DISTRIBUTED_TABLE.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE) V_LOCAL_QUERY_EXECUTION_2 WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+ KEY | VALUE | AGE
+---------------------------------------------------------------------
+ 500 | 500   |  25
+(1 row)
+
+-- even if we switch from remote execution -> local execution,
+-- we are able to use remote execution after rollback
+BEGIN;
+	SAVEPOINT my_savepoint;
+	SELECT COUNT(*) FROM distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+   107
+(1 row)
+
+    DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+    ROLLBACK TO SAVEPOINT my_savepoint;
+	DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+COMMIT;
+-- even if we switch from local execution -> remote execution,
+-- we are able to use local execution after rollback
+BEGIN;
+	SAVEPOINT my_savepoint;
+    DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+	SELECT COUNT(*) FROM distributed_table;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE WHERE true
+ COUNT
+---------------------------------------------------------------------
+   106
+(1 row)
+
+    ROLLBACK TO SAVEPOINT my_savepoint;
+	DELETE FROM distributed_table WHERE key = 500;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE WHERE (KEY OPERATOR(UX_CATALOG.=) 500)
+COMMIT;
+-- sanity check: local execution on partitions
+INSERT INTO collections_list (collection_id) VALUES (0) RETURNING *;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 (KEY, SER, COLLECTION_ID) VALUES ('3940649673949185'::BIGINT, '3940649673949185'::BIGINT, 0) RETURNING KEY, SER, TS, COLLECTION_ID, VALUE
+       KEY        |       SER        | TS | COLLECTION_ID | VALUE
+---------------------------------------------------------------------
+ 3940649673949185 | 3940649673949185 |    |             0 |
+(1 row)
+
+BEGIN;
+	INSERT INTO collections_list (key, collection_id) VALUES (1,0);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 (KEY, SER, COLLECTION_ID) VALUES ('1'::BIGINT, '3940649673949186'::BIGINT, 0)
+	SELECT COUNT(*) FROM collections_list_0 WHERE key = 1;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_0_1500013 COLLECTIONS_LIST_0 WHERE (KEY OPERATOR(UX_CATALOG.=) 1)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+	SELECT COUNT(*) FROM collections_list;
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500010 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500012 COLLECTIONS_LIST WHERE true
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+	SELECT * FROM collections_list ORDER BY 1,2,3,4;
+NOTICE:  executing the command locally: SELECT KEY, SER, TS, COLLECTION_ID, VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT KEY, SER, TS, COLLECTION_ID, VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500010 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT KEY, SER, TS, COLLECTION_ID, VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 COLLECTIONS_LIST WHERE true
+NOTICE:  executing the command locally: SELECT KEY, SER, TS, COLLECTION_ID, VALUE FROM LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500012 COLLECTIONS_LIST WHERE true
+       KEY        |       SER        | TS | COLLECTION_ID | VALUE
+---------------------------------------------------------------------
+                1 | 3940649673949186 |    |             0 |
+ 3940649673949185 | 3940649673949185 |    |             0 |
+(2 rows)
+
+COMMIT;
+TRUNCATE collections_list;
+-- make sure that even if local execution is used, the sequence values
+-- are generated locally
+SET uxmpp.enable_ddl_propagation TO OFF;
+ALTER SEQUENCE collections_list_key_seq NO MINVALUE NO MAXVALUE;
+RESET uxmpp.enable_ddl_propagation;
+PREPARE serial_prepared_local AS INSERT INTO collections_list (collection_id) VALUES (0) RETURNING key, ser;
+SELECT setval('collections_list_key_seq', 4);
+ SETVAL
+---------------------------------------------------------------------
+      4
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 (KEY, SER, COLLECTION_ID) VALUES ('5'::BIGINT, '3940649673949187'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+   5 | 3940649673949187
+(1 row)
+
+SELECT setval('collections_list_key_seq', 5);
+ SETVAL
+---------------------------------------------------------------------
+      5
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 (KEY, SER, COLLECTION_ID) VALUES ('6'::BIGINT, '3940649673949188'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+   6 | 3940649673949188
+(1 row)
+
+SELECT setval('collections_list_key_seq', 499);
+ SETVAL
+---------------------------------------------------------------------
+    499
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 (KEY, SER, COLLECTION_ID) VALUES ('500'::BIGINT, '3940649673949189'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+ 500 | 3940649673949189
+(1 row)
+
+SELECT setval('collections_list_key_seq', 700);
+ SETVAL
+---------------------------------------------------------------------
+    700
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 (KEY, SER, COLLECTION_ID) VALUES ('701'::BIGINT, '3940649673949190'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+ 701 | 3940649673949190
+(1 row)
+
+SELECT setval('collections_list_key_seq', 708);
+ SETVAL
+---------------------------------------------------------------------
+    708
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 (KEY, SER, COLLECTION_ID) VALUES ('709'::BIGINT, '3940649673949191'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+ 709 | 3940649673949191
+(1 row)
+
+SELECT setval('collections_list_key_seq', 709);
+ SETVAL
+---------------------------------------------------------------------
+    709
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 (KEY, SER, COLLECTION_ID) VALUES ('710'::BIGINT, '3940649673949192'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+ 710 | 3940649673949192
+(1 row)
+
+-- get ready for the next executions
+DELETE FROM collections_list WHERE key IN (5,6);
+SELECT setval('collections_list_key_seq', 4);
+ SETVAL
+---------------------------------------------------------------------
+      4
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500009 (KEY, SER, COLLECTION_ID) VALUES ('5'::BIGINT, '3940649673949193'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+   5 | 3940649673949193
+(1 row)
+
+SELECT setval('collections_list_key_seq', 5);
+ SETVAL
+---------------------------------------------------------------------
+      5
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500011 (KEY, SER, COLLECTION_ID) VALUES ('6'::BIGINT, '3940649673949194'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+   6 | 3940649673949194
+(1 row)
+
+-- and, one remote test
+SELECT setval('collections_list_key_seq', 10);
+ SETVAL
+---------------------------------------------------------------------
+     10
+(1 row)
+
+EXECUTE serial_prepared_local;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.COLLECTIONS_LIST_1500012 (KEY, SER, COLLECTION_ID) VALUES ('11'::BIGINT, '3940649673949195'::BIGINT, 0) RETURNING KEY, SER
+ KEY |       SER
+---------------------------------------------------------------------
+  11 | 3940649673949195
+(1 row)
+
+-- the final queries for the following CTEs are going to happen on the intermediate results only
+-- one of them will be executed remotely, and the other is locally
+-- UXmpp currently doesn't allow using task_assignment_policy for intermediate results
+WITH distributed_local_mixed AS (INSERT INTO reference_table VALUES (1000) RETURNING *) SELECT * FROM distributed_local_mixed;
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (1000) RETURNING KEY
+NOTICE:  executing the command locally: SELECT KEY FROM (SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('182_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)) DISTRIBUTED_LOCAL_MIXED
+ KEY
+---------------------------------------------------------------------
+ 1000
+(1 row)
+
+-- clean the table for the next tests
+SET search_path TO local_shard_execution_replicated;
+TRUNCATE distributed_table CASCADE;
+-- load some data on a remote shard
+INSERT INTO reference_table (KEY) VALUES (1), (2);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 AS UXMPP_TABLE_ALIAS (KEY) VALUES (1), (2)
+INSERT INTO distributed_table (KEY) VALUES (2);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 (KEY) VALUES (2)
+BEGIN;
+    -- local execution followed by a distributed query
+    INSERT INTO distributed_table (KEY) VALUES (1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 (KEY) VALUES (1)
+    DELETE FROM distributed_table RETURNING key;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE RETURNING KEY
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500002 DISTRIBUTED_TABLE RETURNING KEY
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500003 DISTRIBUTED_TABLE RETURNING KEY
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500004 DISTRIBUTED_TABLE RETURNING KEY
+ KEY
+---------------------------------------------------------------------
+   1
+   2
+(2 rows)
+
+COMMIT;
+-- a similar test with a reference table
+TRUNCATE reference_table CASCADE;
+NOTICE:  executing the command locally: TRUNCATE TABLE LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_xxxxx CASCADE
+-- load some data on a remote shard
+INSERT INTO reference_table (KEY) VALUES (2);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (2)
+BEGIN;
+    -- local execution followed by a distributed query
+    INSERT INTO reference_table (KEY) VALUES (1);
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 (KEY) VALUES (1)
+    DELETE FROM reference_table RETURNING key;
+NOTICE:  executing the command locally: DELETE FROM LOCAL_SHARD_EXECUTION_REPLICATED.REFERENCE_TABLE_1500000 REFERENCE_TABLE RETURNING KEY
+ KEY
+---------------------------------------------------------------------
+   1
+   2
+(2 rows)
+
+COMMIT;
+-- however complex the query, local execution can handle
+SET client_min_messages TO LOG;
+SET uxmpp.log_local_commands TO ON;
+WITH cte_1 AS
+  (SELECT *
+   FROM
+     (WITH cte_1 AS
+        (SELECT *
+         FROM distributed_table
+         WHERE key = 1) SELECT *
+      FROM cte_1) AS foo)
+SELECT COUNT(*)
+FROM cte_1
+JOIN distributed_table USING (key)
+WHERE distributed_table.key = 1
+  AND distributed_table.key IN
+    (SELECT key
+     FROM distributed_table
+     WHERE key = 1);
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM ((SELECT FOO.KEY, FOO.VALUE, FOO.AGE FROM (SELECT CTE_1_1.KEY, CTE_1_1.VALUE, CTE_1_1.AGE FROM (SELECT DISTRIBUTED_TABLE_1.KEY, DISTRIBUTED_TABLE_1.VALUE, DISTRIBUTED_TABLE_1.AGE FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE_1 WHERE (DISTRIBUTED_TABLE_1.KEY OPERATOR(UX_CATALOG.=) 1)) CTE_1_1) FOO) CTE_1 JOIN LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE(KEY, VALUE, AGE) USING (KEY)) WHERE ((DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) 1) AND (DISTRIBUTED_TABLE.KEY OPERATOR(UX_CATALOG.=) ANY (SELECT DISTRIBUTED_TABLE_1.KEY FROM LOCAL_SHARD_EXECUTION_REPLICATED.DISTRIBUTED_TABLE_1500001 DISTRIBUTED_TABLE_1 WHERE (DISTRIBUTED_TABLE_1.KEY OPERATOR(UX_CATALOG.=) 1))))
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+RESET client_min_messages;
+RESET uxmpp.log_local_commands;
+\c - - - :MASTER_PORT
+SET uxmpp.next_shard_id TO 1501000;
+-- test both local and remote execution with custom type
+SET uxmpp.shard_replication_factor TO 2;
+SET search_path TO local_shard_execution_replicated;
+CREATE TYPE invite_resp AS ENUM ('yes', 'no', 'maybe');
+CREATE TABLE event_responses (
+  event_id int,
+  user_id int,
+  response invite_resp,
+  primary key (event_id, user_id)
+);
+SELECT CREATE_DISTRIBUTED_TABLE('EVENT_RESPONSES', 'EVENT_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO event_responses VALUES (1, 1, 'yes'), (2, 2, 'yes'), (3, 3, 'no'), (4, 4, 'no');
+CREATE OR REPLACE FUNCTION REGULAR_FUNC(p invite_resp)
+RETURNS int AS $$
+DECLARE
+	q1Result INT;
+	q2Result INT;
+	q3Result INT;
+BEGIN
+SELECT COUNT(*) INTO q1Result FROM event_responses WHERE response = $1;
+SELECT COUNT(*) INTO q2Result FROM event_responses e1 LEFT JOIN event_responses e2 USING (event_id) WHERE e2.response = $1;
+SELECT COUNT(*) INTO q3Result FROM (SELECT * FROM event_responses WHERE response = $1 LIMIT 5) as foo;
+RETURN  q3Result+q2Result+q1Result;
+END;
+$$ LANGUAGE pluxsql;
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+SELECT REGULAR_FUNC('yes');
+ REGULAR_FUNC
+---------------------------------------------------------------------
+            6
+(1 row)
+
+CREATE OR REPLACE PROCEDURE regular_procedure(p invite_resp)
+AS $$
+BEGIN
+PERFORM * FROM event_responses WHERE response = $1 ORDER BY 1 DESC, 2 DESC, 3 DESC;
+PERFORM * FROM event_responses e1 LEFT JOIN event_responses e2 USING (event_id) WHERE e2.response = $1 ORDER BY 1 DESC, 2 DESC, 3 DESC, 4 DESC;
+PERFORM  * FROM (SELECT * FROM event_responses WHERE response = $1 LIMIT 5) as foo ORDER BY 1 DESC, 2 DESC, 3 DESC;
+END;
+$$ LANGUAGE pluxsql;
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+CALL regular_procedure('no');
+PREPARE multi_shard_no_dist_key(invite_resp) AS select * from event_responses where response = $1::invite_resp ORDER BY 1 DESC, 2 DESC, 3 DESC LIMIT 1;
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+PREPARE multi_shard_with_dist_key(int, invite_resp) AS select * from event_responses where event_id > $1 AND response = $2::invite_resp ORDER BY 1 DESC, 2 DESC, 3 DESC LIMIT 1;
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+EXECUTE multi_shard_with_dist_key(1, 'yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes
+(1 row)
+
+PREPARE query_pushdown_no_dist_key(invite_resp) AS select * from event_responses e1 LEFT JOIN event_responses e2 USING(event_id) where e1.response = $1::invite_resp ORDER BY 1 DESC, 2 DESC, 3 DESC, 4 DESC LIMIT 1;
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+EXECUTE query_pushdown_no_dist_key('yes');
+ EVENT_ID | USER_ID | RESPONSE | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        2 |       2 | yes      |       2 | yes
+(1 row)
+
+PREPARE insert_select_via_coord(invite_resp) AS INSERT INTO event_responses SELECT * FROM event_responses where response = $1::invite_resp LIMIT 1 ON CONFLICT (event_id, user_id) DO NOTHING ;
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+EXECUTE insert_select_via_coord('yes');
+PREPARE insert_select_pushdown(invite_resp) AS INSERT INTO event_responses SELECT * FROM event_responses where response = $1::invite_resp ON CONFLICT (event_id, user_id) DO NOTHING;
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+EXECUTE insert_select_pushdown('yes');
+PREPARE router_select_with_no_dist_key_filter(invite_resp) AS select * from event_responses where event_id = 1 AND response = $1::invite_resp ORDER BY 1 DESC, 2 DESC, 3 DESC LIMIT 1;
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+EXECUTE router_select_with_no_dist_key_filter('yes');
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+        1 |       1 | yes
+(1 row)
+
+-- rest of the tests assume the table is empty
+TRUNCATE event_responses;
+CREATE OR REPLACE PROCEDURE register_for_event(p_event_id int, p_user_id int, p_choice invite_resp)
+LANGUAGE pluxsql AS $fn$
+BEGIN
+   INSERT INTO local_shard_execution_replicated.event_responses VALUES (p_event_id, p_user_id, p_choice)
+   ON CONFLICT (event_id, user_id)
+   DO UPDATE SET response = EXCLUDED.response;
+
+   PERFORM COUNT(*) FROM local_shard_execution_replicated.event_responses WHERE event_id = p_event_id;
+
+   PERFORM COUNT(*) FROM local_shard_execution_replicated.event_responses WHERE event_id = p_event_id AND false;
+
+   UPDATE local_shard_execution_replicated.event_responses SET response = p_choice WHERE event_id = p_event_id;
+
+END;
+$fn$;
+SELECT create_distributed_function('register_for_event(int,int,invite_resp)');
+NOTICE:  procedure LOCAL_SHARD_EXECUTION_REPLICATED.REGISTER_FOR_EVENT is already distributed
+DETAIL:  UXmpp distributes procedures with CREATE [PROCEDURE|FUNCTION|AGGREGATE] commands
+ CREATE_DISTRIBUTED_FUNCTION
+---------------------------------------------------------------------
+
+(1 row)
+
+-- call 8 times to make sure it works after the 5th time(uxdb binds values after the 5th time and UXmpp 2nd time)
+-- after 6th, the local execution caches the local plans and uses it
+-- execute it both locally and remotely
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+\c - - - :WORKER_2_PORT
+SET search_path TO local_shard_execution_replicated;
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+CALL register_for_event(16, 1, 'yes');
+-- values 16, 17 and 19 hits the same
+-- shard, so we're re-using the same cached
+-- plans per statement across different distribution
+--  key values
+CALL register_for_event(17, 1, 'yes');
+CALL register_for_event(19, 1, 'yes');
+CALL register_for_event(17, 1, 'yes');
+CALL register_for_event(19, 1, 'yes');
+-- should work fine if the logs are enabled
+\set VERBOSITY terse
+SET uxmpp.log_local_commands TO ON;
+SET client_min_messages TO DEBUG2;
+CALL register_for_event(19, 1, 'yes');
+DEBUG:  stored procedure does not have co-located tables
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 AS UXMPP_TABLE_ALIAS (EVENT_ID, USER_ID, RESPONSE) VALUES (19, 1, 'yes'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP) ON CONFLICT(EVENT_ID, USER_ID) DO UPDATE SET RESPONSE = EXCLUDED.RESPONSE
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 EVENT_RESPONSES WHERE (EVENT_ID OPERATOR(UX_CATALOG.=) 19)
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM (SELECT NULL::INTEGER AS EVENT_ID, NULL::INTEGER AS USER_ID, NULL::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP AS RESPONSE WHERE false) EVENT_RESPONSES(EVENT_ID, USER_ID, RESPONSE) WHERE ((EVENT_ID OPERATOR(UX_CATALOG.=) 19) AND false)
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 EVENT_RESPONSES SET RESPONSE = 'yes'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP WHERE (EVENT_ID OPERATOR(UX_CATALOG.=) 19)
+-- should be fine even if no parameters exists in the query
+SELECT COUNT(*) FROM event_responses WHERE event_id = 16;
+DEBUG:  Distributed planning for a fast-path router query
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 EVENT_RESPONSES WHERE (EVENT_ID OPERATOR(UX_CATALOG.=) 16)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM event_responses WHERE event_id = 16;
+DEBUG:  Distributed planning for a fast-path router query
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+NOTICE:  executing the command locally: SELECT COUNT(*) AS COUNT FROM LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 EVENT_RESPONSES WHERE (EVENT_ID OPERATOR(UX_CATALOG.=) 16)
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+UPDATE event_responses SET response = 'no' WHERE event_id = 16;
+DEBUG:  Distributed planning for a fast-path router query
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+NOTICE:  executing the command locally: UPDATE LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 EVENT_RESPONSES SET RESPONSE = 'no'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP WHERE (EVENT_ID OPERATOR(UX_CATALOG.=) 16)
+INSERT INTO event_responses VALUES (16, 666, 'maybe')
+ON CONFLICT (event_id, user_id)
+DO UPDATE SET response = EXCLUDED.response RETURNING *;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 AS UXMPP_TABLE_ALIAS (EVENT_ID, USER_ID, RESPONSE) VALUES (16, 666, 'maybe'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP) ON CONFLICT(EVENT_ID, USER_ID) DO UPDATE SET RESPONSE = EXCLUDED.RESPONSE RETURNING UXMPP_TABLE_ALIAS.EVENT_ID, UXMPP_TABLE_ALIAS.USER_ID, UXMPP_TABLE_ALIAS.RESPONSE
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+       16 |     666 | maybe
+(1 row)
+
+-- multi row INSERTs hitting the same shard
+INSERT INTO event_responses VALUES (16, 666, 'maybe'), (17, 777, 'no')
+ON CONFLICT (event_id, user_id)
+DO UPDATE SET response = EXCLUDED.response RETURNING *;
+DEBUG:  Creating router plan
+NOTICE:  executing the command locally: INSERT INTO LOCAL_SHARD_EXECUTION_REPLICATED.EVENT_RESPONSES_1501001 AS UXMPP_TABLE_ALIAS (EVENT_ID, USER_ID, RESPONSE) VALUES (16,666,'maybe'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP), (17,777,'no'::LOCAL_SHARD_EXECUTION_REPLICATED.INVITE_RESP) ON CONFLICT(EVENT_ID, USER_ID) DO UPDATE SET RESPONSE = EXCLUDED.RESPONSE RETURNING UXMPP_TABLE_ALIAS.EVENT_ID, UXMPP_TABLE_ALIAS.USER_ID, UXMPP_TABLE_ALIAS.RESPONSE
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+       16 |     666 | maybe
+       17 |     777 | no
+(2 rows)
+
+-- now, similar tests with some settings changed
+SET uxmpp.enable_local_execution TO false;
+SET uxmpp.enable_fast_path_router_planner TO false;
+CALL register_for_event(19, 1, 'yes');
+DEBUG:  stored procedure does not have co-located tables
+-- should be fine even if no parameters exists in the query
+SELECT COUNT(*) FROM event_responses WHERE event_id = 16;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+SELECT COUNT(*) FROM event_responses WHERE event_id = 16;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+UPDATE event_responses SET response = 'no' WHERE event_id = 16;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+INSERT INTO event_responses VALUES (16, 666, 'maybe')
+ON CONFLICT (event_id, user_id)
+DO UPDATE SET response = EXCLUDED.response RETURNING *;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 16
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+       16 |     666 | maybe
+(1 row)
+
+-- multi row INSERTs hitting the same shard
+INSERT INTO event_responses VALUES (16, 666, 'maybe'), (17, 777, 'no')
+ON CONFLICT (event_id, user_id)
+DO UPDATE SET response = EXCLUDED.response RETURNING *;
+DEBUG:  Creating router plan
+ EVENT_ID | USER_ID | RESPONSE
+---------------------------------------------------------------------
+       16 |     666 | maybe
+       17 |     777 | no
+(2 rows)
+
+-- not allow commands over the workers when user disables
+SET uxmpp.allow_modifications_from_workers_to_replicated_tables TO false;
+INSERT INTO event_responses VALUES (16, 666, 'maybe'), (17, 777, 'no')
+ON CONFLICT (event_id, user_id)
+DO UPDATE SET response = EXCLUDED.response RETURNING *;
+ERROR:  modifications via the worker nodes are not allowed for replicated tables such as reference tables or hash distributed tables with replication factor greater than 1.
+\c - - - :MASTER_PORT
+SET client_min_messages TO ERROR;
+SET search_path TO public;
+DROP SCHEMA local_shard_execution_replicated CASCADE;

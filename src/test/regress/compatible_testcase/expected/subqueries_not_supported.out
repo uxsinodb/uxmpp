@@ -1,0 +1,115 @@
+-- ===================================================================
+-- test recursive planning functionality on failure cases
+-- ===================================================================
+CREATE SCHEMA not_supported;
+SET search_path TO not_supported, public;
+SET uxmpp.coordinator_aggregation_strategy TO 'DISABLED';
+SET client_min_messages TO DEBUG1;
+CREATE TABLE users_table_local AS SELECT * FROM users_table;
+RESET client_min_messages;
+-- we don't support subqueries with local tables when they are not leaf queries
+SELECT COUNT(user_id) FROM users_table WHERE user_id IN
+	(SELECT
+		user_id
+	 FROM
+	 	users_table_local JOIN (SELECT user_id FROM events_table_local) as foo
+	 USING (user_id)
+	 );
+ERROR:  relation "EVENTS_TABLE_LOCAL" does not exist
+SET client_min_messages TO DEBUG1;
+-- we don't support aggregate distinct if the group by is not on partition key, expect for count distinct
+-- thus baz and bar are recursively planned but not foo
+SELECT
+	*
+FROM
+(
+	SELECT avg(DISTINCT value_1), random() FROM users_table GROUP BY user_id OFFSET 3
+) as baz,
+(
+	SELECT count(DISTINCT value_1), random() FROM users_table GROUP BY value_2 OFFSET 3
+) as bar,
+(
+	SELECT avg(DISTINCT value_1), random() FROM users_table GROUP BY value_2 OFFSET 3
+) as foo;
+DEBUG:  generating subplan XXX_1 for subquery SELECT AVG(DISTINCT VALUE_1) AS AVG, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE GROUP BY USER_ID OFFSET 3
+DEBUG:  generating subplan XXX_2 for subquery SELECT COUNT(DISTINCT VALUE_1) AS COUNT, RANDOM() AS RANDOM FROM PUBLIC.USERS_TABLE GROUP BY VALUE_2 OFFSET 3
+ERROR:  cannot compute aggregate (distinct)
+DETAIL:  table partitioning is unsuitable for aggregate (distinct)
+-- we don't support array_aggs with ORDER BYs
+SELECT
+	*
+FROM
+	(
+		SELECT
+			array_agg(users_table.value_2 ORDER BY users_table.time)
+		FROM
+			users_table, (SELECT user_id FROM events_table) as evs
+		WHERE users_table.user_id = evs.user_id
+		GROUP BY users_table.value_2
+		LIMIT 5
+	) as foo;
+ERROR:  array_agg with order by is unsupported
+-- we don't support recursive subqueries when router executor is disabled
+SET uxmpp.enable_router_execution TO false;
+SELECT
+   user_id
+FROM
+    (SELECT
+    	DISTINCT users_table.user_id
+     FROM
+     	users_table, events_table
+     WHERE
+     	users_table.user_id = events_table.user_id AND
+     event_type IN (1,2,3,4)
+     ORDER BY 1 DESC LIMIT 5
+     ) as foo
+    ORDER BY 1 DESC;
+DEBUG:  push down of limit count: 5
+DEBUG:  generating subplan XXX_1 for subquery SELECT DISTINCT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4]))) ORDER BY USERS_TABLE.USER_ID DESC LIMIT 5
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT USER_ID FROM (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) FOO ORDER BY USER_ID DESC
+ERROR:  cannot handle complex subqueries when the router executor is disabled
+SET uxmpp.enable_router_execution TO true;
+-- OUTER JOINs where the outer part is recursively planned and not the other way
+-- around are supported
+SELECT
+    foo.value_2
+INTO result_table
+FROM
+    	(SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (1,2,3,4) ORDER BY users_table.value_2 LIMIT 5) as foo
+    LEFT JOIN
+    	(SELECT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.user_id AND event_type IN (5,6,7,8)) as bar
+	ON(foo.value_2 = bar.value_2);
+DEBUG:  push down of limit count: 5
+DEBUG:  generating subplan XXX_1 for subquery SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[1, 2, 3, 4]))) ORDER BY USERS_TABLE.VALUE_2 LIMIT 5
+DEBUG:  recursively planning right side of the left join since the outer side is a recurring rel
+DEBUG:  recursively planning the distributed subquery since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  generating subplan XXX_2 for subquery SELECT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.USER_ID) AND (EVENTS_TABLE.EVENT_TYPE OPERATOR(UX_CATALOG.=) ANY (ARRAY[5, 6, 7, 8])))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT FOO.VALUE_2 FROM ((SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO LEFT JOIN (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAR ON ((FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.VALUE_2)))
+SELECT COUNT(*) = 60 FROM result_table WHERE value_2 = 0;
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT COUNT(*) = 0 FROM result_table WHERE value_2 != 0;
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+DROP TABLE result_table;
+-- We do not support GROUPING SETS in subqueries
+-- This also includes ROLLUP or CUBE clauses
+SELECT * FROM (SELECT user_id, value_1 FROM users_table GROUP BY GROUPING SETS ((user_id), (value_1))) s;
+ERROR:  could not run distributed query with GROUPING SETS, CUBE, or ROLLUP
+HINT:  Consider using an equality filter on the distributed table's partition column.
+SELECT * FROM (SELECT user_id, value_1 FROM users_table GROUP BY ROLLUP (user_id, value_1)) s;
+ERROR:  could not run distributed query with GROUPING SETS, CUBE, or ROLLUP
+HINT:  Consider using an equality filter on the distributed table's partition column.
+SELECT * FROM (SELECT user_id, value_1 FROM users_table GROUP BY CUBE (user_id, value_1)) s;
+ERROR:  could not run distributed query with GROUPING SETS, CUBE, or ROLLUP
+HINT:  Consider using an equality filter on the distributed table's partition column.
+SET client_min_messages TO DEFAULT;
+DROP SCHEMA not_supported CASCADE;
+NOTICE:  drop cascades to table USERS_TABLE_LOCAL
+SET search_path TO public;

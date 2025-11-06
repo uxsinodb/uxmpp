@@ -1,0 +1,698 @@
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolpassword, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+ ROLNAME | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | ROLPASSWORD | ROLVALIDUNTIL
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolpassword, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+ ROLNAME | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | ROLPASSWORD | ROLVALIDUNTIL
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :MASTER_PORT
+CREATE ROLE create_role;
+CREATE ROLE create_role_2;
+CREATE USER create_user;
+CREATE USER create_user_2;
+CREATE GROUP create_group;
+CREATE GROUP create_group_2;
+-- show that create role fails if sysid option is given as non-int
+CREATE ROLE create_role_sysid SYSID "123";
+ERROR:  syntax error at or near ""123""
+-- show that create role accepts sysid option as int
+CREATE ROLE create_role_sysid SYSID 123;
+NOTICE:  SYSID can no longer be specified
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE ROLE create_role_with_everything superuser createdb createrole inherit login replication bypassrls connection limit 105 password 'strong_password123^' valid until '2045-05-05 00:00:00.00+00' IN ROLE create_role, create_group ROLE create_user, create_group_2 ADMIN create_role_2, create_user_2;
+CREATE ROLE create_role_with_nothing nosuperuser nocreatedb nocreaterole noinherit nologin noreplication nobypassrls connection limit 3 password 'weakpassword' valid until '2015-05-05 00:00:00.00+00';
+-- show that creating role from worker node is only allowed when create role
+-- propagation is off
+\c - - - :WORKER_1_PORT
+CREATE ROLE role_on_worker;
+ERROR:  operation is not allowed on this node
+HINT:  Connect to the coordinator and run it again.
+BEGIN;
+SET uxmpp.enable_create_role_propagation TO off;
+CREATE ROLE role_on_worker;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+ROLLBACK;
+\c - - - :MASTER_PORT
+-- edge case role names
+CREATE ROLE "CREATE_ROLE'EDGE";
+CREATE ROLE "CREATE_ROLE""EDGE";
+-- test grant role
+GRANT create_group TO create_role;
+GRANT create_group TO create_role_2 WITH ADMIN OPTION;
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, (rolpassword != '') as pass_not_empty, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+           ROLNAME           | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | PASS_NOT_EMPTY |        ROLVALIDUNTIL
+---------------------------------------------------------------------
+ CREATE_GROUP                | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_GROUP_2              | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE                 | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE"EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE'EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_2               | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_SYSID           | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_WITH_EVERYTHING | t        | t          | t             | t           | t           | t              | t            |          105 |                | Fri May 05 08:00:00 2045 CST
+ CREATE_ROLE_WITH_NOTHING    | f        | f          | f             | f           | f           | f              | f            |            3 |                | Tue May 05 08:00:00 2015 CST
+ CREATE_USER                 | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+ CREATE_USER_2               | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+(11 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+            ROLE             |           MEMBER            | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ CREATE_GROUP                | CREATE_ROLE                 | UXDB    | f
+ CREATE_GROUP                | CREATE_ROLE_2               | UXDB    | t
+ CREATE_GROUP                | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE                 | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_GROUP_2              | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_ROLE_2               | UXDB    | t
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER                 | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER_2               | UXDB    | t
+(8 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, (rolpassword != '') as pass_not_empty, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+           ROLNAME           | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | PASS_NOT_EMPTY |        ROLVALIDUNTIL
+---------------------------------------------------------------------
+ CREATE_GROUP                | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_GROUP_2              | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE                 | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE"EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE'EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_2               | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_SYSID           | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_WITH_EVERYTHING | t        | t          | t             | t           | t           | t              | t            |          105 |                | Fri May 05 08:00:00 2045 CST
+ CREATE_ROLE_WITH_NOTHING    | f        | f          | f             | f           | f           | f              | f            |            3 |                | Tue May 05 08:00:00 2015 CST
+ CREATE_USER                 | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+ CREATE_USER_2               | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+(11 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+            ROLE             |           MEMBER            | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ CREATE_GROUP                | CREATE_ROLE                 | UXDB    | f
+ CREATE_GROUP                | CREATE_ROLE_2               | UXDB    | t
+ CREATE_GROUP                | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE                 | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_GROUP_2              | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_ROLE_2               | UXDB    | t
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER                 | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER_2               | UXDB    | t
+(8 rows)
+
+\c - - - :MASTER_PORT
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, (rolpassword != '') as pass_not_empty, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+           ROLNAME           | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | PASS_NOT_EMPTY |        ROLVALIDUNTIL
+---------------------------------------------------------------------
+ CREATE_GROUP                | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_GROUP_2              | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE                 | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE"EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE'EDGE            | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE_2               | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE_SYSID           | f        | t          | f             | f           | f           | f              | f            |           -1 |                | infinity
+ CREATE_ROLE_WITH_EVERYTHING | t        | t          | t             | t           | t           | t              | t            |          105 |                | Fri May 05 08:00:00 2045 CST
+ CREATE_ROLE_WITH_NOTHING    | f        | f          | f             | f           | f           | f              | f            |            3 |                | Tue May 05 08:00:00 2015 CST
+ CREATE_USER                 | f        | t          | f             | f           | t           | f              | f            |           -1 |                | infinity
+ CREATE_USER_2               | f        | t          | f             | f           | t           | f              | f            |           -1 |                | infinity
+(11 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+            ROLE             |           MEMBER            | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ CREATE_GROUP                | CREATE_ROLE                 | UXDB    | f
+ CREATE_GROUP                | CREATE_ROLE_2               | UXDB    | t
+ CREATE_GROUP                | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE                 | CREATE_ROLE_WITH_EVERYTHING | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_GROUP_2              | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_ROLE_2               | UXDB    | t
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER                 | UXDB    | f
+ CREATE_ROLE_WITH_EVERYTHING | CREATE_USER_2               | UXDB    | t
+(8 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE create_role_with_everything;
+REVOKE create_group FROM create_role;
+REVOKE ADMIN OPTION FOR create_group FROM create_role_2;
+\c - - - :MASTER_PORT
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, (rolpassword != '') as pass_not_empty, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+         ROLNAME          | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | PASS_NOT_EMPTY |        ROLVALIDUNTIL
+---------------------------------------------------------------------
+ CREATE_GROUP             | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_GROUP_2           | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE              | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE"EDGE         | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE'EDGE         | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_2            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_SYSID        | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_WITH_NOTHING | f        | f          | f             | f           | f           | f              | f            |            3 |                | Tue May 05 08:00:00 2015 CST
+ CREATE_USER              | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+ CREATE_USER_2            | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+(10 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+     ROLE     |    MEMBER     | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ CREATE_GROUP | CREATE_ROLE_2 | UXDB    | f
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, (rolpassword != '') as pass_not_empty, rolvaliduntil FROM ux_authid WHERE rolname LIKE 'CREATE\_%' ORDER BY rolname;
+         ROLNAME          | ROLSUPER | ROLINHERIT | ROLCREATEROLE | ROLCREATEDB | ROLCANLOGIN | ROLREPLICATION | ROLBYPASSRLS | ROLCONNLIMIT | PASS_NOT_EMPTY |        ROLVALIDUNTIL
+---------------------------------------------------------------------
+ CREATE_GROUP             | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_GROUP_2           | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE              | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE"EDGE         | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE'EDGE         | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_2            | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_SYSID        | f        | t          | f             | f           | f           | f              | f            |           -1 |                |
+ CREATE_ROLE_WITH_NOTHING | f        | f          | f             | f           | f           | f              | f            |            3 |                | Tue May 05 08:00:00 2015 CST
+ CREATE_USER              | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+ CREATE_USER_2            | f        | t          | f             | f           | t           | f              | f            |           -1 |                |
+(10 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE 'CREATE\_%' ORDER BY 1, 2;
+     ROLE     |    MEMBER     | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ CREATE_GROUP | CREATE_ROLE_2 | UXDB    | f
+(1 row)
+
+\c - - - :MASTER_PORT
+-- test grants with distributed and non-distributed roles
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE ROLE dist_role_1 SUPERUSER;
+CREATE ROLE dist_role_2;
+CREATE ROLE dist_role_3;
+CREATE ROLE dist_role_4;
+SET uxmpp.enable_create_role_propagation TO OFF;
+CREATE ROLE non_dist_role_1 SUPERUSER;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE non_dist_role_2;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE non_dist_role_3;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE non_dist_role_4;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+SET uxmpp.enable_create_role_propagation TO ON;
+SET ROLE dist_role_1;
+GRANT non_dist_role_1 TO non_dist_role_2;
+SET uxmpp.enable_create_role_propagation TO OFF;
+SET ROLE non_dist_role_1;
+GRANT dist_role_1 TO dist_role_2;
+RESET ROLE;
+SET uxmpp.enable_create_role_propagation TO ON;
+GRANT dist_role_3 TO non_dist_role_3;
+GRANT non_dist_role_4 TO dist_role_4;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_%' ORDER BY 1, 2;
+      ROLE       |     MEMBER      |     GRANTOR     | ADMIN_OPTION
+---------------------------------------------------------------------
+ DIST_ROLE_1     | DIST_ROLE_2     | NON_DIST_ROLE_1 | f
+ DIST_ROLE_3     | NON_DIST_ROLE_3 | UXDB            | f
+ NON_DIST_ROLE_1 | NON_DIST_ROLE_2 | DIST_ROLE_1     | f
+ NON_DIST_ROLE_4 | DIST_ROLE_4     | UXDB            | f
+(4 rows)
+
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%DIST\_%' ORDER BY 1;
+      OBJID
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+ DIST_ROLE_3
+ DIST_ROLE_4
+ NON_DIST_ROLE_4
+(5 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_%' ORDER BY 1, 2;
+      ROLE       |   MEMBER    | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ NON_DIST_ROLE_4 | DIST_ROLE_4 | UXDB    | f
+(1 row)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST\_%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+ DIST_ROLE_3
+ DIST_ROLE_4
+ NON_DIST_ROLE_4
+(5 rows)
+
+\c - - - :WORKER_2_PORT
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_%' ORDER BY 1, 2;
+      ROLE       |   MEMBER    | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ DIST_ROLE_1     | DIST_ROLE_2 | UXDB    | f
+ NON_DIST_ROLE_4 | DIST_ROLE_4 | UXDB    | f
+(2 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST\_%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+ DIST_ROLE_3
+ DIST_ROLE_4
+ NON_DIST_ROLE_4
+(5 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE dist_role_3, non_dist_role_3, dist_role_4, non_dist_role_4;
+-- test grant with multiple mixed roles
+CREATE ROLE dist_mixed_1;
+CREATE ROLE dist_mixed_2;
+CREATE ROLE dist_mixed_3;
+CREATE ROLE dist_mixed_4;
+SET uxmpp.enable_create_role_propagation TO OFF;
+CREATE ROLE nondist_mixed_1;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE nondist_mixed_2;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1;
+    OBJID
+---------------------------------------------------------------------
+ DIST_MIXED_1
+ DIST_MIXED_2
+ DIST_MIXED_3
+ DIST_MIXED_4
+(4 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST\_MIXED%' ORDER BY 1;
+   ROLNAME
+---------------------------------------------------------------------
+ DIST_MIXED_1
+ DIST_MIXED_2
+ DIST_MIXED_3
+ DIST_MIXED_4
+(4 rows)
+
+\c - - - :MASTER_PORT
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+GRANT dist_mixed_1, dist_mixed_2, nondist_mixed_1 TO dist_mixed_3, dist_mixed_4, nondist_mixed_2;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1, 2;
+      ROLE       |     MEMBER      | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ DIST_MIXED_1    | DIST_MIXED_3    | UXDB    | f
+ DIST_MIXED_1    | DIST_MIXED_4    | UXDB    | f
+ DIST_MIXED_1    | NONDIST_MIXED_2 | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_3    | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_4    | UXDB    | f
+ DIST_MIXED_2    | NONDIST_MIXED_2 | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_3    | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_4    | UXDB    | f
+ NONDIST_MIXED_1 | NONDIST_MIXED_2 | UXDB    | f
+(9 rows)
+
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1;
+      OBJID
+---------------------------------------------------------------------
+ DIST_MIXED_1
+ DIST_MIXED_2
+ DIST_MIXED_3
+ DIST_MIXED_4
+ NONDIST_MIXED_1
+(5 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1, 2;
+      ROLE       |    MEMBER    | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ DIST_MIXED_1    | DIST_MIXED_3 | UXDB    | f
+ DIST_MIXED_1    | DIST_MIXED_4 | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_3 | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_4 | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_3 | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_4 | UXDB    | f
+(6 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST\_MIXED%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ DIST_MIXED_1
+ DIST_MIXED_2
+ DIST_MIXED_3
+ DIST_MIXED_4
+ NONDIST_MIXED_1
+(5 rows)
+
+\c - - - :WORKER_2_PORT
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%DIST\_MIXED%' ORDER BY 1, 2;
+      ROLE       |    MEMBER    | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ DIST_MIXED_1    | DIST_MIXED_3 | UXDB    | f
+ DIST_MIXED_1    | DIST_MIXED_4 | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_3 | UXDB    | f
+ DIST_MIXED_2    | DIST_MIXED_4 | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_3 | UXDB    | f
+ NONDIST_MIXED_1 | DIST_MIXED_4 | UXDB    | f
+(6 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST\_MIXED%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ DIST_MIXED_1
+ DIST_MIXED_2
+ DIST_MIXED_3
+ DIST_MIXED_4
+ NONDIST_MIXED_1
+(5 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE dist_mixed_1, dist_mixed_2, dist_mixed_3, dist_mixed_4, nondist_mixed_1, nondist_mixed_2;
+-- test drop multiple roles with non-distributed roles
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%DIST%' ORDER BY 1;
+    OBJID
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+(2 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+ NON_DIST_ROLE_1
+ NON_DIST_ROLE_2
+(4 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST%' ORDER BY 1;
+   ROLNAME
+---------------------------------------------------------------------
+ DIST_ROLE_1
+ DIST_ROLE_2
+(2 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE dist_role_1, non_dist_role_1, dist_role_2, non_dist_role_2;
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%DIST%' ORDER BY 1;
+ OBJID
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST%' ORDER BY 1;
+ ROLNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%DIST%' ORDER BY 1;
+ ROLNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :MASTER_PORT
+-- test alter part of create or alter role
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP ROLE create_role, create_role_2;
+\c - - - :WORKER_2_PORT
+SELECT rolname, rolcanlogin FROM ux_authid WHERE rolname = 'CREATE_ROLE' OR rolname = 'CREATE_ROLE_2' ORDER BY rolname;
+    ROLNAME    | ROLCANLOGIN
+---------------------------------------------------------------------
+ CREATE_ROLE   | f
+ CREATE_ROLE_2 | f
+(2 rows)
+
+\c - - - :MASTER_PORT
+CREATE ROLE create_role LOGIN;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+CREATE ROLE create_role_2 LOGIN;
+\c - - - :WORKER_2_PORT
+SELECT rolname, rolcanlogin FROM ux_authid WHERE rolname = 'CREATE_ROLE' OR rolname = 'CREATE_ROLE_2' ORDER BY rolname;
+    ROLNAME    | ROLCANLOGIN
+---------------------------------------------------------------------
+ CREATE_ROLE   | t
+ CREATE_ROLE_2 | t
+(2 rows)
+
+\c - - - :MASTER_PORT
+-- test cascading grants
+SET uxmpp.enable_create_role_propagation TO OFF;
+CREATE ROLE nondist_cascade_1;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE nondist_cascade_2;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+CREATE ROLE nondist_cascade_3;
+NOTICE:  not propagating CREATE ROLE/USER commands to worker nodes
+HINT:  Connect to worker nodes directly to manually create all necessary users and roles.
+SET uxmpp.enable_create_role_propagation TO ON;
+CREATE ROLE dist_cascade;
+GRANT nondist_cascade_1 TO nondist_cascade_2;
+GRANT nondist_cascade_2 TO nondist_cascade_3;
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%CASCADE%' ORDER BY 1;
+    OBJID
+---------------------------------------------------------------------
+ DIST_CASCADE
+(1 row)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%CASCADE%' ORDER BY 1, 2;
+       ROLE        |      MEMBER       | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ NONDIST_CASCADE_1 | NONDIST_CASCADE_2 | UXDB    | f
+ NONDIST_CASCADE_2 | NONDIST_CASCADE_3 | UXDB    | f
+(2 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%CASCADE%' ORDER BY 1;
+   ROLNAME
+---------------------------------------------------------------------
+ DIST_CASCADE
+(1 row)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%CASCADE%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :MASTER_PORT
+SELECT master_remove_node('localhost', :WORKER_2_PORT);
+ MASTER_REMOVE_NODE
+---------------------------------------------------------------------
+
+(1 row)
+
+GRANT nondist_cascade_3 TO dist_cascade;
+SELECT 1 FROM master_add_node('localhost', :WORKER_2_PORT);
+ ?COLUMN?
+---------------------------------------------------------------------
+        1
+(1 row)
+
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%CASCADE%' ORDER BY 1;
+       OBJID
+---------------------------------------------------------------------
+ NONDIST_CASCADE_1
+ NONDIST_CASCADE_2
+ NONDIST_CASCADE_3
+ DIST_CASCADE
+(4 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%CASCADE%' ORDER BY 1, 2;
+       ROLE        |      MEMBER       | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ NONDIST_CASCADE_1 | NONDIST_CASCADE_2 | UXDB    | f
+ NONDIST_CASCADE_2 | NONDIST_CASCADE_3 | UXDB    | f
+ NONDIST_CASCADE_3 | DIST_CASCADE      | UXDB    | f
+(3 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%CASCADE%' ORDER BY 1;
+      ROLNAME
+---------------------------------------------------------------------
+ DIST_CASCADE
+ NONDIST_CASCADE_1
+ NONDIST_CASCADE_2
+ NONDIST_CASCADE_3
+(4 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%CASCADE%' ORDER BY 1, 2;
+       ROLE        |      MEMBER       | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ NONDIST_CASCADE_1 | NONDIST_CASCADE_2 | UXDB    | f
+ NONDIST_CASCADE_2 | NONDIST_CASCADE_3 | UXDB    | f
+ NONDIST_CASCADE_3 | DIST_CASCADE      | UXDB    | f
+(3 rows)
+
+\c - - - :WORKER_2_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%CASCADE%' ORDER BY 1;
+      ROLNAME
+---------------------------------------------------------------------
+ DIST_CASCADE
+ NONDIST_CASCADE_1
+ NONDIST_CASCADE_2
+ NONDIST_CASCADE_3
+(4 rows)
+
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%CASCADE%' ORDER BY 1, 2;
+       ROLE        |      MEMBER       | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+ NONDIST_CASCADE_1 | NONDIST_CASCADE_2 | UXDB    | f
+ NONDIST_CASCADE_2 | NONDIST_CASCADE_3 | UXDB    | f
+ NONDIST_CASCADE_3 | DIST_CASCADE      | UXDB    | f
+(3 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE create_role, create_role_2, create_group, create_group_2, create_user, create_user_2, create_role_with_nothing, create_role_sysid, "CREATE_ROLE'EDGE", "CREATE_ROLE""EDGE";
+-- test grant non-existing roles
+CREATE ROLE existing_role_1;
+CREATE ROLE existing_role_2;
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%EXISTING%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+GRANT existing_role_1, nonexisting_role_1 TO existing_role_2, nonexisting_role_2;
+ERROR:  role "NONEXISTING_ROLE_2" does not exist
+SELECT roleid::regrole::text AS role, member::regrole::text, grantor::regrole::text, admin_option FROM ux_auth_members WHERE roleid::regrole::text LIKE '%EXISTING%' ORDER BY 1, 2;
+ ROLE | MEMBER | GRANTOR | ADMIN_OPTION
+---------------------------------------------------------------------
+(0 rows)
+
+-- test drop non-existing roles
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%EXISTING%' ORDER BY 1;
+      OBJID
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE existing_role_1, existing_role_2, nonexisting_role_1, nonexisting_role_2;
+ERROR:  role "NONEXISTING_ROLE_1" does not exist
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%EXISTING%' ORDER BY 1;
+      OBJID
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+     ROLNAME
+---------------------------------------------------------------------
+ EXISTING_ROLE_1
+ EXISTING_ROLE_2
+(2 rows)
+
+\c - - - :MASTER_PORT
+DROP ROLE IF EXISTS existing_role_1, existing_role_2, nonexisting_role_1, nonexisting_role_2;
+NOTICE:  role "NONEXISTING_ROLE_1" does not exist, skipping
+NOTICE:  role "NONEXISTING_ROLE_2" does not exist, skipping
+SELECT objid::regrole FROM ux_catalog.ux_dist_object WHERE classid='UX_AUTHID'::regclass::oid AND objid::regrole::text LIKE '%EXISTING%' ORDER BY 1;
+ OBJID
+---------------------------------------------------------------------
+(0 rows)
+
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+ ROLNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :WORKER_1_PORT
+SELECT rolname FROM ux_authid WHERE rolname LIKE '%EXISTING%' ORDER BY 1;
+ ROLNAME
+---------------------------------------------------------------------
+(0 rows)
+
+\c - - - :MASTER_PORT

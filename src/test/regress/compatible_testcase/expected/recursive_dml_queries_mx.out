@@ -1,0 +1,174 @@
+CREATE SCHEMA recursive_dml_queries_mx;
+SET search_path TO recursive_dml_queries_mx, public;
+SET uxmpp.shard_replication_factor TO 1;
+CREATE TABLE recursive_dml_queries_mx.distributed_table (tenant_id text, dept int, info jsonb);
+SELECT CREATE_DISTRIBUTED_TABLE('DISTRIBUTED_TABLE', 'TENANT_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE recursive_dml_queries_mx.second_distributed_table (tenant_id text, dept int, info jsonb);
+SELECT CREATE_DISTRIBUTED_TABLE('SECOND_DISTRIBUTED_TABLE', 'TENANT_ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE recursive_dml_queries_mx.reference_table (id text, name text);
+SELECT CREATE_REFERENCE_TABLE('REFERENCE_TABLE');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO distributed_table SELECT i::text, i % 10, row_to_json(row(i, i*i)) FROM generate_series (0, 100) i;
+INSERT INTO second_distributed_table SELECT i::text, i % 10, row_to_json(row(i, i*i)) FROM generate_series (0, 100) i;
+INSERT INTO reference_table SELECT i::text, 'user_' || i FROM generate_series (0, 100) i;
+SET client_min_messages TO DEBUG1;
+-- the subquery foo is recursively planned
+UPDATE
+	reference_table
+SET
+	name = 'new_' || name
+FROM
+(
+	SELECT
+		avg(second_distributed_table.tenant_id::int) as avg_tenant_id
+	FROM
+		second_distributed_table
+) as foo
+WHERE
+	foo.avg_tenant_id::int::text = reference_table.id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT AVG((TENANT_ID)::INTEGER) AS AVG_TENANT_ID FROM RECURSIVE_DML_QUERIES_MX.SECOND_DISTRIBUTED_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE RECURSIVE_DML_QUERIES_MX.REFERENCE_TABLE SET NAME = ('new_'::TEXT OPERATOR(UX_CATALOG.||) REFERENCE_TABLE.NAME) FROM (SELECT "intermediate_result".AVG_TENANT_ID FROM READ_INTERMEDIATE_RESULT('4_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(AVG_TENANT_ID NUMERIC)) FOO WHERE (((FOO.AVG_TENANT_ID)::INTEGER)::TEXT OPERATOR(UX_CATALOG.=) REFERENCE_TABLE.ID)
+-- the subquery foo is recursively planned
+-- but note that the subquery foo itself is pushdownable
+UPDATE
+	second_distributed_table
+SET
+	dept = foo.max_dept * 2
+FROM
+(
+	SELECT DISTINCT ON (tenant_id) tenant_id, max(dept) as max_dept FROM
+	(
+		SELECT
+			second_distributed_table.dept, second_distributed_table.tenant_id
+		FROM
+			second_distributed_table, distributed_table
+		WHERE
+			distributed_table.tenant_id = second_distributed_table.tenant_id
+	) foo_inner
+	GROUP BY
+		tenant_id
+	ORDER BY 1 DESC
+) as foo
+WHERE
+	foo.tenant_id != second_distributed_table.tenant_id
+	AND second_distributed_table.dept IN (2);
+DEBUG:  generating subplan XXX_1 for subquery SELECT DISTINCT ON (TENANT_ID) TENANT_ID, MAX(DEPT) AS MAX_DEPT FROM (SELECT SECOND_DISTRIBUTED_TABLE.DEPT, SECOND_DISTRIBUTED_TABLE.TENANT_ID FROM RECURSIVE_DML_QUERIES_MX.SECOND_DISTRIBUTED_TABLE, RECURSIVE_DML_QUERIES_MX.DISTRIBUTED_TABLE WHERE (DISTRIBUTED_TABLE.TENANT_ID OPERATOR(UX_CATALOG.=) SECOND_DISTRIBUTED_TABLE.TENANT_ID)) FOO_INNER GROUP BY TENANT_ID ORDER BY TENANT_ID DESC
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE RECURSIVE_DML_QUERIES_MX.SECOND_DISTRIBUTED_TABLE SET DEPT = (FOO.MAX_DEPT OPERATOR(UX_CATALOG.*) 2) FROM (SELECT "intermediate_result".TENANT_ID, "intermediate_result".MAX_DEPT FROM READ_INTERMEDIATE_RESULT('6_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(TENANT_ID TEXT, MAX_DEPT INTEGER)) FOO WHERE ((FOO.TENANT_ID OPERATOR(UX_CATALOG.<>) SECOND_DISTRIBUTED_TABLE.TENANT_ID) AND (SECOND_DISTRIBUTED_TABLE.DEPT OPERATOR(UX_CATALOG.=) 2))
+-- run some queries from worker nodes
+\c - - - :WORKER_1_PORT
+SET search_path TO recursive_dml_queries_mx, public;
+-- the subquery foo is recursively planned
+-- and foo itself is a non colocated subquery and recursively planned
+UPDATE
+	second_distributed_table
+SET
+	dept = foo.tenant_id::int / 4
+FROM
+(
+	SELECT DISTINCT foo_inner_1.tenant_id FROM
+	(
+		SELECT
+			second_distributed_table.dept, second_distributed_table.tenant_id
+		FROM
+			second_distributed_table, distributed_table
+		WHERE
+			distributed_table.tenant_id = second_distributed_table.tenant_id
+		AND
+			second_distributed_table.dept IN (3,4)
+	) foo_inner_1,
+	(
+		SELECT
+			second_distributed_table.tenant_id
+		FROM
+			second_distributed_table, distributed_table
+		WHERE
+			distributed_table.tenant_id = second_distributed_table.tenant_id
+		AND
+			second_distributed_table.dept IN (4,5)
+	)foo_inner_2
+	WHERE foo_inner_1.tenant_id != foo_inner_2.tenant_id
+) as foo
+WHERE
+	foo.tenant_id != second_distributed_table.tenant_id
+	AND second_distributed_table.dept IN (3);
+-- use the second worker
+\c - - - :WORKER_2_PORT
+SET search_path TO recursive_dml_queries_mx, public;
+CREATE TABLE recursive_dml_queries_mx.local_table (id text, name text);
+INSERT INTO local_table SELECT i::text, 'user_' || i FROM generate_series (0, 100) i;
+SET uxmpp.enable_ddl_propagation TO OFF;
+CREATE VIEW tenant_ids AS
+	SELECT
+		tenant_id, name
+	FROM
+		distributed_table, reference_table
+	WHERE
+		distributed_table.dept::text = reference_table.id
+	ORDER BY 2 DESC, 1 DESC;
+RESET uxmpp.enable_ddl_propagation;
+-- we currently do not allow local tables in modification queries
+UPDATE
+	distributed_table
+SET
+	dept = avg_tenant_id::int
+FROM
+(
+	SELECT
+		avg(local_table.id::int) as avg_tenant_id
+	FROM
+		local_table
+) as foo
+WHERE
+	foo.avg_tenant_id::int::text = distributed_table.tenant_id
+RETURNING
+	distributed_table.*;
+ TENANT_ID | DEPT |          INFO
+---------------------------------------------------------------------
+ 50        |   50 | {"F1": 50, "F2": 2500}
+(1 row)
+
+-- we currently do not allow views in modification queries
+UPDATE
+	distributed_table
+SET
+	dept = avg_tenant_id::int
+FROM
+(
+	SELECT
+		avg(tenant_id::int) as avg_tenant_id
+	FROM
+		tenant_ids
+) as foo
+WHERE
+	foo.avg_tenant_id::int::text = distributed_table.tenant_id
+RETURNING
+	distributed_table.*;
+ TENANT_ID | DEPT |          INFO
+---------------------------------------------------------------------
+ 50        |   50 | {"F1": 50, "F2": 2500}
+(1 row)
+
+DROP TABLE local_table;
+\c - - - :MASTER_PORT
+SET search_path TO recursive_dml_queries_mx, public;
+RESET client_min_messages;
+DROP SCHEMA recursive_dml_queries_mx CASCADE;
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to table DISTRIBUTED_TABLE
+drop cascades to table SECOND_DISTRIBUTED_TABLE
+drop cascades to table REFERENCE_TABLE
+RESET uxmpp.shard_replication_factor;

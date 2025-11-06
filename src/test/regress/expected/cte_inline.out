@@ -1,0 +1,694 @@
+--
+-- CTE_INLINE
+--
+-- This test file has an alternative output because of the change in the
+-- display of SQL-standard function's arguments in INSERT/SELECT in UX15.
+-- The alternative output can be deleted when we drop support for UX14
+--
+SHOW server_version \gset
+SELECT substring(:'server_version', '\d+')::int >= 15 AS server_version_ge_15;
+ server_version_ge_15
+---------------------------------------------------------------------
+ t
+(1 row)
+
+CREATE SCHEMA cte_inline;
+SET search_path TO cte_inline;
+SET uxmpp.next_shard_id TO 1960000;
+CREATE TABLE test_table (key int, value text, other_value jsonb);
+SELECT create_distributed_table ('test_table', 'key');
+ create_distributed_table
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO test_table SELECT i % 10, 'test' || i, row_to_json(row(i, i*18, 'test' || i)) FROM generate_series (0, 100) i;
+SET client_min_messages TO DEBUG;
+-- UXmpp should not inline this CTE because otherwise it cannot
+-- plan the query
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	*
+FROM
+	test_table LEFT JOIN cte_1 USING (value)
+ORDER BY 1 DESC LIMIT 3;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT test_table.value, test_table.key, test_table.other_value, cte_1.key, cte_1.other_value FROM (cte_inline.test_table LEFT JOIN (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) cte_1 USING (value)) ORDER BY test_table.value DESC LIMIT 3
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 3
+ value  | key |              other_value               | key |              other_value
+---------------------------------------------------------------------
+ test99 |   9 | {"f1": 99, "f2": 1782, "f3": "test99"} |   9 | {"f1": 99, "f2": 1782, "f3": "test99"}
+ test98 |   8 | {"f1": 98, "f2": 1764, "f3": "test98"} |   8 | {"f1": 98, "f2": 1764, "f3": "test98"}
+ test97 |   7 | {"f1": 97, "f2": 1746, "f3": "test97"} |   7 | {"f1": 97, "f2": 1746, "f3": "test97"}
+(3 rows)
+
+-- Should still not be inlined even if NOT MATERIALIZED is passed
+WITH cte_1 AS NOT MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	*
+FROM
+	test_table LEFT JOIN cte_1 USING (value)
+ORDER BY 2 DESC LIMIT 1;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT test_table.value, test_table.key, test_table.other_value, cte_1.key, cte_1.other_value FROM (cte_inline.test_table LEFT JOIN (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) cte_1 USING (value)) ORDER BY test_table.key DESC LIMIT 1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+ value | key |             other_value             | key |             other_value
+---------------------------------------------------------------------
+ test9 |   9 | {"f1": 9, "f2": 162, "f3": "test9"} |   9 | {"f1": 9, "f2": 162, "f3": "test9"}
+(1 row)
+
+-- the cte can be inlined because the unsupported
+-- part of the query (subquery in WHERE clause)
+-- doesn't access the cte
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1
+WHERE
+	key IN (
+			SELECT
+				(SELECT 1)
+			FROM
+				test_table WHERE key = 1
+			);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+DEBUG:  generating subplan XXX_1 for subquery SELECT (SELECT 1) FROM cte_inline.test_table WHERE (key OPERATOR(ux_catalog.=) 1)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1 WHERE (key OPERATOR(ux_catalog.=) ANY (SELECT intermediate_result."?column?" FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result("?column?" integer)))
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- a similar query as the above, and this time the planning
+-- fails, but it fails because the subquery in WHERE clause
+-- cannot be planned by UXmpp
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1
+WHERE
+	key IN (
+			SELECT
+				key
+			FROM
+				test_table
+  			 	FOR UPDATE
+			);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  SELECT FOR UPDATE with table replication factor > 1 not supported for non-reference tables.
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_1: SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  SELECT FOR UPDATE with table replication factor > 1 not supported for non-reference tables.
+ERROR:  could not run distributed query with FOR UPDATE/SHARE commands
+HINT:  Consider using an equality filter on the distributed table's partition column.
+-- UXmpp does the inlining, the planning fails
+-- and retries without inlining, which works
+-- fine later via recursive planning
+WITH cte_1 AS
+  (SELECT *
+   FROM test_table)
+SELECT *, (SELECT 1)
+FROM
+  (SELECT *
+   FROM cte_1) AS foo
+ORDER BY 2 DESC LIMIT 1;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 1
+ key | value  |              other_value               | ?column?
+---------------------------------------------------------------------
+   9 | test99 | {"f1": 99, "f2": 1782, "f3": "test99"} |        1
+(1 row)
+
+-- a little more complicated query tree
+-- UXmpp does the inlining, the planning fails
+-- and retries without inlining, which works
+WITH top_cte AS
+  (SELECT *
+   FROM test_table)
+SELECT count(*)
+FROM top_cte,
+  (WITH cte_1 AS
+     (SELECT *
+      FROM test_table) SELECT *, (SELECT 1)
+   FROM
+     (SELECT *
+      FROM cte_1) AS foo) AS bar;
+DEBUG:  CTE top_cte is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value, (SELECT 1) FROM (SELECT cte_1.key, cte_1.value, cte_1.other_value FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1) foo
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) top_cte, (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value, intermediate_result."?column?" FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb, "?column?" integer)) bar(key, value, other_value, "?column?")
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+ 10201
+(1 row)
+
+-- CTE is used inside a subquery in WHERE clause
+-- the query wouldn't work by inlining, so UXmpp
+-- retries again via recursive planning, which
+-- works fine
+WITH cte_1 AS
+  (SELECT *
+   FROM test_table)
+SELECT count(*)
+FROM test_table
+WHERE KEY IN
+    (SELECT (SELECT 1)
+     FROM
+       (SELECT *,
+               random()
+        FROM
+          (SELECT *
+           FROM cte_1) AS foo) AS bar);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT (SELECT 1) FROM (SELECT foo.key, foo.value, foo.other_value, random() AS random FROM (SELECT cte_1.key, cte_1.value, cte_1.other_value FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1) foo) bar
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM cte_inline.test_table WHERE (key OPERATOR(ux_catalog.=) ANY (SELECT intermediate_result."?column?" FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result("?column?" integer)))
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- cte_1 is used inside another CTE, but still
+-- doesn't work when inlined because it is finally
+-- used in an unsupported query
+-- but still works fine because recursive planning
+-- kicks in
+WITH cte_1 AS
+  (SELECT *
+   FROM test_table)
+SELECT (SELECT 1) AS KEY  FROM (
+  WITH cte_2 AS (SELECT *, random()
+     FROM (SELECT *,random() FROM cte_1) as foo)
+SELECT *, random() FROM cte_2) as bar ORDER BY 1 DESC LIMIT 3;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_2: SELECT key, value, other_value, random, random() AS random FROM (SELECT cte_1.key, cte_1.value, cte_1.other_value, random() AS random FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1) foo
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT (SELECT 1) AS key FROM (SELECT cte_2.key, cte_2.value, cte_2.other_value, cte_2.random, cte_2.random_1 AS random, random() AS random FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value, intermediate_result.random, intermediate_result.random_1 AS random FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb, random double precision, random_1 double precision)) cte_2(key, value, other_value, random, random_1)) bar(key, value, other_value, random, random_1, random_2) ORDER BY (SELECT 1) DESC LIMIT 3
+DEBUG:  Creating router plan
+ key
+---------------------------------------------------------------------
+   1
+   1
+   1
+(3 rows)
+
+-- in this example, cte_2 can be inlined, because it is not used
+-- on any query that UXmpp cannot plan. However, cte_1 should not be
+-- inlined, because it is used with a subquery in target list
+WITH cte_1 AS (SELECT * FROM test_table),
+     cte_2 AS (select * from test_table)
+SELECT
+	count(*)
+FROM
+	(SELECT *, (SELECT 1) FROM cte_1) as foo
+		JOIN
+	cte_2
+		ON (true);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_2 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT cte_1.key, cte_1.value, cte_1.other_value, (SELECT 1) FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1) foo(key, value, other_value, "?column?") JOIN (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) cte_2 ON (true))
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+ 10201
+(1 row)
+
+-- unreferenced CTEs are just ignored
+-- by UXmpp/Uxdb
+WITH a AS (SELECT * FROM test_table)
+SELECT
+	*, row_number() OVER ()
+FROM
+	test_table
+WHERE
+	key = 1
+ORDER BY 3 DESC
+LIMIT 5;
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ key | value  |              other_value               | row_number
+---------------------------------------------------------------------
+   1 | test91 | {"f1": 91, "f2": 1638, "f3": "test91"} |         10
+   1 | test81 | {"f1": 81, "f2": 1458, "f3": "test81"} |          9
+   1 | test71 | {"f1": 71, "f2": 1278, "f3": "test71"} |          8
+   1 | test61 | {"f1": 61, "f2": 1098, "f3": "test61"} |          7
+   1 | test51 | {"f1": 51, "f2": 918, "f3": "test51"}  |          6
+(5 rows)
+
+-- router queries are affected by the distributed
+-- cte inlining
+WITH a AS (SELECT * FROM test_table WHERE key = 1)
+SELECT
+	*, (SELECT 1)
+FROM
+	a
+WHERE
+	key = 1
+ORDER BY 1 DESC
+LIMIT 5;
+DEBUG:  CTE a is going to be inlined via distributed planning
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ key | value  |              other_value              | ?column?
+---------------------------------------------------------------------
+   1 | test1  | {"f1": 1, "f2": 18, "f3": "test1"}    |        1
+   1 | test11 | {"f1": 11, "f2": 198, "f3": "test11"} |        1
+   1 | test21 | {"f1": 21, "f2": 378, "f3": "test21"} |        1
+   1 | test31 | {"f1": 31, "f2": 558, "f3": "test31"} |        1
+   1 | test41 | {"f1": 41, "f2": 738, "f3": "test41"} |        1
+(5 rows)
+
+-- non router queries are affected by the distributed
+-- cte inlining as well
+WITH a AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	a
+WHERE
+	key = 1;
+DEBUG:  CTE a is going to be inlined via distributed planning
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- explicitely using NOT MATERIALIZED should result in the same
+WITH a AS NOT MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	a
+WHERE
+	key = 1;
+DEBUG:  CTE a is going to be inlined via distributed planning
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- using MATERIALIZED should cause inlining not to happen
+WITH a AS MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	a
+WHERE
+	key = 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE a: SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) a WHERE (key OPERATOR(ux_catalog.=) 1)
+DEBUG:  Creating router plan
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- EXPLAIN should show the difference between materialized an not materialized
+EXPLAIN (COSTS OFF) WITH a AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	a
+WHERE
+	key = 1;
+DEBUG:  CTE a is going to be inlined via distributed planning
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+                         QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=xxxxx dbname=regression
+         ->  Aggregate
+               ->  Seq Scan on test_table_1960000 test_table
+                     Filter: (key = 1)
+(8 rows)
+
+EXPLAIN (COSTS OFF) WITH a AS MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	a
+WHERE
+	key = 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE a: SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) a WHERE (key OPERATOR(ux_catalog.=) 1)
+DEBUG:  Creating router plan
+                                   QUERY PLAN
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   ->  Distributed Subplan XXX_1
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+               Tasks Shown: One of 4
+               ->  Task
+                     Node: host=localhost port=xxxxx dbname=regression
+                     ->  Seq Scan on test_table_1960000 test_table
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=xxxxx dbname=regression
+         ->  Aggregate
+               ->  Function Scan on read_intermediate_result intermediate_result
+                     Filter: (key = 1)
+(15 rows)
+
+-- uxmpp should not inline the CTE because it is used multiple times
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1 as first_entry
+		JOIN
+	cte_1 as second_entry
+		USING (key);
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_1: SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) first_entry JOIN (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) second_entry USING (key))
+DEBUG:  Creating router plan
+ count
+---------------------------------------------------------------------
+  1021
+(1 row)
+
+-- NOT MATERIALIZED should cause the query to be inlined twice
+WITH cte_1 AS NOT MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1 as first_entry
+		JOIN
+	cte_1 as second_entry
+		USING (key);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+ count
+---------------------------------------------------------------------
+  1021
+(1 row)
+
+-- EXPLAIN should show the differences between MATERIALIZED and NOT MATERIALIZED
+\set VERBOSITY terse
+SELECT public.coordinator_plan_with_subplans($Q$
+EXPLAIN (COSTS OFF) WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1 as first_entry
+		JOIN
+	cte_1 as second_entry
+		USING (key);
+$Q$);
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_1: SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM ((SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) first_entry JOIN (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) second_entry USING (key))
+DEBUG:  Creating router plan
+      coordinator_plan_with_subplans
+---------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   ->  Distributed Subplan XXX_1
+         ->  Custom Scan (UXmpp Adaptive)
+               Task Count: 4
+   Task Count: 1
+(5 rows)
+
+\set VERBOSITY default
+EXPLAIN (COSTS OFF) WITH cte_1 AS NOT MATERIALIZED (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1 as first_entry
+		JOIN
+	cte_1 as second_entry
+		USING (key);
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+                                   QUERY PLAN
+---------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 4
+         Tasks Shown: One of 4
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=regression
+               ->  Aggregate
+                     ->  Hash Join
+                           Hash Cond: (test_table.key = test_table_1.key)
+                           ->  Seq Scan on test_table_1960000 test_table
+                           ->  Hash
+                                 ->  Seq Scan on test_table_1960000 test_table_1
+(12 rows)
+
+-- ctes with volatile functions are not
+-- inlined
+WITH cte_1 AS (SELECT *, random() FROM test_table)
+SELECT
+	key, value
+FROM
+	cte_1
+ORDER BY 2 DESC LIMIT 1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_1: SELECT key, value, other_value, random() AS random FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT key, value FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value, intermediate_result.random FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb, random double precision)) cte_1 ORDER BY value DESC LIMIT 1
+DEBUG:  Creating router plan
+ key | value
+---------------------------------------------------------------------
+   9 | test99
+(1 row)
+
+-- even with NOT MATERIALIZED volatile functions should not be inlined
+WITH cte_1 AS NOT MATERIALIZED (SELECT *, random() FROM test_table)
+SELECT
+	count(*)
+FROM
+	cte_1;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for CTE cte_1: SELECT key, value, other_value, random() AS random FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT count(*) AS count FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value, intermediate_result.random FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb, random double precision)) cte_1
+DEBUG:  Creating router plan
+ count
+---------------------------------------------------------------------
+   101
+(1 row)
+
+-- cte_1 should be able to inlined even if
+-- it is used one level below
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(*)
+FROM
+(
+	WITH ct2 AS (SELECT * FROM cte_1)
+	SELECT * FROM ct2
+) as foo;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE ct2 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+   101
+(1 row)
+
+-- a similar query, but there is also
+-- one more cte, which relies on the previous
+-- CTE
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	count(DISTINCT key)
+FROM
+(
+	WITH cte_2 AS (SELECT * FROM cte_1),
+		 cte_3 AS (SELECT * FROM cte_2)
+	SELECT * FROM cte_3
+) as foo;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_2 is going to be inlined via distributed planning
+DEBUG:  CTE cte_3 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+    10
+(1 row)
+
+-- inlined CTE contains a reference to outer query
+-- should be fine (because we pushdown the whole query)
+SELECT count(*)
+	FROM
+	  (SELECT *
+	   FROM test_table) AS test_table_cte
+	JOIN LATERAL
+	  (WITH bar AS  (SELECT *
+	      FROM test_table
+	      WHERE key = test_table_cte.key)
+	  	SELECT *
+	   FROM
+	      bar
+	   LEFT JOIN test_table u2 ON u2.key = bar.key) AS foo ON TRUE;
+DEBUG:  CTE bar is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+ count
+---------------------------------------------------------------------
+ 10331
+(1 row)
+
+-- inlined CTE contains a reference to outer query
+-- should be fine (even if the recursive planning fails
+-- to recursively plan the query)
+SELECT count(*)
+	FROM
+	  (SELECT *
+	   FROM test_table) AS test_table_cte
+	JOIN LATERAL
+	  (WITH bar AS  (SELECT *
+	      FROM test_table
+	      WHERE key = test_table_cte.key)
+	  	SELECT *
+	   FROM
+	      bar
+	   LEFT JOIN test_table u2 ON u2.key = bar.value::int) AS foo ON TRUE;
+DEBUG:  CTE bar is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  skipping recursive planning for the subquery since it contains references to outer queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+ERROR:  CTEs that refer to other subqueries are not supported in multi-shard queries
+-- inlined CTE can recursively planned later, that's the decision
+-- recursive planning makes
+-- LIMIT 5 in cte2 triggers recusrive planning, after cte inlining
+WITH cte_1 AS (SELECT * FROM test_table)
+SELECT
+	*
+FROM
+(
+	WITH ct2 AS (SELECT * FROM cte_1  ORDER BY 1, 2, 3 LIMIT 5)
+	SELECT * FROM ct2
+) as foo ORDER BY 1 DESC, 2 DESC, 3 DESC LIMIT 5;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE ct2 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  push down of limit count: 5
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1 ORDER BY key, value, other_value LIMIT 5
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT key, value, other_value FROM (SELECT ct2.key, ct2.value, ct2.other_value FROM (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_result('XXX_1'::text, 'binary'::uxmpp_copy_format) intermediate_result(key integer, value text, other_value jsonb)) ct2) foo ORDER BY key DESC, value DESC, other_value DESC LIMIT 5
+DEBUG:  Creating router plan
+ key |  value  |               other_value
+---------------------------------------------------------------------
+   0 | test30  | {"f1": 30, "f2": 540, "f3": "test30"}
+   0 | test20  | {"f1": 20, "f2": 360, "f3": "test20"}
+   0 | test100 | {"f1": 100, "f2": 1800, "f3": "test100"}
+   0 | test10  | {"f1": 10, "f2": 180, "f3": "test10"}
+   0 | test0   | {"f1": 0, "f2": 0, "f3": "test0"}
+(5 rows)
+
+-- all nested CTEs can be inlinied
+WITH cte_1  AS (
+  WITH cte_1 AS (
+    WITH cte_1 AS (
+      WITH cte_1 AS (
+        WITH cte_1 AS (
+          WITH cte_1 AS (
+            WITH cte_1 AS (SELECT count(*), key FROM  test_table GROUP BY key)
+            			   SELECT * FROM cte_1)
+          SELECT * FROM cte_1 WHERE key = 1)
+        SELECT * FROM cte_1 WHERE key = 2)
+      SELECT * FROM cte_1 WHERE key = 3)
+    SELECT * FROM cte_1 WHERE key = 4)
+  SELECT * FROM cte_1 WHERE key = 5)
+SELECT * FROM cte_1 WHERE key = 6;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  Creating router plan
+DEBUG:  query has a single distribution column value: 1
+ count | key
+---------------------------------------------------------------------
+(0 rows)
+
+-- ctes can be inlined even if they are used
+-- in set operations
+WITH cte_1 AS (SELECT * FROM test_table),
+	 cte_2 AS (SELECT * FROM test_table)
+SELECT count(*) FROM (
+(SELECT * FROM cte_1 EXCEPT SELECT * FROM test_table)
+UNION
+(SELECT * FROM cte_2)) as foo;
+DEBUG:  CTE cte_1 is going to be inlined via distributed planning
+DEBUG:  CTE cte_2 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_1 for subquery SELECT key, value, other_value FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_1
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_2 for subquery SELECT key, value, other_value FROM cte_inline.test_table
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan XXX_3 for subquery SELECT key, value, other_value FROM (SELECT test_table.key, test_table.value, test_table.other_value FROM cte_inline.test_table) cte_2
+DEBUG:  Creating router plan
+DEBUG:  generating subplan XXX_4 for subquery (SELECT intermediate_result.key, intermediate_result.value, intermediate_result.other_value FROM read_intermediate_

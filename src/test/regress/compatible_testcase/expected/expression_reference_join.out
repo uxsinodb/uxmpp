@@ -1,0 +1,77 @@
+SET UXMPP.NEXT_SHARD_ID TO 1670000;
+CREATE SCHEMA EXPRESSION_REFERENCE_JOIN;
+SET SEARCH_PATH TO EXPRESSION_REFERENCE_JOIN;
+SET UXMPP.SHARD_COUNT TO 4;
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+CREATE TABLE REF (A INT, B INT);
+CREATE TABLE TEST (X INT, Y INT);
+INSERT INTO REF VALUES
+    (2,2),
+    (4,4);
+INSERT INTO TEST VALUES
+    (1,2),
+    (2,2);
+SELECT CREATE_REFERENCE_TABLE('REF');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$EXPRESSION_REFERENCE_JOIN.REF$$)
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('TEST', 'X');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$EXPRESSION_REFERENCE_JOIN.TEST$$)
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- PR 3180 IMPLEMENTS EXPRESSIONS IN JOIN CLAUSES TO REFERENCE TABLES TO SUPPORT CHBENCHMARK QUERIES 7/8/9
+-- PLANNABLE AS A REPARTITION + REFERENCE JOIN, NOW WITH AN EXPRESSION IN THE JOIN CLAUSE
+SELECT *
+FROM
+    TEST T1 JOIN TEST T2 USING (Y), -- CAUSES REPARTITION, WHICH MAKES THIS NOT ROUTABLE OR PUSHDOWNABLE
+    REF A
+WHERE T2.Y * 2 = A.A
+ORDER BY 1,2,3;
+ Y | X | X | A | B
+---------------------------------------------------------------------
+ 2 | 1 | 1 | 4 | 4
+ 2 | 1 | 2 | 4 | 4
+ 2 | 2 | 1 | 4 | 4
+ 2 | 2 | 2 | 4 | 4
+(4 rows)
+
+-- THE JOIN CLAUSE IS WIDER THAN IT USED TO BE, CAUSING THIS QUERY TO BE
+-- RECOGNIZED BY THE LOGICALPLANNER AS A REPARTITION JOIN.
+-- DUE TO A THREE-WAY JOIN THIS CAUSES NO VALID PATH, BESIDES THE CARTESIAN
+-- PRODUCT ON REFERENCE TABLES. THIS IS ALLOWED, SO IT SHOULD BE ABLE TO BE
+-- PLANNED.
+SELECT *
+FROM
+    TEST T1 JOIN TEST T2 USING (Y), -- CAUSES REPARTITION, WHICH MAKES THIS NOT ROUTABLE OR PUSHDOWNABLE
+    REF A,
+    REF B
+WHERE T2.Y - A.A - B.B = 0
+ORDER BY 1,2,3;
+ Y | X | X | A | B | A | B
+---------------------------------------------------------------------
+(0 rows)
+
+-- THE JOIN CLAUSE IS WIDER THAN IT USED TO BE, CAUSING THIS QUERY TO BE RECOGNIZED BY THE LOGICALPLANNER AS A REPARTITION JOIN.
+-- UNPLANNABLE QUERY DUE TO A THREE-WAY JOIN WHICH CAUSES NO VALID PATH TO BE FOUND
+SELECT *
+FROM
+    TEST T1 JOIN TEST T2 USING (Y), -- CAUSES REPARTITION, WHICH MAKES THIS NOT ROUTABLE OR PUSHDOWNABLE
+    TEST A,
+    TEST B
+WHERE T2.Y - A.X - B.X = 0
+ORDER BY 1,2,3;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+SET CLIENT_MIN_MESSAGES TO WARNING;
+DROP SCHEMA EXPRESSION_REFERENCE_JOIN CASCADE;

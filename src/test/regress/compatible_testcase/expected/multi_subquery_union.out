@@ -1,0 +1,1250 @@
+--
+-- MULTI SUBQUERY TOPLEVEL UNION QUERIES AIMS TO EXPAND EXISTING SUBQUERY PUSHDOWN
+-- REGRESSION TESTS TO COVER MORE CASES
+-- THE TABLES THAT ARE USED DEPENDS TO MULTI_INSERT_SELECT_BEHAVIORAL_ANALYTICS_CREATE_TABLE.SQL
+-- WE DON'T NEED SHARD ID SEQUENCE HERE, SO COMMENTED OUT TO PREVENT CONFLICTS WITH CONCURRENT TESTS
+-- SET UXMPP.NEXT_SHARD_ID TO 1400000;
+-- A VERY SIMPLE UNION QUERY
+SELECT USER_ID, COUNTER
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | COUNTER
+---------------------------------------------------------------------
+       2 |       5
+       3 |       5
+       4 |       5
+       1 |       4
+       2 |       4
+(5 rows)
+
+-- CAN USE DIFFERENT FILTERS ON PARTITION COLUMNS
+SELECT *
+FROM (
+    SELECT USER_ID, MAX(VALUE_2) FROM USERS_TABLE WHERE USER_ID = 1 GROUP BY USER_ID
+      UNION ALL
+    SELECT USER_ID, MAX(VALUE_2) FROM USERS_TABLE WHERE USER_ID = 5 GROUP BY USER_ID
+) USER_ID
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | MAX
+---------------------------------------------------------------------
+       5 |   5
+       1 |   4
+(2 rows)
+
+-- A VERY SIMPLE UNION QUERY WITH REFERENCE TABLE
+SELECT USER_ID, COUNTER
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_REFERENCE_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | COUNTER
+---------------------------------------------------------------------
+       2 |       5
+       3 |       5
+       4 |       5
+       1 |       4
+       2 |       4
+(5 rows)
+
+-- THE SAME QUERY WITH UNION ALL
+SELECT USER_ID, COUNTER
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION ALL
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | COUNTER
+---------------------------------------------------------------------
+       2 |       5
+       2 |       5
+       3 |       5
+       3 |       5
+       4 |       5
+(5 rows)
+
+-- THE SAME QUERY WITH UNION ALL AND REFERENCE TABLE
+SELECT USER_ID, COUNTER
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION ALL
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_REFERENCE_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | COUNTER
+---------------------------------------------------------------------
+       2 |       5
+       2 |       5
+       3 |       5
+       3 |       5
+       4 |       5
+(5 rows)
+
+-- THE SAME QUERY WITH GROUP BY
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+GROUP BY 1
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 |  15
+       3 |  15
+       4 |  15
+       5 |  10
+       1 |   7
+(5 rows)
+
+-- THE SAME QUERY WITH UNION ALL CLAUSE
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION ALL
+    SELECT USER_ID, VALUE_2 % 10 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+GROUP BY 1
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 |  32
+       3 |  32
+       4 |  23
+       5 |  21
+       1 |  15
+(5 rows)
+
+-- THE SAME QUERY TARGET LIST ENTRIES SHUFFLED
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT VALUE_2 % 10 AS COUNTER, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT VALUE_2 % 10 AS COUNTER, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+GROUP BY 1
+ORDER BY 2 DESC,1
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 |  15
+       3 |  15
+       4 |  15
+       5 |  10
+       1 |   7
+(5 rows)
+
+-- SAME QUERY WITH GROUP BY
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, VALUE_2 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT USER_ID, VALUE_2 AS COUNTER FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+GROUP BY
+  USER_ID
+--HAVING SUM(COUNTER) > 900
+ORDER BY 1,2 DESC LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       1 |   7
+       2 |  15
+       3 |  15
+       4 |  15
+       5 |  10
+(5 rows)
+
+-- THE SAME QUERY TARGET LIST ENTRIES SHUFFLED BUT THIS TIME THE SUBQUERIES TARGET LIST
+-- IS SHUFFLED
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT VALUE_2 AS COUNTER, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2)
+      UNION
+    SELECT VALUE_2 AS COUNTER, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6)
+) USER_ID
+GROUP BY
+  USER_ID
+--HAVING SUM(COUNTER) > 900
+ORDER BY 1,2 DESC LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       1 |   7
+       2 |  15
+       3 |  15
+       4 |  15
+       5 |  10
+(5 rows)
+
+-- SIMILAR QUERY THIS TIME MORE SUBQUERIES AND TARGET LIST CONTAINS A RESJUNK ENTRY
+SELECT SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 1 GROUP BY USER_ID HAVING SUM(VALUE_2) > 5
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 2 AND VALUE_1 < 3 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 3 AND VALUE_1 < 4 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 4 AND VALUE_1 < 5 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 5 AND VALUE_1 < 6 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+) USER_ID
+GROUP BY USER_ID ORDER BY 1 DESC LIMIT 5;
+ SUM
+---------------------------------------------------------------------
+ 141
+  94
+  87
+  76
+(4 rows)
+
+-- SIMILAR QUERY THIS TIME MORE SUBQUERIES WITH REFERENCE TABLE AND TARGET LIST CONTAINS A RESJUNK ENTRY
+SELECT SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 1 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 2 AND VALUE_1 < 3 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_REFERENCE_TABLE WHERE VALUE_1 < 3 AND VALUE_1 < 4 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 4 AND VALUE_1 < 5 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 5 AND VALUE_1 < 6 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+) USER_ID
+GROUP BY USER_ID ORDER BY 1 DESC LIMIT 5;
+ SUM
+---------------------------------------------------------------------
+ 135
+  87
+  85
+  69
+(4 rows)
+
+-- SIMILAR QUERY AS ABOVE, WITH UNION ALL
+SELECT SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 1 GROUP BY USER_ID HAVING SUM(VALUE_2) > 250
+      UNION ALL
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 2 AND VALUE_1 < 3 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION ALL
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 3 AND VALUE_1 < 4 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION ALL
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 4 AND VALUE_1 < 5 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+        UNION ALL
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 5 AND VALUE_1 < 6 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+) USER_ID
+GROUP BY USER_ID ORDER BY 1 DESC LIMIT 5;
+ SUM
+---------------------------------------------------------------------
+ 135
+  87
+  85
+  69
+(4 rows)
+
+-- UNIONS WITHIN UNIONS
+SELECT *
+FROM (
+        ( SELECT USER_ID,
+                 SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_TABLE
+            GROUP BY
+              USER_ID) USER_ID_1
+         GROUP BY
+          USER_ID)
+      UNION
+        (SELECT
+            USER_ID, SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_TABLE
+            GROUP BY
+              USER_ID) USER_ID_2
+         GROUP BY
+            USER_ID)) AS FTOP
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 | 107
+       3 | 101
+       5 |  94
+       4 |  91
+       1 |  62
+(5 rows)
+
+-- UNIONS WITHIN UNIONS WITH REFERENCE TABLE
+SELECT *
+FROM (
+        ( SELECT USER_ID,
+                 SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_REFERENCE_TABLE
+            GROUP BY
+              USER_ID) USER_ID_1
+         GROUP BY
+          USER_ID)
+      UNION
+        (SELECT
+            USER_ID, SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_TABLE
+            GROUP BY
+              USER_ID) USER_ID_2
+         GROUP BY
+            USER_ID)) AS FTOP
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 | 107
+       3 | 101
+       5 |  94
+       4 |  91
+       1 |  62
+(5 rows)
+
+-- TOP LEVEL UNIONS ARE WRAPPED INTO TOP LEVEL AGGREGATIONS
+SELECT ("FINAL_QUERY"."EVENT_TYPES") AS TYPES, COUNT(*) AS SUMOFEVENTTYPE
+FROM
+  ( SELECT *, RANDOM()
+   FROM
+     ( SELECT "T"."USER_ID", "T"."TIME", UNNEST("T"."COLLECTED_EVENTS") AS "EVENT_TYPES"
+      FROM
+        ( SELECT "T1"."USER_ID", MIN("T1"."TIME") AS "TIME", ARRAY_AGG(("T1"."EVENT") ORDER BY TIME ASC, EVENT DESC) AS COLLECTED_EVENTS
+         FROM (
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (1, 2)) EVENTS_SUBQUERY_1)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) ) EVENTS_SUBQUERY_2)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) ) EVENTS_SUBQUERY_3)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 3 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (6, 1)) EVENTS_SUBQUERY_4)) T1
+         GROUP BY "T1"."USER_ID") AS T) "Q"
+) AS FINAL_QUERY
+GROUP BY TYPES
+ORDER BY TYPES;
+ TYPES | SUMOFEVENTTYPE
+---------------------------------------------------------------------
+     0 |             43
+     1 |             42
+     2 |             28
+     3 |             25
+(4 rows)
+
+-- EXACTLY THE SAME QUERY
+-- BUT WRAPPER UNIONS ARE REMOVED FROM THE INNER PART OF THE QUERY
+SELECT ("FINAL_QUERY"."EVENT_TYPES") AS TYPES, COUNT(*) AS SUMOFEVENTTYPE
+FROM
+  (SELECT *, RANDOM()
+   FROM
+     (SELECT
+        "T"."USER_ID", "T"."TIME", UNNEST("T"."COLLECTED_EVENTS") AS "EVENT_TYPES"
+      FROM
+        (SELECT
+            "T1"."USER_ID", MIN("T1"."TIME") AS "TIME", ARRAY_AGG(("T1"."EVENT") ORDER BY TIME ASC, EVENT DESC) AS COLLECTED_EVENTS
+         FROM(
+                  (SELECT
+                    "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                   FROM
+                    EVENTS_TABLE AS  "EVENTS"
+                   WHERE
+                    EVENT_TYPE IN (1, 2))
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 3 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (6, 1))) T1
+         GROUP BY "T1"."USER_ID") AS T) "Q"
+) AS FINAL_QUERY
+GROUP BY TYPES
+ORDER BY TYPES;
+ TYPES | SUMOFEVENTTYPE
+---------------------------------------------------------------------
+     0 |             43
+     1 |             42
+     2 |             28
+     3 |             25
+(4 rows)
+
+-- AGAIN EXCATLY THE SAME QUERY WITH TOP LEVEL WRAPPER REMOVED
+SELECT ("Q"."EVENT_TYPES") AS TYPES, COUNT(*) AS SUMOFEVENTTYPE
+FROM
+     ( SELECT "T"."USER_ID", "T"."TIME", UNNEST("T"."COLLECTED_EVENTS") AS "EVENT_TYPES"
+      FROM
+        ( SELECT "T1"."USER_ID", MIN("T1"."TIME") AS "TIME", ARRAY_AGG(("T1"."EVENT") ORDER BY TIME ASC, EVENT DESC) AS COLLECTED_EVENTS
+         FROM (
+                  (SELECT
+                    "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                   FROM
+                    EVENTS_TABLE AS  "EVENTS"
+                   WHERE
+                    EVENT_TYPE IN (1, 2))
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 3 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (6, 1))) T1
+         GROUP BY "T1"."USER_ID") AS T) "Q"
+GROUP BY TYPES
+ORDER BY TYPES;
+ TYPES | SUMOFEVENTTYPE
+---------------------------------------------------------------------
+     0 |             43
+     1 |             42
+     2 |             28
+     3 |             25
+(4 rows)
+
+-- AGAIN SAME QUERY BUT WITH ONLY TWO TOP LEVEL EMPTY QUERIES (I.E., NO GROUP BYS)
+SELECT *
+FROM
+     ( SELECT *
+      FROM
+        ( SELECT "T1"."USER_ID"
+         FROM (
+                  (SELECT
+                    "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                   FROM
+                    EVENTS_TABLE AS  "EVENTS"
+                   WHERE
+                    EVENT_TYPE IN (1, 2))
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) )
+               UNION
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 3 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (6, 1))) T1
+        ) AS T) "Q"
+ORDER BY 1
+LIMIT 5;
+ USER_ID
+---------------------------------------------------------------------
+       1
+       1
+       1
+       1
+       1
+(5 rows)
+
+-- A VERY SIMILAR QUERY UNION ALL
+SELECT ("Q"."EVENT_TYPES") AS TYPES, COUNT(*) AS SUMOFEVENTTYPE
+FROM
+     ( SELECT "T"."USER_ID", "T"."TIME", UNNEST("T"."COLLECTED_EVENTS") AS "EVENT_TYPES"
+      FROM
+        ( SELECT "T1"."USER_ID", MIN("T1"."TIME") AS "TIME", ARRAY_AGG(("T1"."EVENT") ORDER BY TIME ASC, EVENT DESC) AS COLLECTED_EVENTS
+         FROM (
+                  (SELECT
+                    "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                   FROM
+                    EVENTS_TABLE AS  "EVENTS"
+                   WHERE
+                    EVENT_TYPE IN (1, 2))
+               UNION ALL
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) )
+               UNION ALL
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) )
+               UNION ALL
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 3 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (6, 1))) T1
+         GROUP BY "T1"."USER_ID") AS T) "Q"
+GROUP BY TYPES
+ORDER BY TYPES;
+ TYPES | SUMOFEVENTTYPE
+---------------------------------------------------------------------
+     0 |             43
+     1 |             42
+     2 |             28
+     3 |             25
+(4 rows)
+
+-- SOME UNION ALL QUERIES THAT ARE GOING TO BE PULLED UP
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT USER_ID FROM EVENTS_TABLE)
+) B;
+ COUNT
+---------------------------------------------------------------------
+   202
+(1 row)
+
+-- SOME UNION ALL QUERIES THAT ARE GOING TO BE PULLED UP WITH REFERENCE TABLE
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT USER_ID FROM EVENTS_REFERENCE_TABLE)
+) B;
+ COUNT
+---------------------------------------------------------------------
+   202
+(1 row)
+
+-- SIMILAR QUERY WITHOUT TOP LEVEL AGG
+SELECT
+  USER_ID
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT USER_ID FROM EVENTS_TABLE)
+) B
+ORDER BY 1 DESC
+LIMIT 5;
+ USER_ID
+---------------------------------------------------------------------
+       6
+       6
+       6
+       6
+       6
+(5 rows)
+
+-- SIMILAR QUERY WITH MULTIPLE TARGET LIST ENTRIES
+SELECT
+  USER_ID, VALUE_3
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE)
+) B
+ORDER BY 1 DESC, 2 DESC
+LIMIT 5;
+ USER_ID | VALUE_3
+---------------------------------------------------------------------
+       6 |       5
+       6 |       5
+       6 |       5
+       6 |       5
+       6 |       4
+(5 rows)
+
+-- SIMILAR QUERY GROUP BY INSIDE THE SUBQUERIES
+SELECT
+  USER_ID, VALUE_3_SUM
+FROM
+(
+  (SELECT SUM(VALUE_3) AS VALUE_3_SUM, USER_ID FROM USERS_TABLE GROUP BY USER_ID)
+    UNION ALL
+  (SELECT SUM(VALUE_3) AS VALUE_3_SUM, USER_ID FROM USERS_TABLE GROUP BY USER_ID)
+) B
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | VALUE_3_SUM
+---------------------------------------------------------------------
+       4 |          65
+       4 |          65
+       5 |          64
+       5 |          64
+       2 |          54
+(5 rows)
+
+-- SIMILAR QUERY TOP LEVEL GROUP BY
+SELECT
+  USER_ID, SUM(VALUE_3)
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE)
+) B
+GROUP BY 1
+ORDER BY 2 DESC, 1 DESC
+LIMIT 5;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       2 | 119
+       4 | 111
+       3 | 100
+       5 |  85
+       1 |  53
+(5 rows)
+
+-- A LONG SET OPERATION LIST
+SELECT
+  USER_ID, VALUE_3
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 6))
+) B
+ORDER BY 1 DESC, 2 DESC
+LIMIT 5;
+ USER_ID | VALUE_3
+---------------------------------------------------------------------
+       6 |       5
+       6 |       5
+       6 |       3
+       6 |       3
+       6 |       3
+(5 rows)
+
+-- NO PARTITION KEY ON THE TOP
+SELECT
+  MAX(VALUE_3)
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 6))
+) B
+GROUP BY USER_ID
+ORDER BY 1 DESC
+LIMIT 5;
+ MAX
+---------------------------------------------------------------------
+   5
+   5
+   5
+   5
+   4
+(5 rows)
+
+-- NOW LETS ALSO HAVE SOME UNSUPPORTED QUERIES
+-- GROUP BY IS NOT ON THE PARTITION KEY, SUPPORTED THROUGH RECURSIVE PLANNING
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM EVENTS_TABLE GROUP BY USER_ID
+      UNION
+    SELECT VALUE_1 AS USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY VALUE_1
+) USER_ID
+GROUP BY USER_ID
+ORDER BY 1,2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       0 |  31
+       1 |  76
+       2 |  99
+       3 | 119
+       4 |  94
+       5 |  57
+       6 |  22
+(7 rows)
+
+-- PARTITION KEY IS NOT SELECTED, SUPPORTED THROUGH RECURSIVE PLANNING
+SELECT SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 1 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 2 AND VALUE_1 < 3 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 3 AND VALUE_1 < 4 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 4 AND VALUE_1 < 5 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+      UNION
+    SELECT 2 * USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE WHERE VALUE_1 < 5 AND VALUE_1 < 6 GROUP BY USER_ID HAVING SUM(VALUE_2) > 25
+) USER_ID
+GROUP BY USER_ID ORDER BY 1 DESC LIMIT 5;
+ SUM
+---------------------------------------------------------------------
+  80
+  76
+  55
+  50
+  43
+(5 rows)
+
+-- EXCEPTS WITHIN UNIONS ARE SUPPORTED THROUGH RECURSIVE PLANNING
+SELECT * FROM
+(
+(
+  SELECT USER_ID, SUM(COUNTER)
+    FROM (
+     SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+        UNION
+     SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM EVENTS_TABLE GROUP BY USER_ID
+  ) USER_ID_1
+  GROUP BY USER_ID
+)
+UNION
+(
+  SELECT USER_ID, SUM(COUNTER)
+    FROM (
+      SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+        EXCEPT
+      SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM EVENTS_TABLE GROUP BY USER_ID
+) USER_ID_2
+  GROUP BY USER_ID)
+) AS FTOP
+ORDER BY 1,2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       1 |  20
+       1 |  62
+       2 |  50
+       2 | 107
+       3 |  55
+       3 | 101
+       4 |  50
+       4 |  91
+       5 |  63
+       5 |  94
+       6 |  21
+       6 |  43
+(12 rows)
+
+-- NON-EQUI JOIN ARE NOT SUPPORTED SINCE THERE IS NO EQUIVALENCE BETWEEN THE PARTITION COLUMN
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+      UNION
+    SELECT EVENTS_TABLE.USER_ID, SUM(EVENTS_TABLE.VALUE_2) AS COUNTER FROM EVENTS_TABLE, USERS_TABLE WHERE USERS_TABLE.USER_ID > EVENTS_TABLE.USER_ID GROUP BY 1
+) USER_ID
+GROUP BY USER_ID;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+-- NON-EQUI JOIN ALSO NOT SUPPORTED FOR UNION ALL
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+      UNION ALL
+    SELECT EVENTS_TABLE.USER_ID, SUM(EVENTS_TABLE.VALUE_2) AS COUNTER FROM EVENTS_TABLE, USERS_TABLE WHERE USERS_TABLE.USER_ID > EVENTS_TABLE.USER_ID GROUP BY 1
+) USER_ID
+GROUP BY USER_ID;
+ERROR:  complex joins are only supported when all distributed tables are joined on their distribution columns with equal operator
+-- JOINS INSIDE UNIONS ARE SUPPORTED -- SLIGHTLY MORE COMLEX THAN THE ABOVE
+SELECT * FROM
+(
+(
+  SELECT USER_ID, SUM(COUNTER)
+    FROM (
+     SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+       UNION
+     SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM EVENTS_TABLE GROUP BY USER_ID
+  ) USER_ID_1
+  GROUP BY USER_ID
+)
+UNION
+(
+  SELECT USER_ID, SUM(COUNTER)
+    FROM (
+      SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID
+        UNION
+      SELECT EVENTS_TABLE.USER_ID, SUM(EVENTS_TABLE.VALUE_2) AS COUNTER FROM EVENTS_TABLE, USERS_TABLE WHERE (EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID) GROUP BY EVENTS_TABLE.USER_ID
+) USER_ID_2
+  GROUP BY USER_ID)
+) AS FTOP
+ORDER BY 2, 1
+LIMIT 10;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       6 |  43
+       1 |  62
+       4 |  91
+       5 |  94
+       3 | 101
+       2 | 107
+       6 | 241
+       1 | 314
+       3 | 837
+       5 | 869
+(10 rows)
+
+-- MIX UP THE JOINS A BIT
+SELECT * FROM
+(
+(
+  SELECT SUM(USERS_TABLE.VALUE_2), EVENTS_TABLE.USER_ID
+  FROM USERS_TABLE, EVENTS_TABLE
+  WHERE USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+  GROUP BY EVENTS_TABLE.USER_ID
+)
+UNION
+(
+  SELECT SUM(USERS_TABLE.VALUE_2), USER_ID
+  FROM USERS_TABLE LEFT JOIN EVENTS_TABLE USING (USER_ID)
+  GROUP BY USER_ID
+)
+) FTOP
+ORDER BY 2, 1
+LIMIT 10;
+ SUM  | USER_ID
+---------------------------------------------------------------------
+  300 |       1
+ 1200 |       2
+ 1155 |       3
+  850 |       4
+  882 |       5
+  210 |       6
+(6 rows)
+
+SELECT * FROM
+(
+(
+  SELECT VALUE_2, USER_ID
+  FROM USERS_TABLE
+)
+UNION
+(
+  SELECT SUM(USERS_TABLE.VALUE_2), USER_ID
+  FROM USERS_TABLE RIGHT JOIN EVENTS_TABLE USING (USER_ID)
+  GROUP BY USER_ID
+)
+) FTOP
+ORDER BY 2, 1
+LIMIT 10;
+ VALUE_2 | USER_ID
+---------------------------------------------------------------------
+       0 |       1
+       2 |       1
+       3 |       1
+       4 |       1
+     300 |       1
+       0 |       2
+       1 |       2
+       2 |       2
+       3 |       2
+       4 |       2
+(10 rows)
+
+-- UNION ALL WITH JOINS IS SUPPORTED
+SELECT * FROM
+(
+(
+  SELECT SUM(USERS_TABLE.VALUE_2), EVENTS_TABLE.USER_ID
+  FROM USERS_TABLE, EVENTS_TABLE
+  WHERE USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+  GROUP BY EVENTS_TABLE.USER_ID
+)
+UNION ALL
+(
+  SELECT SUM(USERS_TABLE.VALUE_2), USER_ID
+  FROM USERS_TABLE JOIN EVENTS_TABLE USING (USER_ID)
+  GROUP BY USER_ID
+)
+) FTOP
+ORDER BY 2, 1
+LIMIT 10;
+ SUM  | USER_ID
+---------------------------------------------------------------------
+  300 |       1
+  300 |       1
+ 1200 |       2
+ 1200 |       2
+ 1155 |       3
+ 1155 |       3
+  850 |       4
+  850 |       4
+  882 |       5
+  882 |       5
+(10 rows)
+
+-- OFFSET INSIDE THE UNION
+SELECT USER_ID, SUM(COUNTER)
+FROM (
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM EVENTS_TABLE GROUP BY USER_ID
+      UNION
+    SELECT USER_ID, SUM(VALUE_2) AS COUNTER FROM USERS_TABLE GROUP BY USER_ID ORDER BY USER_ID OFFSET 4
+) USER_ID
+GROUP BY USER_ID
+ORDER BY 1,2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       3 | 101
+       4 |  91
+       5 |  94
+       6 |  43
+(4 rows)
+
+-- LOWER LEVEL UNION DOES NOT RETURN PARTITION KEY WITH THE OTHER RELATIONS
+SELECT *
+FROM (
+        ( SELECT USER_ID,
+                 SUM(COUNTER)
+         FROM
+           (SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_TABLE
+            GROUP BY
+              USER_ID) USER_ID_1
+         GROUP BY
+          USER_ID)
+      UNION
+        (SELECT
+            USER_ID, SUM(COUNTER)
+         FROM
+           (SELECT
+              SUM(VALUE_2) AS COUNTER, USER_ID
+            FROM
+              USERS_TABLE
+            GROUP BY
+              USER_ID
+          UNION
+            SELECT
+              USER_ID, SUM(VALUE_2) AS COUNTER
+            FROM
+              EVENTS_TABLE
+            GROUP BY
+              USER_ID) USER_ID_2
+         GROUP BY
+            USER_ID)) AS FTOP
+ORDER BY 1,2;
+ USER_ID | SUM
+---------------------------------------------------------------------
+       1 |  20
+       1 |  62
+       2 |  50
+       2 | 107
+       3 |  55
+       3 | 101
+       4 |  50
+       4 |  91
+       5 |  63
+       5 |  94
+       6 |  21
+       6 |  43
+      22 |   6
+      31 |   5
+      41 |   4
+      42 |   1
+      46 |   3
+      57 |   2
+(18 rows)
+
+-- SOME UNION ALL QUERIES THAT ARE GOING TO BE PULLED UP
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT 2 * USER_ID FROM EVENTS_TABLE)
+) B;
+ COUNT
+---------------------------------------------------------------------
+   202
+(1 row)
+
+-- LAST QUERY DOES NOT HAVE PARTITION KEY
+SELECT
+  USER_ID, VALUE_3
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT VALUE_3, VALUE_2 FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 6))
+) B
+ORDER BY 1 DESC, 2 DESC
+LIMIT 5;
+ USER_ID | VALUE_3
+---------------------------------------------------------------------
+       6 |       5
+       6 |       5
+       6 |       3
+       6 |       3
+       6 |       3
+(5 rows)
+
+-- WE ALLOW JOINS WITHIN UNIONS
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT USERS_TABLE.USER_ID FROM EVENTS_TABLE, USERS_TABLE WHERE EVENTS_TABLE.USER_ID = USERS_TABLE.USER_ID)
+) B;
+ COUNT
+---------------------------------------------------------------------
+  1850
+(1 row)
+
+-- WE SUPPORT UNIONS ON SUBQUERIES WITHOUT RELATIONS THROUGH RECURSIVE PLANNING
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT 1)
+) B;
+ COUNT
+---------------------------------------------------------------------
+   102
+(1 row)
+
+-- WE SUPPORT PUSHING DOWN SUBQUERIES WITHOUT RELATIONS THROUGH RECURSIVE PLANNING
+SELECT
+  COUNT(*)
+FROM
+(
+  (SELECT USER_ID FROM USERS_TABLE)
+    UNION ALL
+  (SELECT (RANDOM() * 100)::INT)
+) B;
+ COUNT
+---------------------------------------------------------------------
+   102
+(1 row)
+
+-- WE SUPPORT SUBQUERIES WITHOUT RELATIONS WITHIN A UNION
+SELECT
+  USER_ID, VALUE_3
+FROM
+(
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (1, 2))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (2, 3))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (3, 4))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (4, 5))
+    UNION ALL
+  (SELECT VALUE_3, USER_ID FROM EVENTS_TABLE WHERE EVENT_TYPE IN (5, 6))
+    UNION ALL
+  (SELECT 1, 2)
+) B
+ORDER BY 1 DESC, 2 DESC
+LIMIT 5;
+ USER_ID | VALUE_3
+---------------------------------------------------------------------
+       6 |       5
+       6 |       5
+       6 |       3
+       6 |       3
+       6 |       3
+(5 rows)
+
+-- WE SUPPORT PUSHING DOWN SUBQUERIES WITHOUT RELATIONS THROUGH RECURSIVE PLANNING
+SELECT ("FINAL_QUERY"."EVENT_TYPES") AS TYPES, COUNT(*) AS SUMOFEVENTTYPE
+FROM
+  ( SELECT *, RANDOM()
+   FROM
+     ( SELECT "T"."USER_ID", "T"."TIME", UNNEST("T"."COLLECTED_EVENTS") AS "EVENT_TYPES"
+      FROM
+        ( SELECT "T1"."USER_ID", MIN("T1"."TIME") AS "TIME", ARRAY_AGG(("T1"."EVENT") ORDER BY TIME ASC, EVENT DESC) AS COLLECTED_EVENTS
+         FROM (
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 0 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (1, 2)) EVENTS_SUBQUERY_1)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 1 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (2, 3) ) EVENTS_SUBQUERY_2)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT
+                        "EVENTS"."USER_ID", "EVENTS"."TIME", 2 AS EVENT
+                     FROM
+                        EVENTS_TABLE AS  "EVENTS"
+                     WHERE
+                        EVENT_TYPE IN (4, 5) ) EVENTS_SUBQUERY_3)
+               UNION
+                 (SELECT *
+                  FROM
+                    (SELECT 1, NOW(), 3 AS EVENT) EVENTS_SUBQUERY_4)) T1
+         GROUP BY "T1"."USER_ID") AS T) "Q"
+) AS FINAL_QUERY
+GROUP BY TYPES
+ORDER BY TYPES;
+ TYPES | SUMOFEVENTTYPE
+---------------------------------------------------------------------
+     0 |             43
+     1 |             42
+     2 |             28
+     3 |              1
+(4 rows)
+
+-- PREVIOUSLY THIS PRODUCED A SEGFAULT FROM STANDARD_PLANNER INTRODUCING A SUBQUERY AFTER WE'D CALLED ASSIGNRTEIDENTITIES
+CREATE OR REPLACE FUNCTION USERS_UDF()
+RETURNS TABLE(USER_ID INT)
+AS $$SELECT USER_ID FROM USERS_REFERENCE_TABLE;$$
+LANGUAGE SQL STABLE;
+SELECT USER_ID FROM USERS_TABLE
+UNION SELECT U.USER_ID FROM USERS_TABLE, USERS_UDF() U;
+ERROR:  cannot perform distributed planning on this query because parameterized queries for SQL functions referencing distributed tables are not supported
+HINT:  Consider using PL/uxSQL functions instead.
+DROP TABLE EVENTS_REFERENCE_TABLE;
+DROP TABLE USERS_REFERENCE_TABLE;

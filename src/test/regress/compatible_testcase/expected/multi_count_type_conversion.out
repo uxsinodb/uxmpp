@@ -1,0 +1,85 @@
+--
+-- MULTI_COUNT_TYPE_CONVERSION
+--
+-- VERIFY THAT WE CAN SORT COUNT(*) RESULTS CORRECTLY. WE PERFORM THIS CHECK AS
+-- OUR COUNT() OPERATIONS EXECUTE IN TWO STEPS: WORKER NODES REPORT THEIR
+-- COUNT() RESULTS, AND THE MASTER NODE SUMS THESE COUNTS UP. DURING THIS SUM(),
+-- THE DATA TYPE CHANGES FROM INT8 TO NUMERIC. WHEN WE SORT THE NUMERIC VALUE,
+-- WE GET ERRONEOUS RESULTS ON 64-BIT ARCHITECTURES. TO FIX THIS ISSUE, WE
+-- MANUALLY CAST BACK THE SUM() RESULT TO AN INT8 DATA TYPE.
+SELECT COUNT(*) COUNT_QUANTITY, L_QUANTITY FROM LINEITEM WHERE L_QUANTITY < 32.0
+	GROUP BY L_QUANTITY
+	ORDER BY COUNT_QUANTITY ASC, L_QUANTITY DESC;
+ COUNT_QUANTITY | L_QUANTITY
+---------------------------------------------------------------------
+            219 |      13.00
+            222 |      29.00
+            227 |       3.00
+            229 |      31.00
+            229 |      18.00
+            230 |      26.00
+            230 |      17.00
+            230 |      16.00
+            230 |      14.00
+            232 |       7.00
+            234 |      10.00
+            235 |      15.00
+            236 |      25.00
+            237 |       2.00
+            241 |      12.00
+            242 |      22.00
+            242 |       6.00
+            243 |      19.00
+            243 |       1.00
+            244 |       4.00
+            246 |      20.00
+            249 |      27.00
+            249 |      24.00
+            250 |      11.00
+            250 |       8.00
+            254 |       5.00
+            255 |      21.00
+            258 |       9.00
+            261 |      23.00
+            264 |      30.00
+            273 |      28.00
+(31 rows)
+
+SELECT COUNT(*) COUNT_QUANTITY, L_QUANTITY FROM LINEITEM WHERE L_QUANTITY < 32.0
+	GROUP BY L_QUANTITY
+	ORDER BY COUNT_QUANTITY DESC, L_QUANTITY ASC;
+ COUNT_QUANTITY | L_QUANTITY
+---------------------------------------------------------------------
+            273 |      28.00
+            264 |      30.00
+            261 |      23.00
+            258 |       9.00
+            255 |      21.00
+            254 |       5.00
+            250 |       8.00
+            250 |      11.00
+            249 |      24.00
+            249 |      27.00
+            246 |      20.00
+            244 |       4.00
+            243 |       1.00
+            243 |      19.00
+            242 |       6.00
+            242 |      22.00
+            241 |      12.00
+            237 |       2.00
+            236 |      25.00
+            235 |      15.00
+            234 |      10.00
+            232 |       7.00
+            230 |      14.00
+            230 |      16.00
+            230 |      17.00
+            230 |      26.00
+            229 |      18.00
+            229 |      31.00
+            227 |       3.00
+            222 |      29.00
+            219 |      13.00
+(31 rows)
+

@@ -1,0 +1,150 @@
+-- ===================================================================
+-- test recursive planning functionality with different executors
+-- ===================================================================
+CREATE SCHEMA subquery_executor;
+SET search_path TO subquery_executor, public;
+CREATE TABLE users_table_local AS SELECT * FROM users_table;
+SET client_min_messages TO DEBUG1;
+-- subquery with router planner
+SELECT
+	count(*)
+FROM
+(
+	SELECT value_2 FROM users_table WHERE user_id = 15 OFFSET 0
+) as foo,
+(
+	SELECT user_id FROM users_table
+) as bar
+WHERE foo.value_2 = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 15) OFFSET 0
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- subquery with router but not logical plannable
+-- bar is recursively planned
+SELECT
+	count(*)
+FROM
+(
+	SELECT  user_id, sum(value_2) over (partition by user_id) AS counter FROM users_table WHERE user_id = 15
+) as foo,
+(
+	SELECT user_id FROM users_table
+) as bar
+WHERE foo.counter = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT USERS_TABLE.USER_ID, SUM(USERS_TABLE.VALUE_2) OVER (PARTITION BY USERS_TABLE.USER_ID) AS COUNTER FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) 15)) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE (FOO.COUNTER OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- subquery with real-time query
+SELECT
+	count(*)
+FROM
+(
+	SELECT value_2 FROM users_table WHERE user_id != 15 OFFSET 0
+) as foo,
+(
+	SELECT user_id FROM users_table
+) as bar
+WHERE foo.value_2 = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.<>) 15) OFFSET 0
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+  1612
+(1 row)
+
+-- subquery with repartition query
+SET uxmpp.enable_repartition_joins to ON;
+SELECT
+	count(*)
+FROM
+(
+	SELECT DISTINCT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND users_table.user_id < 2
+) as foo,
+(
+	SELECT user_id FROM users_table
+) as bar
+WHERE foo.value_2 = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT DISTINCT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<) 2))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+    58
+(1 row)
+
+-- mixed of all executors (including local execution)
+SELECT
+	count(*)
+FROM
+(
+	SELECT value_2 FROM users_table WHERE user_id = 15 OFFSET 0
+) as foo,
+(
+	SELECT user_id FROM users_table OFFSET 0
+) as bar,
+(
+	SELECT DISTINCT users_table.value_2 FROM users_table, events_table WHERE users_table.user_id = events_table.value_2 AND users_table.user_id < 2
+) baz,
+(
+	SELECT user_id FROM users_table_local WHERE user_id = 2
+) baw
+WHERE foo.value_2 = bar.user_id AND baz.value_2 = bar.user_id AND bar.user_id = baw.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 15) OFFSET 0
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE OFFSET 0
+DEBUG:  generating subplan XXX_3 for subquery SELECT DISTINCT USERS_TABLE.VALUE_2 FROM PUBLIC.USERS_TABLE, PUBLIC.EVENTS_TABLE WHERE ((USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.=) EVENTS_TABLE.VALUE_2) AND (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<) 2))
+DEBUG:  generating subplan XXX_4 for subquery SELECT USER_ID FROM SUBQUERY_EXECUTOR.USERS_TABLE_LOCAL WHERE (USER_ID OPERATOR(UX_CATALOG.=) 2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR, (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) BAZ, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_4'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAW WHERE ((FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (BAZ.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID) AND (BAR.USER_ID OPERATOR(UX_CATALOG.=) BAW.USER_ID))
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SET uxmpp.enable_repartition_joins to OFF;
+-- final query is router
+SELECT
+	count(*)
+FROM
+(
+	SELECT value_2 FROM users_table WHERE user_id = 1 OFFSET 0
+) as foo,
+(
+	SELECT user_id FROM users_table  WHERE user_id = 2 OFFSET 0
+) as bar
+WHERE foo.value_2 = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 1) OFFSET 0
+DEBUG:  generating subplan XXX_2 for subquery SELECT USER_ID FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 2) OFFSET 0
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT "intermediate_result".USER_ID FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(USER_ID INTEGER)) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+    18
+(1 row)
+
+-- final query is real-time
+SELECT
+	count(*)
+FROM
+(
+	SELECT value_2 FROM users_table WHERE user_id = 1 OFFSET 0
+) as foo,
+(
+	SELECT user_id FROM users_table  WHERE user_id != 2
+) as bar
+WHERE foo.value_2 = bar.user_id;
+DEBUG:  generating subplan XXX_1 for subquery SELECT VALUE_2 FROM PUBLIC.USERS_TABLE WHERE (USER_ID OPERATOR(UX_CATALOG.=) 1) OFFSET 0
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".VALUE_2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VALUE_2 INTEGER)) FOO, (SELECT USERS_TABLE.USER_ID FROM PUBLIC.USERS_TABLE WHERE (USERS_TABLE.USER_ID OPERATOR(UX_CATALOG.<>) 2)) BAR WHERE (FOO.VALUE_2 OPERATOR(UX_CATALOG.=) BAR.USER_ID)
+ COUNT
+---------------------------------------------------------------------
+   103
+(1 row)
+
+SET client_min_messages TO DEFAULT;
+DROP SCHEMA subquery_executor CASCADE;
+NOTICE:  drop cascades to table USERS_TABLE_LOCAL
+SET search_path TO public;

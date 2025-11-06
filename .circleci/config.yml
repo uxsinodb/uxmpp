@@ -1,0 +1,999 @@
+version: 2.1
+orbs:
+  codecov: codecov/codecov@1.1.1
+  azure-cli: circleci/azure-cli@1.0.0
+
+parameters:
+  image_suffix:
+    type: string
+    default: '-v7e4468f'
+  ux13_version:
+    type: string
+    default: '13.9'
+  ux14_version:
+    type: string
+    default: '14.6'
+  ux15_version:
+    type: string
+    default: '15.1'
+  upgrade_ux_versions:
+    type: string
+    default: '13.9-14.6-15.1'
+  style_checker_tools_version:
+    type: string
+    default: '0.8.18'
+  flaky_test:
+    type: string
+    default: ''
+  flaky_test_runs_per_job:
+    type: integer
+    default: 50
+  skip_flaky_tests:
+    type: boolean
+    default: false
+
+commands:
+  install_extension:
+    parameters:
+      ux_major:
+        description: 'uxdb major version to use'
+        type: integer
+    steps:
+      - run:
+          name: 'Install Extension'
+          command: |
+            tar xfv "${CIRCLE_WORKING_DIRECTORY}/install-<< parameters.ux_major >>.tar" --directory /
+
+  configure:
+    steps:
+      - run:
+          name: 'Configure'
+          command: |
+            chown -R circleci .
+            gosu circleci ./configure --without-ux-version-check
+
+  enable_core:
+    steps:
+      - run:
+          name: 'Enable core dumps'
+          command: |
+            ulimit -c unlimited
+
+  save_regressions:
+    steps:
+      - run:
+          name: 'Regressions'
+          command: |
+            if [ -f "src/test/regress/regression.diffs" ]; then
+              cat src/test/regress/regression.diffs
+              exit 1
+            fi
+          when: on_fail
+      - store_artifacts:
+          name: 'Save regressions'
+          path: src/test/regress/regression.diffs
+
+  save_logs_and_results:
+    steps:
+      - store_artifacts:
+          name: 'Save mitmproxy output (failure test specific)'
+          path: src/test/regress/proxy.output
+      - store_artifacts:
+          name: 'Save results'
+          path: src/test/regress/results/
+      - store_artifacts:
+          name: 'Save coordinator log'
+          path: src/test/regress/tmp_check/master/log
+      - store_artifacts:
+          name: 'Save worker1 log'
+          path: src/test/regress/tmp_check/worker.57637/log
+      - store_artifacts:
+          name: 'Save worker2 log'
+          path: src/test/regress/tmp_check/worker.57638/log
+
+  stack_trace:
+    steps:
+      - run:
+          name: 'Print stack traces'
+          command: |
+            ./ci/print_stack_trace.sh
+          when: on_fail
+
+  coverage:
+    parameters:
+      flags:
+        description: 'codecov flags'
+        type: string
+    steps:
+    - codecov/upload:
+        flags: '<< parameters.flags >>'
+    - run:
+        name: 'Create codeclimate coverage'
+        command: |
+          lcov --directory . --capture --output-file lcov.info
+          lcov --remove lcov.info -o lcov.info '/usr/*'
+          sed "s=^SF:$PWD/=SF:=g" -i lcov.info # relative pats are required by codeclimate
+          mkdir -p /tmp/codeclimate
+          cc-test-reporter format-coverage -t lcov -o /tmp/codeclimate/$CIRCLE_JOB.json lcov.info
+    - persist_to_workspace:
+        root: /tmp
+        paths:
+          - codeclimate/*.json
+
+jobs:
+  build:
+    description: Build the uxmpp extension
+    parameters:
+      ux_major:
+        description: uxdb major version building uxmpp for
+        type: integer
+      image:
+        description: docker image to use for the build
+        type: string
+        default: uxmpp/extbuilder
+      image_tag:
+        description: tag to use for the docker image
+        type: string
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    steps:
+      - checkout
+      - run:
+          name: 'Configure, Build, and Install'
+          command: |
+            ./ci/build-uxmpp.sh
+      - persist_to_workspace:
+          root: .
+          paths:
+            - build-<< parameters.ux_major >>/*
+            - install-<<parameters.ux_major >>.tar
+
+  check-style:
+    docker:
+      - image: 'uxmpp/stylechecker:<< pipeline.parameters.style_checker_tools_version >><< pipeline.parameters.image_suffix >>'
+    steps:
+      - checkout
+      - run:
+          name: 'Check Style'
+          command: uxmpp_indent --check
+      - run:
+          name: 'Fix whitespace'
+          command: ci/editorconfig.sh && git diff --exit-code
+      - run:
+          name: 'Remove useless declarations'
+          command: ci/remove_useless_declarations.sh && git diff --cached --exit-code
+      - run:
+          name: 'Normalize test output'
+          command: ci/normalize_expected.sh && git diff --exit-code
+      - run:
+          name: 'Check for C-style comments in migration files'
+          command: ci/disallow_c_comments_in_migrations.sh && git diff --exit-code
+      - run:
+          name: 'Check for comment--cached ns that start with # character in spec files'
+          command: ci/disallow_hash_comments_in_spec_files.sh && git diff --exit-code
+      - run:
+          name: 'Check for gitignore entries .for source files'
+          command: ci/fix_gitignore.sh && git diff --exit-code
+      - run:
+          name: 'Check for lengths of changelog entries'
+          command: ci/disallow_long_changelog_entries.sh
+      - run:
+          name: 'Check for banned C API usage'
+          command: ci/banned.h.sh
+      - run:
+          name: 'Check for tests missing in schedules'
+          command: ci/check_all_tests_are_run.sh
+      - run:
+          name: 'Check if all CI scripts are actually run'
+          command: ci/check_all_ci_scripts_are_run.sh
+      - run:
+          name: 'Check if all GUCs are sorted alphabetically'
+          command: ci/check_gucs_are_alphabetically_sorted.sh
+
+  check-sql-snapshots:
+    docker:
+      - image: 'uxmpp/extbuilder:latest'
+    steps:
+      - checkout
+      - run:
+          name: 'Check Snapshots'
+          command: ci/check_sql_snapshots.sh
+
+  test-ux-upgrade:
+    description: Runs uxdb upgrade tests
+    parameters:
+      old_ux_major:
+        description: 'uxdb major version to use before the upgrade'
+        type: integer
+      new_ux_major:
+        description: 'uxdb major version to upgrade to'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/uxupgradetester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install_extension:
+          ux_major: << parameters.old_ux_major >>
+      - install_extension:
+          ux_major: << parameters.new_ux_major >>
+      - configure
+      - enable_core
+      - run:
+          name: 'Install and test uxdb upgrade'
+          command: |
+            gosu circleci \
+              make -C src/test/regress \
+                check-ux-upgrade \
+                old-bindir=/usr/lib/uxsinodb/<< parameters.old_ux_major >>/bin \
+                new-bindir=/usr/lib/uxsinodb/<< parameters.new_ux_major >>/bin
+          no_output_timeout: 2m
+      - run:
+          name: 'Copy ux_upgrade logs for newData dir'
+          command: |
+            mkdir -p /tmp/ux_upgrade_newData_logs
+            if ls src/test/regress/tmp_upgrade/newData/*.log 1> /dev/null 2>&1; then
+                cp src/test/regress/tmp_upgrade/newData/*.log /tmp/ux_upgrade_newData_logs
+            fi
+          when: on_fail
+      - store_artifacts:
+          name: 'Save ux_upgrade logs for newData dir'
+          path: /tmp/ux_upgrade_newData_logs
+      - save_logs_and_results
+      - save_regressions
+      - stack_trace
+      - coverage:
+          flags: 'test_<< parameters.old_ux_major >>_<< parameters.new_ux_major >>,upgrade'
+
+  test-arbitrary-configs:
+    description: Runs tests on arbitrary configs
+    parallelism: 6
+    parameters:
+      ux_major:
+        description: 'uxdb major version to use'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/failtester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    resource_class: xlarge
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install_extension:
+          ux_major: << parameters.ux_major >>
+      - configure
+      - enable_core
+      - run:
+          name: 'Test arbitrary configs'
+          command: |
+            TESTS=$(src/test/regress/uxmpp_tests/print_test_names.py | circleci tests split)
+            # Our test suite expects comma separated values
+            TESTS=$(echo $TESTS | tr ' ' ',')
+            # TESTS will contain subset of configs that will be run on a container and we use multiple containers
+            # to run the test suite
+            gosu circleci \
+              make -C src/test/regress \
+                check-arbitrary-configs parallel=4 CONFIGS=$TESTS
+          no_output_timeout: 2m
+      - run:
+          name: 'Show regressions'
+          command: |
+            find src/test/regress/tmp_uxmpp_test/ -name "regression*.diffs" -exec cat {} +
+            lines=$(find src/test/regress/tmp_uxmpp_test/ -name "regression*.diffs" | wc -l)
+            if [ $lines -ne 0 ]; then
+               exit 1
+            fi
+
+          when: on_fail
+      - run:
+          name: 'Copy logfiles'
+          command: |
+            mkdir src/test/regress/tmp_uxmpp_test/logfiles
+            find src/test/regress/tmp_uxmpp_test/ -name "logfile_*" -exec cp -t src/test/regress/tmp_uxmpp_test/logfiles/ {} +
+          when: on_fail
+      - store_artifacts:
+          name: 'Save logfiles'
+          path: src/test/regress/tmp_uxmpp_test/logfiles
+      - save_logs_and_results
+      - stack_trace
+      - coverage:
+          flags: 'test_<< parameters.ux_major >>,upgrade'
+
+  test-uxmpp-upgrade:
+    description: Runs uxmpp upgrade tests
+    parameters:
+      ux_major:
+        description: 'uxdb major version'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/uxmppupgradetester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - configure
+      - enable_core
+      - run:
+          name: 'Install and test uxmpp upgrade'
+          command: |
+            # run make check-uxmpp-upgrade for all uxmpp versions
+            # the image has ${UXMPP_VERSIONS} set with all verions it contains the binaries of
+            for uxmpp_version in ${UXMPP_VERSIONS}; do \
+              gosu circleci \
+                make -C src/test/regress \
+                  check-uxmpp-upgrade \
+                  bindir=/usr/lib/uxsinodb/${UX_MAJOR}/bin \
+                  uxmpp-old-version=${uxmpp_version} \
+                  uxmpp-pre-tar=/install-ux${UX_MAJOR}-uxmpp${uxmpp_version}.tar \
+                  uxmpp-post-tar=/home/circleci/project/install-$UX_MAJOR.tar; \
+            done;
+
+            # run make check-uxmpp-upgrade-mixed for all uxmpp versions
+            # the image has ${UXMPP_VERSIONS} set with all verions it contains the binaries of
+            for uxmpp_version in ${UXMPP_VERSIONS}; do \
+              gosu circleci \
+                make -C src/test/regress \
+                  check-uxmpp-upgrade-mixed \
+                  uxmpp-old-version=${uxmpp_version} \
+                  bindir=/usr/lib/uxsinodb/${UX_MAJOR}/bin \
+                  uxmpp-pre-tar=/install-ux${UX_MAJOR}-uxmpp${uxmpp_version}.tar \
+                  uxmpp-post-tar=/home/circleci/project/install-$UX_MAJOR.tar; \
+            done;
+          no_output_timeout: 2m
+      - save_logs_and_results
+      - save_regressions
+      - stack_trace
+      - coverage:
+          flags: 'test_<< parameters.ux_major >>,upgrade'
+
+  test-uxmpp:
+    description: Runs the common tests of uxmpp
+    parameters:
+      ux_major:
+        description: 'uxdb major version'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/exttester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+      make:
+        description: 'make target'
+        type: string
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install_extension:
+          ux_major: << parameters.ux_major >>
+      - configure
+      - enable_core
+      - run:
+          name: 'Run Test'
+          command: |
+            gosu circleci make -C src/test/regress << parameters.make >>
+          no_output_timeout: 2m
+      - save_logs_and_results
+      - save_regressions
+      - stack_trace
+      - coverage:
+          flags: 'test_<< parameters.ux_major >>,<< parameters.make >>'
+
+  tap-test-uxmpp:
+    description: Runs tap tests for uxmpp
+    parameters:
+      ux_major:
+        description: 'uxdb major version'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/exttester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+      suite:
+        description: 'name of the tap test suite to run'
+        type: string
+      make:
+        description: 'make target'
+        type: string
+        default: installcheck
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - install_extension:
+          ux_major: << parameters.ux_major >>
+      - configure
+      - enable_core
+      - run:
+          name: 'Run Test'
+          command: |
+            gosu circleci make -C src/test/<< parameters.suite >> << parameters.make >>
+          no_output_timeout: 2m
+      - store_artifacts:
+          name: 'Save tap logs'
+          path: /home/circleci/project/src/test/<< parameters.suite >>/tmp_check/log
+      - save_logs_and_results
+      - stack_trace
+      - coverage:
+          flags: 'test_<< parameters.ux_major >>,tap_<< parameters.suite >>_<< parameters.make >>'
+
+  check-merge-to-enterprise:
+    docker:
+      - image: uxmpp/extbuilder:<< pipeline.parameters.ux13_version >>
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - run:
+          command: |
+            ci/check_enterprise_merge.sh
+
+  ch_benchmark:
+    docker:
+      - image: buildpack-deps:stretch
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - azure-cli/install
+      - azure-cli/login-with-service-principal
+      - run:
+          command: |
+            cd ./src/test/hammerdb
+            sh run_hammerdb.sh uxmppbot_ch_benchmark_rg
+          name: install dependencies and run ch_benchmark tests
+          no_output_timeout: 20m
+
+  tpcc_benchmark:
+    docker:
+      - image: buildpack-deps:stretch
+    working_directory: /home/circleci/project
+    steps:
+      - checkout
+      - azure-cli/install
+      - azure-cli/login-with-service-principal
+      - run:
+          command: |
+            cd ./src/test/hammerdb
+            sh run_hammerdb.sh uxmppbot_tpcc_benchmark_rg
+          name: install dependencies and run ch_benchmark tests
+          no_output_timeout: 20m
+
+  test-flakyness:
+    description: Runs a test multiple times to see if it's flaky
+    parallelism: 32
+    parameters:
+      ux_major:
+        description: 'uxdb major version'
+        type: integer
+      image:
+        description: 'docker image to use as for the tests'
+        type: string
+        default: uxmpp/failtester
+      image_tag:
+        description: 'docker image tag to use'
+        type: string
+      test:
+        description: 'the test file path that should be run multiple times'
+        type: string
+        default: ''
+      runs:
+        description: 'number of times that the test should be run in total'
+        type: integer
+        default: 8
+      skip:
+        description: 'A flag to bypass flaky test detection.'
+        type: boolean
+        default: false
+    docker:
+      - image: '<< parameters.image >>:<< parameters.image_tag >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    resource_class: small
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: 'Detect regression tests need to be ran'
+          command: |
+            skip=<< parameters.skip >>
+            if [ "$skip" = true ]; then
+                echo "Skipping flaky test detection."
+                circleci-agent step halt
+            fi
+
+            testForDebugging="<< parameters.test >>"
+
+            if [ -z "$testForDebugging" ]; then
+              detected_changes=$(git diff origin/main... --name-only --diff-filter=AM | (grep 'src/test/regress/sql/.*.sql\|src/test/regress/spec/.*.spec' || true))
+              tests=${detected_changes}
+            else
+              tests=$testForDebugging;
+            fi
+
+            if [ -z "$tests" ]; then
+                echo "No test found."
+                circleci-agent step halt
+            else
+              echo "Detected tests " $tests
+            fi
+
+            echo export tests=\""$tests"\" >> "$BASH_ENV"
+            source "$BASH_ENV"
+      - install_extension:
+          ux_major: << parameters.ux_major >>
+      - configure
+      - enable_core
+      - run:
+          name: 'Run minimal tests'
+          command: |
+            tests_array=($tests)
+            for test in "${tests_array[@]}"
+            do
+                test_name=$(echo "$test" | sed -r "s/.+\/(.+)\..+/\1/")
+                gosu circleci src/test/regress/uxmpp_tests/run_test.py $test_name --repeat << parameters.runs >> --use-base-schedule --use-whole-schedule-line
+            done
+          no_output_timeout: 2m
+      - save_logs_and_results
+      - save_regressions
+      - stack_trace
+
+  upload-coverage:
+    docker:
+      - image: 'uxmpp/exttester:<< pipeline.parameters.ux15_version >><< pipeline.parameters.image_suffix >>'
+    working_directory: /home/circleci/project
+    steps:
+      - attach_workspace:
+          at: .
+      - run:
+          name: Upload coverage results to Code Climate
+          command: |
+            cc-test-reporter sum-coverage codeclimate/*.json -o total.json
+            cc-test-reporter upload-coverage -i total.json
+
+workflows:
+  version: 2
+  flaky_test_debugging:
+    when: << pipeline.parameters.flaky_test >>
+    jobs:
+      - build:
+          name: build-flaky-15
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+
+      - test-flakyness:
+          name: 'test-15_flaky'
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+          requires: [build-flaky-15]
+          test: '<< pipeline.parameters.flaky_test >>'
+          runs: << pipeline.parameters.flaky_test_runs_per_job >>
+
+  build_and_test:
+    when:
+      not: << pipeline.parameters.flaky_test >>
+    jobs:
+      - build:
+          name: build-13
+          ux_major: 13
+          image_tag: '<< pipeline.parameters.ux13_version >>'
+      - build:
+          name: build-14
+          ux_major: 14
+          image_tag: '<< pipeline.parameters.ux14_version >>'
+      - build:
+          name: build-15
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+
+      - check-style
+      - check-sql-snapshots
+
+      - test-uxmpp: &test-uxmpp-13
+          name: 'test-13_check-multi'
+          make: check-multi
+          ux_major: 13
+          image_tag: '<< pipeline.parameters.ux13_version >>'
+          requires: [build-13]
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-multi-1'
+          make: check-multi-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-mx'
+          make: check-multi-mx
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-vanilla'
+          make: check-vanilla
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-isolation'
+          make: check-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-operations'
+          make: check-operations
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-follower-cluster'
+          make: check-follower-cluster
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-columnar'
+          make: check-columnar
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-columnar-isolation'
+          make: check-columnar-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-failure'
+          image: uxmpp/failtester
+          make: check-failure
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise'
+          make: check-enterprise
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise-isolation'
+          make: check-enterprise-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise-isolation-logicalrep-1'
+          make: check-enterprise-isolation-logicalrep-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise-isolation-logicalrep-2'
+          make: check-enterprise-isolation-logicalrep-2
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise-isolation-logicalrep-3'
+          make: check-enterprise-isolation-logicalrep-3
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-enterprise-failure'
+          image: uxmpp/failtester
+          make: check-enterprise-failure
+      - test-uxmpp:
+          <<:  *test-uxmpp-13
+          name: 'test-13_check-split'
+          make: check-split
+
+      - test-uxmpp: &test-uxmpp-14
+          name: 'test-14_check-split'
+          make: check-split
+          ux_major: 14
+          image_tag: '<< pipeline.parameters.ux14_version >>'
+          requires: [build-14]
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise'
+          make: check-enterprise
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise-isolation'
+          make: check-enterprise-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise-isolation-logicalrep-1'
+          make: check-enterprise-isolation-logicalrep-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise-isolation-logicalrep-2'
+          make: check-enterprise-isolation-logicalrep-2
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise-isolation-logicalrep-3'
+          make: check-enterprise-isolation-logicalrep-3
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-enterprise-failure'
+          image: uxmpp/failtester
+          make: check-enterprise-failure
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-multi'
+          make: check-multi
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-multi-1'
+          make: check-multi-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-mx'
+          make: check-multi-mx
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-vanilla'
+          make: check-vanilla
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-isolation'
+          make: check-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-operations'
+          make: check-operations
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-follower-cluster'
+          make: check-follower-cluster
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-columnar'
+          make: check-columnar
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-columnar-isolation'
+          make: check-columnar-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-14
+          name: 'test-14_check-failure'
+          image: uxmpp/failtester
+          make: check-failure
+
+      - test-uxmpp: &test-uxmpp-15
+          name: 'test-15_check-split'
+          make: check-split
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+          requires: [build-15]
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise'
+          make: check-enterprise
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise-isolation'
+          make: check-enterprise-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise-isolation-logicalrep-1'
+          make: check-enterprise-isolation-logicalrep-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise-isolation-logicalrep-2'
+          make: check-enterprise-isolation-logicalrep-2
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise-isolation-logicalrep-3'
+          make: check-enterprise-isolation-logicalrep-3
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-enterprise-failure'
+          image: uxmpp/failtester
+          make: check-enterprise-failure
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-multi'
+          make: check-multi
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-multi-1'
+          make: check-multi-1
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-mx'
+          make: check-multi-mx
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-vanilla'
+          make: check-vanilla
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-isolation'
+          make: check-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-operations'
+          make: check-operations
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-follower-cluster'
+          make: check-follower-cluster
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-columnar'
+          make: check-columnar
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-columnar-isolation'
+          make: check-columnar-isolation
+      - test-uxmpp:
+          <<:  *test-uxmpp-15
+          name: 'test-15_check-failure'
+          image: uxmpp/failtester
+          make: check-failure
+
+      - tap-test-uxmpp: &tap-test-uxmpp-13
+          name: 'test-13_tap-recovery'
+          suite: recovery
+          ux_major: 13
+          image_tag: '<< pipeline.parameters.ux13_version >>'
+          requires: [build-13]
+      - tap-test-uxmpp:
+          <<:  *tap-test-uxmpp-13
+          name: 'test-13_tap-columnar-freezing'
+          suite: columnar_freezing
+
+      - tap-test-uxmpp: &tap-test-uxmpp-14
+          name: 'test-14_tap-recovery'
+          suite: recovery
+          ux_major: 14
+          image_tag: '<< pipeline.parameters.ux14_version >>'
+          requires: [build-14]
+      - tap-test-uxmpp:
+          <<:  *tap-test-uxmpp-14
+          name: 'test-14_tap-columnar-freezing'
+          suite: columnar_freezing
+
+      - tap-test-uxmpp: &tap-test-uxmpp-15
+          name: 'test-15_tap-recovery'
+          suite: recovery
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+          requires: [build-15]
+      - tap-test-uxmpp:
+          <<:  *tap-test-uxmpp-15
+          name: 'test-15_tap-columnar-freezing'
+          suite: columnar_freezing
+
+      - test-arbitrary-configs:
+          name: 'test-13_check-arbitrary-configs'
+          ux_major: 13
+          image_tag: '<< pipeline.parameters.ux13_version >>'
+          requires: [build-13]
+
+      - test-arbitrary-configs:
+          name: 'test-14_check-arbitrary-configs'
+          ux_major: 14
+          image_tag: '<< pipeline.parameters.ux14_version >>'
+          requires: [build-14]
+
+      - test-arbitrary-configs:
+          name: 'test-15_check-arbitrary-configs'
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+          requires: [build-15]
+
+      - test-ux-upgrade:
+          name: 'test-13-14_check-ux-upgrade'
+          old_ux_major: 13
+          new_ux_major: 14
+          image_tag: '<< pipeline.parameters.upgrade_ux_versions >>'
+          requires: [build-13, build-14]
+
+      - test-ux-upgrade:
+          name: 'test-14-15_check-ux-upgrade'
+          old_ux_major: 14
+          new_ux_major: 15
+          image_tag: '<< pipeline.parameters.upgrade_ux_versions >>'
+          requires: [build-14, build-15]
+
+      - test-uxmpp-upgrade:
+          name: test-13_check-uxmpp-upgrade
+          ux_major: 13
+          image_tag: '<< pipeline.parameters.ux13_version >>'
+          requires: [build-13]
+
+      - upload-coverage:
+          requires:
+            - test-13_check-multi
+            - test-13_check-multi-1
+            - test-13_check-mx
+            - test-13_check-vanilla
+            - test-13_check-isolation
+            - test-13_check-operations
+            - test-13_check-follower-cluster
+            - test-13_check-columnar
+            - test-13_check-columnar-isolation
+            - test-13_tap-recovery
+            - test-13_tap-columnar-freezing
+            - test-13_check-failure
+            - test-13_check-enterprise
+            - test-13_check-enterprise-isolation
+            - test-13_check-enterprise-isolation-logicalrep-1
+            - test-13_check-enterprise-isolation-logicalrep-2
+            - test-13_check-enterprise-isolation-logicalrep-3
+            - test-13_check-enterprise-failure
+            - test-13_check-split
+            - test-13_check-arbitrary-configs
+            - test-14_check-multi
+            - test-14_check-multi-1
+            - test-14_check-mx
+            - test-14_check-vanilla
+            - test-14_check-isolation
+            - test-14_check-operations
+            - test-14_check-follower-cluster
+            - test-14_check-columnar
+            - test-14_check-columnar-isolation
+            - test-14_tap-recovery
+            - test-14_tap-columnar-freezing
+            - test-14_check-failure
+            - test-14_check-enterprise
+            - test-14_check-enterprise-isolation
+            - test-14_check-enterprise-isolation-logicalrep-1
+            - test-14_check-enterprise-isolation-logicalrep-2
+            - test-14_check-enterprise-isolation-logicalrep-3
+            - test-14_check-enterprise-failure
+            - test-14_check-split
+            - test-14_check-arbitrary-configs
+            - test-15_check-multi
+            - test-15_check-multi-1
+            - test-15_check-mx
+            - test-15_check-vanilla
+            - test-15_check-isolation
+            - test-15_check-operations
+            - test-15_check-follower-cluster
+            - test-15_check-columnar
+            - test-15_check-columnar-isolation
+            - test-15_tap-recovery
+            - test-15_tap-columnar-freezing
+            - test-15_check-failure
+            - test-15_check-enterprise
+            - test-15_check-enterprise-isolation
+            - test-15_check-enterprise-isolation-logicalrep-1
+            - test-15_check-enterprise-isolation-logicalrep-2
+            - test-15_check-enterprise-isolation-logicalrep-3
+            - test-15_check-enterprise-failure
+            - test-15_check-split
+            - test-15_check-arbitrary-configs
+            - test-13-14_check-ux-upgrade
+            - test-14-15_check-ux-upgrade
+            - test-13_check-uxmpp-upgrade
+
+      - ch_benchmark:
+          requires: [build-13]
+          filters:
+            branches:
+              only:
+                - /ch_benchmark\/.*/ # match with ch_benchmark/ prefix
+      - tpcc_benchmark:
+          requires: [build-13]
+          filters:
+            branches:
+              only:
+                - /tpcc_benchmark\/.*/ # match with tpcc_benchmark/ prefix
+      - test-flakyness:
+          name: 'test-15_flaky'
+          ux_major: 15
+          image_tag: '<< pipeline.parameters.ux15_version >>'
+          requires: [build-15]
+          skip: << pipeline.parameters.skip_flaky_tests >>

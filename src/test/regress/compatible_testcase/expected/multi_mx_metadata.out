@@ -1,0 +1,383 @@
+-- Test creation of mx tables and metadata syncing
+-- Temporarily disable automatic 2PC recovery
+ALTER SYSTEM SET uxmpp.recover_2pc_interval TO -1;
+SELECT UX_RELOAD_CONF();
+ UX_RELOAD_CONF
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- ux 10 and ux 11 has different error messages for acl checks
+-- so catch them and print only one type of error message to prevent
+-- multiple output test files
+CREATE OR REPLACE FUNCTION raise_failed_aclcheck(query text) RETURNS void AS $$
+BEGIN
+    EXECUTE query;
+    EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM LIKE 'must be owner of%' THEN
+        RAISE 'must be owner of the object';
+    END IF;
+END;
+$$LANGUAGE pluxsql;
+-- get rid of the previously created entries in ux_dist_transaction
+-- for the sake of getting consistent results in this test file
+TRUNCATE ux_dist_transaction;
+CREATE TABLE distributed_mx_table (
+    key text primary key,
+    value jsonb,
+    some_val bigserial
+);
+CREATE INDEX ON distributed_mx_table USING GIN (value);
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count TO 4;
+SELECT CREATE_DISTRIBUTED_TABLE('DISTRIBUTED_MX_TABLE', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Verify that we've logged commit records
+SELECT COUNT(*) FROM ux_dist_transaction;
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- Confirm that the metadata transactions have been committed
+SELECT RECOVER_PREPARED_TRANSACTIONS();
+ RECOVER_PREPARED_TRANSACTIONS
+---------------------------------------------------------------------
+                             0
+(1 row)
+
+-- Verify that the commit records have been removed
+SELECT COUNT(*) FROM ux_dist_transaction;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+\c - - - :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='DISTRIBUTED_MX_TABLE'::regclass;
+  COLUMN  |  TYPE  |                                MODIFIERS
+---------------------------------------------------------------------
+ KEY      | TEXT   | not null
+ VALUE    | JSONB  |
+ SOME_VAL | BIGINT | not null default NEXTVAL('DISTRIBUTED_MX_TABLE_SOME_VAL_SEQ'::REGCLASS)
+(3 rows)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM index_attrs WHERE
+    relid = 'DISTRIBUTED_MX_TABLE_PKEY'::regclass;
+ COLUMN | TYPE | DEFINITION
+---------------------------------------------------------------------
+ KEY    | TEXT | KEY
+(1 row)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM index_attrs WHERE
+    relid = 'DISTRIBUTED_MX_TABLE_VALUE_IDX'::regclass;
+ COLUMN | TYPE | DEFINITION
+---------------------------------------------------------------------
+ VALUE  | TEXT | VALUE
+(1 row)
+
+SELECT repmodel FROM ux_dist_partition
+WHERE logicalrelid = 'DISTRIBUTED_MX_TABLE'::regclass;
+ REPMODEL
+---------------------------------------------------------------------
+ s
+(1 row)
+
+SELECT COUNT(*) FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'DISTRIBUTED_MX_TABLE'::regclass;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+\c - - - :WORKER_2_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='DISTRIBUTED_MX_TABLE'::regclass;
+  COLUMN  |  TYPE  |                                MODIFIERS
+---------------------------------------------------------------------
+ KEY      | TEXT   | not null
+ VALUE    | JSONB  |
+ SOME_VAL | BIGINT | not null default NEXTVAL('DISTRIBUTED_MX_TABLE_SOME_VAL_SEQ'::REGCLASS)
+(3 rows)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM index_attrs WHERE
+    relid = 'DISTRIBUTED_MX_TABLE_PKEY'::regclass;
+ COLUMN | TYPE | DEFINITION
+---------------------------------------------------------------------
+ KEY    | TEXT | KEY
+(1 row)
+
+SELECT "COLUMN", "TYPE", "DEFINITION" FROM index_attrs WHERE
+    relid = 'DISTRIBUTED_MX_TABLE_VALUE_IDX'::regclass;
+ COLUMN | TYPE | DEFINITION
+---------------------------------------------------------------------
+ VALUE  | TEXT | VALUE
+(1 row)
+
+SELECT repmodel FROM ux_dist_partition
+WHERE logicalrelid = 'DISTRIBUTED_MX_TABLE'::regclass;
+ REPMODEL
+---------------------------------------------------------------------
+ s
+(1 row)
+
+SELECT COUNT(*) FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'DISTRIBUTED_MX_TABLE'::regclass;
+ COUNT
+---------------------------------------------------------------------
+     4
+(1 row)
+
+-- Create a table and then roll back the transaction
+\c - - - :MASTER_PORT
+SET uxmpp.shard_replication_factor TO 1;
+BEGIN;
+CREATE TABLE should_not_exist (
+    key text primary key,
+    value jsonb
+);
+SELECT CREATE_DISTRIBUTED_TABLE('SHOULD_NOT_EXIST', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+ABORT;
+-- Verify that the table does not exist on the worker
+\c - - - :WORKER_1_PORT
+SELECT COUNT(*) FROM ux_tables WHERE tablename = 'SHOULD_NOT_EXIST';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- Ensure that we don't allow prepare on a metadata transaction
+\c - - - :MASTER_PORT
+SET uxmpp.shard_replication_factor TO 1;
+BEGIN;
+CREATE TABLE should_not_exist (
+    key text primary key,
+    value jsonb
+);
+SELECT CREATE_DISTRIBUTED_TABLE('SHOULD_NOT_EXIST', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+PREPARE TRANSACTION 'this_should_fail';
+ERROR:  cannot use 2PC in transactions involving multiple servers
+-- now show that we can create tables and schemas withing a single transaction
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS uxmpp_mx_schema_for_xacts;
+SET search_path TO uxmpp_mx_schema_for_xacts;
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count TO 1;
+CREATE TABLE objects_for_xacts (
+    id bigint PRIMARY KEY,
+    name text NOT NULL
+);
+SELECT CREATE_DISTRIBUTED_TABLE('OBJECTS_FOR_XACTS', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+-- see that the table actually created and distributed
+\c - - - :WORKER_1_PORT
+SELECT repmodel FROM ux_dist_partition
+WHERE logicalrelid = 'UXMPP_MX_SCHEMA_FOR_XACTS.OBJECTS_FOR_XACTS'::regclass;
+ REPMODEL
+---------------------------------------------------------------------
+ s
+(1 row)
+
+SELECT COUNT(*) FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'UXMPP_MX_SCHEMA_FOR_XACTS.OBJECTS_FOR_XACTS'::regclass;
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+\c - - - :MASTER_PORT
+SET uxmpp.shard_replication_factor TO 1;
+-- now show that we can rollback on creating mx table, but shards remain....
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS uxmpp_mx_schema_for_xacts;
+NOTICE:  schema "UXMPP_MX_SCHEMA_FOR_XACTS" already exists, skipping
+SET search_path TO uxmpp_mx_schema_for_xacts;
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count TO 2;
+CREATE TABLE objects_for_xacts2 (
+    id bigint PRIMARY KEY,
+    name text NOT NULL
+);
+SELECT CREATE_DISTRIBUTED_TABLE('OBJECTS_FOR_XACTS2', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+ROLLBACK;
+-- show that the table not exists on the coordinator
+SELECT COUNT(*) FROM ux_tables WHERE tablename = 'OBJECTS_FOR_XACTS2' and schemaname = 'UXMPP_MX_SCHEMA_FOR_XACTS';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+\c - - - :WORKER_1_PORT
+-- the distributed table not exists on the worker node
+SELECT COUNT(*) FROM ux_tables WHERE tablename = 'OBJECTS_FOR_XACTS2' and schemaname = 'UXMPP_MX_SCHEMA_FOR_XACTS';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- shard also does not exist since we create shards in a transaction
+SELECT COUNT(*) FROM ux_tables WHERE tablename LIKE 'OBJECTS_FOR_XACTS2_%' and schemaname = 'UXMPP_MX_SCHEMA_FOR_XACTS';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- make sure that uxmpp_drop_all_shards does not work from the worker nodes
+SELECT uxmpp_drop_all_shards('UXMPP_MX_SCHEMA_FOR_XACTS.OBJECTS_FOR_XACTS'::regclass, 'UXMPP_MX_SCHEMA_FOR_XACTS', 'OBJECTS_FOR_XACTS');
+ERROR:  operation is not allowed on this node
+HINT:  Connect to the coordinator and run it again.
+-- Ensure ux_dist_transaction is empty for test
+SELECT RECOVER_PREPARED_TRANSACTIONS();
+ RECOVER_PREPARED_TRANSACTIONS
+---------------------------------------------------------------------
+                             0
+(1 row)
+
+-- Create some "fake" prepared transactions to recover
+\c - - - :WORKER_1_PORT
+BEGIN;
+CREATE TABLE should_abort (value int);
+PREPARE TRANSACTION 'UXMPP_0_SHOULD_ABORT';
+BEGIN;
+CREATE TABLE should_commit (value int);
+PREPARE TRANSACTION 'UXMPP_0_SHOULD_COMMIT';
+BEGIN;
+CREATE TABLE should_be_sorted_into_middle (value int);
+PREPARE TRANSACTION 'UXMPP_0_SHOULD_BE_SORTED_INTO_MIDDLE';
+\c - - - :MASTER_PORT
+-- Add "fake" ux_dist_transaction records and run recovery
+SELECT groupid AS worker_1_group FROM ux_dist_node WHERE nodeport = :WORKER_1_PORT \gset
+INSERT INTO ux_dist_transaction VALUES (:WORKER_1_GROUP, 'UXMPP_0_SHOULD_COMMIT');
+INSERT INTO ux_dist_transaction VALUES (:WORKER_1_GROUP, 'UXMPP_0_SHOULD_BE_FORGOTTEN');
+SELECT RECOVER_PREPARED_TRANSACTIONS();
+ RECOVER_PREPARED_TRANSACTIONS
+---------------------------------------------------------------------
+                             3
+(1 row)
+
+SELECT COUNT(*) FROM ux_dist_transaction;
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- Confirm that transactions were correctly rolled forward
+\c - - - :WORKER_1_PORT
+SELECT COUNT(*) FROM ux_tables WHERE tablename = 'SHOULD_ABORT';
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM ux_tables WHERE tablename = 'SHOULD_COMMIT';
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+\c - - - :MASTER_PORT
+CREATE USER NO_ACCESS_MX;
+SET ROLE NO_ACCESS_MX;
+SELECT raise_failed_aclcheck($$
+    DROP TABLE distributed_mx_table;
+$$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+SELECT raise_failed_aclcheck($$
+    SELECT master_remove_distributed_table_metadata_from_workers('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+ $$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+SELECT raise_failed_aclcheck($$
+    SELECT uxmpp_drop_all_shards('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+$$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+SELECT raise_failed_aclcheck($$
+    SELECT master_remove_partition_metadata('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+$$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+-- make sure that we can drop unrelated tables/sequences
+CREATE TABLE unrelated_table(key serial);
+DROP TABLE unrelated_table;
+\c - UXDB - :MASTER_PORT
+-- finally make sure that the sequence remains
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='DISTRIBUTED_MX_TABLE'::regclass;
+  COLUMN  |  TYPE  |                                MODIFIERS
+---------------------------------------------------------------------
+ KEY      | TEXT   | not null
+ VALUE    | JSONB  |
+ SOME_VAL | BIGINT | not null default NEXTVAL('DISTRIBUTED_MX_TABLE_SOME_VAL_SEQ'::REGCLASS)
+(3 rows)
+
+\c - NO_ACCESS_MX - :WORKER_1_PORT
+SELECT raise_failed_aclcheck($$
+    DROP TABLE distributed_mx_table;
+$$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+SELECT raise_failed_aclcheck($$
+    SELECT master_remove_distributed_table_metadata_from_workers('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+ $$);
+ERROR:  must be owner of the object
+CONTEXT:  PL/uxSQL function RAISE_FAILED_ACLCHECK(TEXT) line XX at RAISE
+SELECT raise_failed_aclcheck($$
+    SELECT master_drop_sequences(ARRAY['public.distributed_mx_table_some_val_seq']);
+$$);
+ RAISE_FAILED_ACLCHECK
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT uxmpp_drop_all_shards('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+ERROR:  operation is not allowed on this node
+HINT:  Connect to the coordinator and run it again.
+SELECT master_remove_partition_metadata('DISTRIBUTED_MX_TABLE'::regclass, 'public', 'DISTRIBUTED_MX_TABLE');
+ERROR:  operation is not allowed on this node
+HINT:  Connect to the coordinator and run it again.
+-- make sure that we can drop unrelated tables/sequences
+CREATE TABLE unrelated_table(key serial);
+DROP TABLE unrelated_table;
+\c - UXDB - :WORKER_1_PORT
+-- finally make sure that the sequence remains
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='DISTRIBUTED_MX_TABLE'::regclass;
+  COLUMN  |  TYPE  |                                MODIFIERS
+---------------------------------------------------------------------
+ KEY      | TEXT   | not null
+ VALUE    | JSONB  |
+ SOME_VAL | BIGINT | not null default NEXTVAL('DISTRIBUTED_MX_TABLE_SOME_VAL_SEQ'::REGCLASS)
+(3 rows)
+
+-- Resume ordinary recovery
+\c - UXDB - :MASTER_PORT
+ALTER SYSTEM RESET uxmpp.recover_2pc_interval;
+SELECT UX_RELOAD_CONF();
+ UX_RELOAD_CONF
+---------------------------------------------------------------------
+ t
+(1 row)
+

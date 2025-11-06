@@ -1,0 +1,996 @@
+--
+-- MULTI_COLOCATED_SHARD_REBALANCE
+--
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 13000000;
+SET uxmpp.shard_count TO 6;
+SET uxmpp.shard_replication_factor TO 1;
+-- create distributed tables
+CREATE TABLE table1_group1 ( id int PRIMARY KEY);
+SELECT create_distributed_table('table1_group1', 'ID', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE table2_group1 ( id int );
+SELECT create_distributed_table('table2_group1', 'ID', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET uxmpp.shard_count TO 8;
+CREATE TABLE table5_groupX ( id int );
+SELECT create_distributed_table('table5_groupX', 'ID', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE table6_append ( id int );
+SELECT create_distributed_table('table6_append', 'ID', 'APPEND');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT master_create_empty_shard('table6_append');
+ MASTER_CREATE_EMPTY_SHARD
+---------------------------------------------------------------------
+                  13000020
+(1 row)
+
+SELECT master_create_empty_shard('table6_append');
+ MASTER_CREATE_EMPTY_SHARD
+---------------------------------------------------------------------
+                  13000021
+(1 row)
+
+-- Mark tables as non-mx tables, in order to be able to test uxmpp_copy_shard_placement
+UPDATE ux_dist_partition SET repmodel='c' WHERE logicalrelid IN
+    ('TABLE1_GROUP1'::regclass, 'TABLE2_GROUP1'::regclass, 'TABLE5_GROUPX'::regclass);
+-- test copy
+-- test copying colocated shards
+-- status before shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000000 | TABLE1_GROUP1 |    57637
+ 13000001 | TABLE1_GROUP1 |    57638
+ 13000002 | TABLE1_GROUP1 |    57637
+ 13000003 | TABLE1_GROUP1 |    57638
+ 13000004 | TABLE1_GROUP1 |    57637
+ 13000005 | TABLE1_GROUP1 |    57638
+ 13000006 | TABLE2_GROUP1 |    57637
+ 13000007 | TABLE2_GROUP1 |    57638
+ 13000008 | TABLE2_GROUP1 |    57637
+ 13000009 | TABLE2_GROUP1 |    57638
+ 13000010 | TABLE2_GROUP1 |    57637
+ 13000011 | TABLE2_GROUP1 |    57638
+(12 rows)
+
+-- try to copy colocated shards without a replica identity
+SELECT uxmpp_copy_shard_placement(13000000, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT);
+ERROR:  cannot use logical replication to transfer shards of the relation TABLE2_GROUP1 since it doesn't have a REPLICA IDENTITY or PRIMARY KEY
+DETAIL:  UPDATE and DELETE commands on the shard will error out during logical replication unless there is a REPLICA IDENTITY or PRIMARY KEY.
+HINT:  If you wish to continue without a replica identity set the shard_transfer_mode to 'force_logical' or 'block_writes'.
+-- copy colocated shards
+SELECT uxmpp_copy_shard_placement(13000000, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ UXMPP_COPY_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- error out if trying to move a shard that already has a placement on the target
+SELECT uxmpp_move_shard_placement(13000000, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ERROR:  shard xxxxx already exists in the target node
+-- status after shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000000 | TABLE1_GROUP1 |    57637
+ 13000000 | TABLE1_GROUP1 |    57638
+ 13000001 | TABLE1_GROUP1 |    57638
+ 13000002 | TABLE1_GROUP1 |    57637
+ 13000003 | TABLE1_GROUP1 |    57638
+ 13000004 | TABLE1_GROUP1 |    57637
+ 13000005 | TABLE1_GROUP1 |    57638
+ 13000006 | TABLE2_GROUP1 |    57637
+ 13000006 | TABLE2_GROUP1 |    57638
+ 13000007 | TABLE2_GROUP1 |    57638
+ 13000008 | TABLE2_GROUP1 |    57637
+ 13000009 | TABLE2_GROUP1 |    57638
+ 13000010 | TABLE2_GROUP1 |    57637
+ 13000011 | TABLE2_GROUP1 |    57638
+(14 rows)
+
+-- also connect worker to verify we successfully copied given shard (and other colocated shards)
+\c - - - :WORKER_2_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE1_GROUP1_13000000'::regclass;
+ COLUMN |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID     | INTEGER | not null
+(1 row)
+
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE2_GROUP1_13000006'::regclass;
+ COLUMN |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID     | INTEGER |
+(1 row)
+
+\c - - - :MASTER_PORT
+-- copy colocated shards again to see warning
+SELECT uxmpp_copy_shard_placement(13000000, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+WARNING:  shard is already present on node localhost:xxxxx
+DETAIL:  Copy may have already completed.
+ UXMPP_COPY_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- test copying NOT colocated shard
+-- status before shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE5_GROUPX'::regclass
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000012 | TABLE5_GROUPX |    57637
+ 13000013 | TABLE5_GROUPX |    57638
+ 13000014 | TABLE5_GROUPX |    57637
+ 13000015 | TABLE5_GROUPX |    57638
+ 13000016 | TABLE5_GROUPX |    57637
+ 13000017 | TABLE5_GROUPX |    57638
+ 13000018 | TABLE5_GROUPX |    57637
+ 13000019 | TABLE5_GROUPX |    57638
+(8 rows)
+
+-- copy NOT colocated shard
+SELECT uxmpp_copy_shard_placement(13000012, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ UXMPP_COPY_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE5_GROUPX'::regclass
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000012 | TABLE5_GROUPX |    57637
+ 13000012 | TABLE5_GROUPX |    57638
+ 13000013 | TABLE5_GROUPX |    57638
+ 13000014 | TABLE5_GROUPX |    57637
+ 13000015 | TABLE5_GROUPX |    57638
+ 13000016 | TABLE5_GROUPX |    57637
+ 13000017 | TABLE5_GROUPX |    57638
+ 13000018 | TABLE5_GROUPX |    57637
+ 13000019 | TABLE5_GROUPX |    57638
+(9 rows)
+
+-- test copying shard in append distributed table
+-- status before shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE6_APPEND'::regclass
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000020 | TABLE6_APPEND |    57638
+ 13000021 | TABLE6_APPEND |    57637
+(2 rows)
+
+-- copy shard in append distributed table
+SELECT uxmpp_copy_shard_placement(13000020, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+ UXMPP_COPY_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard copy
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE6_APPEND'::regclass
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000020 | TABLE6_APPEND |    57637
+ 13000020 | TABLE6_APPEND |    57638
+ 13000021 | TABLE6_APPEND |    57637
+(3 rows)
+
+-- test move
+-- test moving colocated shards
+-- status before shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000000 | TABLE1_GROUP1 |    57637
+ 13000000 | TABLE1_GROUP1 |    57638
+ 13000001 | TABLE1_GROUP1 |    57638
+ 13000002 | TABLE1_GROUP1 |    57637
+ 13000003 | TABLE1_GROUP1 |    57638
+ 13000004 | TABLE1_GROUP1 |    57637
+ 13000005 | TABLE1_GROUP1 |    57638
+ 13000006 | TABLE2_GROUP1 |    57637
+ 13000006 | TABLE2_GROUP1 |    57638
+ 13000007 | TABLE2_GROUP1 |    57638
+ 13000008 | TABLE2_GROUP1 |    57637
+ 13000009 | TABLE2_GROUP1 |    57638
+ 13000010 | TABLE2_GROUP1 |    57637
+ 13000011 | TABLE2_GROUP1 |    57638
+(14 rows)
+
+-- move colocated shards
+SELECT master_move_shard_placement(13000001, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+    AND sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000000 | TABLE1_GROUP1 |    57637
+ 13000000 | TABLE1_GROUP1 |    57638
+ 13000001 | TABLE1_GROUP1 |    57637
+ 13000002 | TABLE1_GROUP1 |    57637
+ 13000003 | TABLE1_GROUP1 |    57638
+ 13000004 | TABLE1_GROUP1 |    57637
+ 13000005 | TABLE1_GROUP1 |    57638
+ 13000006 | TABLE2_GROUP1 |    57637
+ 13000006 | TABLE2_GROUP1 |    57638
+ 13000007 | TABLE2_GROUP1 |    57637
+ 13000008 | TABLE2_GROUP1 |    57637
+ 13000009 | TABLE2_GROUP1 |    57638
+ 13000010 | TABLE2_GROUP1 |    57637
+ 13000011 | TABLE2_GROUP1 |    57638
+(14 rows)
+
+-- moving the shard again is idempotent
+SELECT uxmpp_move_shard_placement(13000001, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+WARNING:  shard is already present on node localhost:xxxxx
+DETAIL:  Move may have already completed.
+ UXMPP_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- also connect worker to verify we successfully moved given shard (and other colocated shards)
+\c - - - :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE1_GROUP1_13000001'::regclass;
+ COLUMN |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID     | INTEGER | not null
+(1 row)
+
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE2_GROUP1_13000007'::regclass;
+ COLUMN |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID     | INTEGER |
+(1 row)
+
+\c - - - :MASTER_PORT
+-- test moving NOT colocated shard
+-- status before shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE5_GROUPX'::regclass
+    AND sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000012 | TABLE5_GROUPX |    57637
+ 13000012 | TABLE5_GROUPX |    57638
+ 13000013 | TABLE5_GROUPX |    57638
+ 13000014 | TABLE5_GROUPX |    57637
+ 13000015 | TABLE5_GROUPX |    57638
+ 13000016 | TABLE5_GROUPX |    57637
+ 13000017 | TABLE5_GROUPX |    57638
+ 13000018 | TABLE5_GROUPX |    57637
+ 13000019 | TABLE5_GROUPX |    57638
+(9 rows)
+
+-- move NOT colocated shard
+SELECT master_move_shard_placement(13000013, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE5_GROUPX'::regclass AND
+    sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000012 | TABLE5_GROUPX |    57637
+ 13000012 | TABLE5_GROUPX |    57638
+ 13000013 | TABLE5_GROUPX |    57637
+ 13000014 | TABLE5_GROUPX |    57637
+ 13000015 | TABLE5_GROUPX |    57638
+ 13000016 | TABLE5_GROUPX |    57637
+ 13000017 | TABLE5_GROUPX |    57638
+ 13000018 | TABLE5_GROUPX |    57637
+ 13000019 | TABLE5_GROUPX |    57638
+(9 rows)
+
+-- test moving shard in append distributed table
+-- status before shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE6_APPEND'::regclass
+    AND sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000020 | TABLE6_APPEND |    57637
+ 13000020 | TABLE6_APPEND |    57638
+ 13000021 | TABLE6_APPEND |    57637
+(3 rows)
+
+-- move shard in append distributed table
+SELECT master_move_shard_placement(13000021, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard move
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+    p.logicalrelid = 'TABLE6_APPEND'::regclass AND
+    sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000020 | TABLE6_APPEND |    57637
+ 13000020 | TABLE6_APPEND |    57638
+ 13000021 | TABLE6_APPEND |    57638
+(3 rows)
+
+-- try to move shard from wrong node
+SELECT master_move_shard_placement(13000021, 'localhost', :MASTER_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+ERROR:  could not find placement matching "localhost:xxxxx"
+HINT:  Confirm the placement still exists and try again.
+-- test shard move with foreign constraints
+DROP TABLE IF EXISTS table1_group1, table2_group1;
+SET uxmpp.shard_count TO 6;
+SET uxmpp.shard_replication_factor TO 1;
+-- create distributed tables
+CREATE TABLE table1_group1 ( id int PRIMARY KEY);
+SELECT create_distributed_table('table1_group1', 'ID', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE table2_group1 ( id int, table1_id int, FOREIGN KEY(table1_id) REFERENCES table1_group1(id));
+SELECT create_distributed_table('table2_group1', 'TABLE1_ID', 'HASH');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- Mark the tables as non-mx tables
+UPDATE ux_dist_partition SET repmodel='c' WHERE logicalrelid IN
+    ('TABLE1_GROUP1'::regclass, 'TABLE2_GROUP1'::regclass);
+-- status before shard rebalance
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+	colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+    AND sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000022 | TABLE1_GROUP1 |    57637
+ 13000023 | TABLE1_GROUP1 |    57638
+ 13000024 | TABLE1_GROUP1 |    57637
+ 13000025 | TABLE1_GROUP1 |    57638
+ 13000026 | TABLE1_GROUP1 |    57637
+ 13000027 | TABLE1_GROUP1 |    57638
+ 13000028 | TABLE2_GROUP1 |    57637
+ 13000029 | TABLE2_GROUP1 |    57638
+ 13000030 | TABLE2_GROUP1 |    57637
+ 13000031 | TABLE2_GROUP1 |    57638
+ 13000032 | TABLE2_GROUP1 |    57637
+ 13000033 | TABLE2_GROUP1 |    57638
+(12 rows)
+
+SELECT master_move_shard_placement(13000022, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'BLOCK_WRITES');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+-- status after shard rebalance
+SELECT s.shardid, s.logicalrelid::regclass, sp.nodeport
+FROM
+    ux_dist_partition p, ux_dist_shard s, ux_dist_shard_placement sp
+WHERE
+    p.logicalrelid = s.logicalrelid AND
+    s.shardid = sp.shardid AND
+	colocationid = (SELECT colocationid FROM ux_dist_partition WHERE logicalrelid = 'TABLE1_GROUP1'::regclass)
+    AND sp.shardstate != 4
+ORDER BY s.shardid, sp.nodeport;
+ SHARDID  | LOGICALRELID  | NODEPORT
+---------------------------------------------------------------------
+ 13000022 | TABLE1_GROUP1 |    57638
+ 13000023 | TABLE1_GROUP1 |    57638
+ 13000024 | TABLE1_GROUP1 |    57637
+ 13000025 | TABLE1_GROUP1 |    57638
+ 13000026 | TABLE1_GROUP1 |    57637
+ 13000027 | TABLE1_GROUP1 |    57638
+ 13000028 | TABLE2_GROUP1 |    57638
+ 13000029 | TABLE2_GROUP1 |    57638
+ 13000030 | TABLE2_GROUP1 |    57637
+ 13000031 | TABLE2_GROUP1 |    57638
+ 13000032 | TABLE2_GROUP1 |    57637
+ 13000033 | TABLE2_GROUP1 |    57638
+(12 rows)
+
+-- also connect worker to verify we successfully moved given shard (and other colocated shards)
+\c - - - :WORKER_2_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE1_GROUP1_13000022'::regclass;
+ COLUMN |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID     | INTEGER | not null
+(1 row)
+
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid='PUBLIC.TABLE2_GROUP1_13000028'::regclass;
+  COLUMN   |  TYPE   | MODIFIERS
+---------------------------------------------------------------------
+ ID        | INTEGER |
+ TABLE1_ID | INTEGER |
+(2 rows)
+
+-- make sure that we've created the foreign keys
+SELECT  "CONSTRAINT", "DEFINITION" FROM table_fkeys
+  WHERE "CONSTRAINT" LIKE 'TABLE2_GROUP%' OR "CONSTRAINT" LIKE 'TABLE1_GROUP%';
+              CONSTRAINT               |                          DEFINITION
+---------------------------------------------------------------------
+ TABLE2_GROUP1_TABLE1_ID_FKEY          | FOREIGN KEY (TABLE1_ID) REFERENCES TABLE1_GROUP1(ID)
+ TABLE2_GROUP1_TABLE1_ID_FKEY_13000028 | FOREIGN KEY (TABLE1_ID) REFERENCES TABLE1_GROUP1_13000022(ID)
+ TABLE2_GROUP1_TABLE1_ID_FKEY_13000029 | FOREIGN KEY (TABLE1_ID) REFERENCES TABLE1_GROUP1_13000023(ID)
+ TABLE2_GROUP1_TABLE1_ID_FKEY_13000031 | FOREIGN KEY (TABLE1_ID) REFERENCES TABLE1_GROUP1_13000025(ID)
+ TABLE2_GROUP1_TABLE1_ID_FKEY_13000033 | FOREIGN KEY (TABLE1_ID) REFERENCES TABLE1_GROUP1_13000027(ID)
+(5 rows)
+
+\c - - - :MASTER_PORT
+-- test shard copy with foreign constraints
+-- we expect it to error out because we do not support foreign constraints with replication factor > 1
+SELECT uxmpp_copy_shard_placement(13000022, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT);
+ERROR:  cannot replicate shards with foreign keys
+-- lets also test that master_move_shard_placement doesn't break serials
+CREATE TABLE serial_move_test (key int, other_val serial);
+SET uxmpp.shard_replication_factor TO 1;
+SELECT create_distributed_table('serial_move_test', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- key 15 goes to shard xxxxx
+INSERT INTO serial_move_test (key) VALUES (15) RETURNING *;
+ KEY | OTHER_VAL
+---------------------------------------------------------------------
+  15 |         1
+(1 row)
+
+INSERT INTO serial_move_test (key) VALUES (15) RETURNING *;
+ KEY | OTHER_VAL
+---------------------------------------------------------------------
+  15 |         2
+(1 row)
+
+-- confirm the shard id
+SELECT * FROM run_command_on_placements('serial_move_test', 'SELECT DISTINCT key FROM %s WHERE key = 15') WHERE result = '15' AND shardid = 13000034;
+ NODENAME  | NODEPORT | SHARDID  | SUCCESS | RESULT
+---------------------------------------------------------------------
+ localhost |    57637 | 13000034 | t       | 15
+(1 row)
+
+SELECT master_move_shard_placement(13000034, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- confirm the successfull move
+SELECT * FROM run_command_on_placements('serial_move_test', 'SELECT DISTINCT key FROM %s WHERE key = 15') WHERE result = '15' AND shardid = 13000034;
+ NODENAME  | NODEPORT | SHARDID  | SUCCESS | RESULT
+---------------------------------------------------------------------
+ localhost |    57638 | 13000034 | t       | 15
+(1 row)
+
+-- finally show that serials work fine afterwards
+INSERT INTO serial_move_test (key) VALUES (15) RETURNING *;
+ KEY | OTHER_VAL
+---------------------------------------------------------------------
+  15 |         3
+(1 row)
+
+INSERT INTO serial_move_test (key) VALUES (15) RETURNING *;
+ KEY | OTHER_VAL
+---------------------------------------------------------------------
+  15 |         4
+(1 row)
+
+-- lets do some failure testing
+CREATE TABLE logical_failure_test (key int);
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count TO 4;
+SELECT create_distributed_table('logical_failure_test', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- ensure that the shard is created for this user
+\c - - - :WORKER_2_PORT
+\dt logical_failure_test_13000038
+                   List of relations
+ Schema |             Name              | Type  | Owner
+---------------------------------------------------------------------
+ PUBLIC | LOGICAL_FAILURE_TEST_13000038 | TABLE | UXDB
+(1 row)
+
+DROP TABLE logical_failure_test_13000038;
+-- should fail since the command wouldn't be able to connect to the worker_1
+\c - - - :MASTER_PORT
+SELECT master_move_shard_placement(13000038, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL');
+WARNING:  relation "PUBLIC.LOGICAL_FAILURE_TEST_13000038" does not exist
+CONTEXT:  while executing command on localhost:xxxxx
+ERROR:  cannot get the size because of a connection error
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+DROP TABLE logical_failure_test;
+-- lets test the logical replication modes
+CREATE TABLE test_with_pkey (key int PRIMARY KEY, value int NOT NULL);
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count TO 4;
+SELECT create_distributed_table('test_with_pkey', 'KEY', colocate_with => 'none');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+-- should succeed since there is a replica identity defined
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT);
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- should succeed since we still have a replica identity
+ALTER TABLE test_with_pkey REPLICA IDENTITY FULL;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'AUTO');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- make sure we have the replica identity after the move
+SELECT result FROM run_command_on_placements( 'test_with_pkey', 'SELECT relreplident FROM ux_class WHERE relname = ''%s''') WHERE shardid = 13000042;
+ RESULT
+---------------------------------------------------------------------
+ f
+(1 row)
+
+-- this time should fail since we don't have replica identity any more
+ALTER TABLE test_with_pkey REPLICA IDENTITY NOTHING;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'AUTO');
+ERROR:  cannot use logical replication to transfer shards of the relation TEST_WITH_PKEY since it doesn't have a REPLICA IDENTITY or PRIMARY KEY
+DETAIL:  UPDATE and DELETE commands on the shard will error out during logical replication unless there is a REPLICA IDENTITY or PRIMARY KEY.
+HINT:  If you wish to continue without a replica identity set the shard_transfer_mode to 'force_logical' or 'block_writes'.
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- make sure we have the replica identity after the move
+SELECT result FROM run_command_on_placements( 'test_with_pkey', 'SELECT relreplident FROM ux_class WHERE relname = ''%s''') WHERE shardid = 13000042;
+ RESULT
+---------------------------------------------------------------------
+ n
+(1 row)
+
+-- should succeed since we still have a replica identity
+ALTER TABLE test_with_pkey REPLICA IDENTITY USING INDEX test_with_pkey_pkey;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT);
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- make sure we have the replica identity after the move
+SELECT result FROM run_command_on_placements( 'test_with_pkey', 'SELECT relreplident FROM ux_class WHERE relname = ''%s''') WHERE shardid = 13000042;
+ RESULT
+---------------------------------------------------------------------
+ i
+(1 row)
+
+-- one final test with shard_transfer_mode auto
+CREATE UNIQUE INDEX req_rep_idx ON test_with_pkey(key, value);
+ALTER TABLE test_with_pkey REPLICA IDENTITY USING INDEX req_rep_idx;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'AUTO');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- make sure we have the replica identity after the move
+SELECT result FROM run_command_on_placements( 'test_with_pkey', 'SELECT relreplident FROM ux_class WHERE relname = ''%s''') WHERE shardid = 13000042;
+ RESULT
+---------------------------------------------------------------------
+ i
+(1 row)
+
+ALTER TABLE test_with_pkey REPLICA IDENTITY NOTHING;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, 'FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- make sure we have the replica identity after the move
+SELECT result FROM run_command_on_placements( 'test_with_pkey', 'SELECT relreplident FROM ux_class WHERE relname = ''%s''') WHERE shardid = 13000042;
+ RESULT
+---------------------------------------------------------------------
+ n
+(1 row)
+
+-- should succeed but not use logical replication
+ALTER TABLE test_with_pkey REPLICA IDENTITY NOTHING;
+SET client_min_messages TO DEBUG1;
+SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'BLOCK_WRITES');
+DEBUG:  table "TEST_WITH_PKEY_13000042" does not exist, skipping
+DETAIL:  from localhost:xxxxx
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SET client_min_messages TO DEFAULT;
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- we don't support multiple shard moves in a single transaction
+SELECT
+    master_move_shard_placement(shardid, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL')
+FROM
+    ux_dist_shard_placement where nodeport = :WORKER_1_PORT AND
+    shardid IN (SELECT shardid FROM ux_dist_shard WHERE logicalrelid = 'TEST_WITH_PKEY'::regclass);
+ERROR:  moving multiple shard placements via logical replication in the same transaction is currently not supported
+HINT:  If you wish to move multiple shard placements in a single transaction set the shard_transfer_mode to 'block_writes'.
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- similar test with explicit transaction block
+BEGIN;
+    SELECT master_move_shard_placement(13000042, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+    SELECT master_move_shard_placement(13000044, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ERROR:  moving multiple shard placements via logical replication in the same transaction is currently not supported
+HINT:  If you wish to move multiple shard placements in a single transaction set the shard_transfer_mode to 'block_writes'.
+COMMIT;
+    SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- we do support the same with block writes
+SELECT
+    master_move_shard_placement(shardid, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='BLOCK_WRITES')
+FROM
+    ux_dist_shard_placement where nodeport = :WORKER_1_PORT AND
+    shardid IN (SELECT shardid FROM ux_dist_shard WHERE logicalrelid = 'TEST_WITH_PKEY'::regclass);
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+
+(2 rows)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- we should be able to move shard placements after COMMIT/ABORT
+BEGIN;
+    SELECT master_move_shard_placement(13000043, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+COMMIT;
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT master_move_shard_placement(13000045, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+BEGIN;
+    SELECT master_move_shard_placement(13000043, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+ABORT;
+SELECT master_move_shard_placement(13000045, 'localhost', :WORKER_1_PORT, 'localhost', :WORKER_2_PORT, shard_transfer_mode:='FORCE_LOGICAL');
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- we should be able to move shard placements of partitioend tables
+CREATE SCHEMA move_partitions;
+CREATE TABLE move_partitions.events (
+    id serial,
+    t timestamptz default now(),
+    payload text
+)
+PARTITION BY RANGE(t);
+SET uxmpp.shard_count TO 6;
+SELECT create_distributed_table('move_partitions.events', 'ID', colocate_with := 'none');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+CREATE TABLE move_partitions.events_1 PARTITION OF move_partitions.events
+FOR VALUES FROM ('2015-01-01') TO ('2016-01-01');
+INSERT INTO move_partitions.events (t, payload)
+SELECT '2015-01-01'::date + (interval '1 day' * s), s FROM generate_series(1, 100) s;
+SELECT count(*) FROM move_partitions.events;
+ COUNT
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- try to move automatically
+SELECT master_move_shard_placement(shardid, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'MOVE_PARTITIONS.EVENTS'::regclass AND nodeport = :WORKER_2_PORT
+AND shardstate != 4
+ORDER BY shardid LIMIT 1;
+ERROR:  cannot use logical replication to transfer shards of the relation EVENTS_1 since it doesn't have a REPLICA IDENTITY or PRIMARY KEY
+DETAIL:  UPDATE and DELETE commands on the shard will error out during logical replication unless there is a REPLICA IDENTITY or PRIMARY KEY.
+HINT:  If you wish to continue without a replica identity set the shard_transfer_mode to 'force_logical' or 'block_writes'.
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+-- force logical replication
+SELECT master_move_shard_placement(shardid, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'FORCE_LOGICAL')
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'MOVE_PARTITIONS.EVENTS'::regclass AND nodeport = :WORKER_2_PORT
+ORDER BY shardid LIMIT 1;
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT count(*) FROM move_partitions.events;
+ COUNT
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- add a primary key to the partition
+ALTER TABLE move_partitions.events_1 ADD CONSTRAINT e_1_pk PRIMARY KEY (id);
+-- should be able to move automatically now
+SELECT master_move_shard_placement(shardid, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'MOVE_PARTITIONS.EVENTS'::regclass AND nodeport = :WORKER_2_PORT AND shardstate != 4
+ORDER BY shardid LIMIT 1;
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT count(*) FROM move_partitions.events;
+ COUNT
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- should also be able to move with block writes
+SELECT master_move_shard_placement(shardid, 'localhost', :WORKER_2_PORT, 'localhost', :WORKER_1_PORT, 'BLOCK_WRITES')
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid = 'MOVE_PARTITIONS.EVENTS'::regclass AND nodeport = :WORKER_2_PORT AND shardstate != 4
+ORDER BY shardid LIMIT 1;
+ MASTER_MOVE_SHARD_PLACEMENT
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT count(*) FROM move_partitions.events;
+ COUNT
+---------------------------------------------------------------------
+   100
+(1 row)
+
+-- should have moved all shards to node 1 (2*6 = 12)
+SELECT count(*)
+FROM ux_dist_shard JOIN ux_dist_shard_placement USING (shardid)
+WHERE logicalrelid::text LIKE 'MOVE_PARTITIONS.EVENTS%' AND nodeport = :WORKER_1_PORT;
+ COUNT
+---------------------------------------------------------------------
+    12
+(1 row)
+
+DROP TABLE move_partitions.events;
+-- set back to the defaults and drop the tables
+SET client_min_messages TO DEFAULT;
+DROP TABLE test_with_pkey;
+DROP TABLE table2_group1;
+DROP TABLE table1_group1;
+DROP TABLE table5_groupX;
+DROP TABLE table6_append;
+DROP TABLE serial_move_test;
+DROP SCHEMA move_partitions CASCADE;

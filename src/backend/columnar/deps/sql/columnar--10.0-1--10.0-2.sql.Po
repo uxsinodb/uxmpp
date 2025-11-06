@@ -1,0 +1,2 @@
+/home/uxdb/uxdb-ng/uxdb-2.1/contrib/uxmpp/src/backend/columnar/build/sql/columnar--10.0-1--10.0-2.sql: \
+ sql/columnar--10.0-1--10.0-2.sql

@@ -1,0 +1,263 @@
+--
+-- MULTI FUNCTION IN JOIN QUERIES AIMS TO TEST THE FUNCTION CALLS THAT ARE
+-- USED IN JOINS.
+--
+-- THESE FUNCTIONS ARE SUPPOSED TO BE EXECUTED ON THE WORKER AND TO ENSURE
+-- THAT WE WRAP THOSE FUNCTIONS INSIDE (SELECT * FROM FNC()) SUB QUERIES.
+--
+-- WE DO NOT YET SUPPORT THOSE FUNCTIONS THAT:
+--  - HAVE LATERAL JOINS
+--  - HAVE WITH ORDINALITY CLAUSE
+--  - ARE USER-DEFINED AND IMMUTABLE
+CREATE SCHEMA FUNCTIONS_IN_JOINS;
+SET SEARCH_PATH TO 'FUNCTIONS_IN_JOINS';
+SET UXMPP.NEXT_SHARD_ID TO 2500000;
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 1;
+CREATE TABLE TABLE1 (ID INT, DATA INT);
+SELECT CREATE_DISTRIBUTED_TABLE('TABLE1','ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TABLE1
+SELECT X, X*X
+FROM GENERATE_SERIES(1, 100) AS F (X);
+-- VERBOSE MESSAGES FOR OBSERVING THE SUBQUERIES THAT WRAPPED FUNCTION CALLS
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+-- CHECK JOINS ON A SEQUENCE
+CREATE SEQUENCE NUMBERS;
+SELECT * FROM TABLE1 JOIN NEXTVAL('NUMBERS') N ON (ID = N) ORDER BY ID ASC;
+DEBUG:  generating subplan XXX_1 for subquery SELECT N FROM NEXTVAL('FUNCTIONS_IN_JOINS.NUMBERS'::REGCLASS) N(N)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, N.N FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".N FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(N BIGINT)) N ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) N.N))) ORDER BY TABLE1.ID
+ ID | DATA | N
+---------------------------------------------------------------------
+  1 |    1 | 1
+(1 row)
+
+-- CHECK JOINS OF A FUNCTION THAT RETURNS A SINGLE INTEGER
+CREATE FUNCTION ADD(INTEGER, INTEGER) RETURNS INTEGER
+AS 'SELECT $1 + $2;'
+LANGUAGE SQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT * FROM TABLE1 JOIN ADD(3,5) SUM ON (ID = SUM) ORDER BY ID ASC;
+ ID | DATA | SUM
+---------------------------------------------------------------------
+  8 |   64 |   8
+(1 row)
+
+-- CHECK JOIN OF PLUXSQL FUNCTIONS
+-- A FUNCTION RETURNING A SINGLE INTEGER
+CREATE OR REPLACE FUNCTION INCREMENT(I INTEGER) RETURNS INTEGER AS $$
+BEGIN
+  RETURN I + 1;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT * FROM TABLE1 JOIN INCREMENT(2) VAL ON (ID = VAL) ORDER BY ID ASC;
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT VAL FROM FUNCTIONS_IN_JOINS.INCREMENT(2) VAL(VAL)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, VAL.VAL FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".VAL FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(VAL INTEGER)) VAL ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) VAL.VAL))) ORDER BY TABLE1.ID
+ ID | DATA | VAL
+---------------------------------------------------------------------
+  3 |    9 |   3
+(1 row)
+
+-- A FUNCTION THAT RETURNS A SET OF INTEGERS
+-- BLOCK DISTRIBUTING FUNCTION AS WE HAVE TESTS BELOW TO TEST IT LOCALLY
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION NEXT_K_INTEGERS(IN FIRST_VALUE INTEGER,
+                                           IN K INTEGER DEFAULT 3,
+                                           OUT RESULT INTEGER)
+  RETURNS SETOF INTEGER AS $$
+BEGIN
+  RETURN QUERY SELECT X FROM GENERATE_SERIES(FIRST_VALUE, FIRST_VALUE+K-1) F(X);
+END;
+$$ LANGUAGE PLUXSQL;
+RESET uxmpp.enable_metadata_sync;
+SELECT *
+FROM TABLE1 JOIN NEXT_K_INTEGERS(3,2) NEXT_INTEGERS ON (ID = NEXT_INTEGERS.RESULT)
+ORDER BY ID ASC;
+DEBUG:  generating subplan XXX_1 for subquery SELECT RESULT FROM FUNCTIONS_IN_JOINS.NEXT_K_INTEGERS(3, 2) NEXT_INTEGERS(RESULT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, NEXT_INTEGERS.RESULT FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".RESULT FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(RESULT INTEGER)) NEXT_INTEGERS ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) NEXT_INTEGERS.RESULT))) ORDER BY TABLE1.ID
+ ID | DATA | RESULT
+---------------------------------------------------------------------
+  3 |    9 |      3
+  4 |   16 |      4
+(2 rows)
+
+-- A FUNCTION RETURNING SET OF RECORDS
+CREATE FUNCTION GET_SET_OF_RECORDS() RETURNS SETOF RECORD AS $CMD$
+SELECT X, X+1 FROM GENERATE_SERIES(0,4) F(X)
+$CMD$
+LANGUAGE SQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT * FROM TABLE1 JOIN GET_SET_OF_RECORDS() AS T2(X INT, Y INT) ON (ID = X) ORDER BY ID ASC;
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT X, Y FROM FUNCTIONS_IN_JOINS.GET_SET_OF_RECORDS() T2(X INTEGER, Y INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, T2.X, T2.Y FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".X, "intermediate_result".Y FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(X INTEGER, Y INTEGER)) T2 ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) T2.X))) ORDER BY TABLE1.ID
+ ID | DATA | X | Y
+---------------------------------------------------------------------
+  1 |    1 | 1 | 2
+  2 |    4 | 2 | 3
+  3 |    9 | 3 | 4
+  4 |   16 | 4 | 5
+(4 rows)
+
+-- A FUNCTION RETURNING TABLE
+CREATE FUNCTION DUP(INT) RETURNS TABLE(F1 INT, F2 TEXT)
+AS $$ SELECT $1, CAST($1 AS TEXT) || ' IS TEXT' $$
+LANGUAGE SQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT F.* FROM TABLE1 T JOIN DUP(32) F ON (F1 = ID);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT F1, F2 FROM FUNCTIONS_IN_JOINS.DUP(32) F(F1, F2)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT F.F1, F.F2 FROM (FUNCTIONS_IN_JOINS.TABLE1 T JOIN (SELECT "intermediate_result".F1, "intermediate_result".F2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(F1 INTEGER, F2 TEXT)) F ON ((F.F1 OPERATOR(UX_CATALOG.=) T.ID)))
+ F1 |     F2
+---------------------------------------------------------------------
+ 32 | 32 IS TEXT
+(1 row)
+
+-- A STABLE FUNCTION
+CREATE OR REPLACE FUNCTION THE_MINIMUM_ID()
+  RETURNS INTEGER STABLE AS 'SELECT MIN(ID) FROM TABLE1' LANGUAGE SQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT * FROM TABLE1 JOIN THE_MINIMUM_ID() MIN_ID ON (ID = MIN_ID);
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT MIN_ID FROM FUNCTIONS_IN_JOINS.THE_MINIMUM_ID() MIN_ID(MIN_ID)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, MIN_ID.MIN_ID FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".MIN_ID FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MIN_ID INTEGER)) MIN_ID ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) MIN_ID.MIN_ID)))
+ ID | DATA | MIN_ID
+---------------------------------------------------------------------
+  1 |    1 |      1
+(1 row)
+
+-- A BUILT-IN IMMUTABLE FUNCTION
+SELECT * FROM TABLE1 JOIN ABS(100) AS HUNDRED ON (ID = HUNDRED) ORDER BY ID ASC;
+ ID  | DATA  | HUNDRED
+---------------------------------------------------------------------
+ 100 | 10000 |     100
+(1 row)
+
+-- FUNCTION JOINS INSIDE A CTE
+WITH NEXT_ROW_TO_PROCESS AS (
+    SELECT * FROM TABLE1 JOIN NEXTVAL('NUMBERS') N ON (ID = N)
+    )
+SELECT *
+FROM TABLE1, NEXT_ROW_TO_PROCESS
+WHERE TABLE1.DATA <= NEXT_ROW_TO_PROCESS.DATA
+ORDER BY 1,2 ASC;
+DEBUG:  generating subplan XXX_1 for CTE NEXT_ROW_TO_PROCESS: SELECT TABLE1.ID, TABLE1.DATA, N.N FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN NEXTVAL('FUNCTIONS_IN_JOINS.NUMBERS'::REGCLASS) N(N) ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) N.N)))
+DEBUG:  generating subplan XXX_1 for subquery SELECT N FROM NEXTVAL('FUNCTIONS_IN_JOINS.NUMBERS'::REGCLASS) N(N)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, N.N FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".N FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(N BIGINT)) N ON ((TABLE1.ID OPERATOR(UX_CATALOG.=) N.N)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, NEXT_ROW_TO_PROCESS.ID, NEXT_ROW_TO_PROCESS.DATA, NEXT_ROW_TO_PROCESS.N FROM FUNCTIONS_IN_JOINS.TABLE1, (SELECT "intermediate_result".ID, "intermediate_result".DATA, "intermediate_result".N FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(ID INTEGER, DATA INTEGER, N BIGINT)) NEXT_ROW_TO_PROCESS WHERE (TABLE1.DATA OPERATOR(UX_CATALOG.<=) NEXT_ROW_TO_PROCESS.DATA) ORDER BY TABLE1.ID, TABLE1.DATA
+ ID | DATA | ID | DATA | N
+---------------------------------------------------------------------
+  1 |    1 |  2 |    4 | 2
+  2 |    4 |  2 |    4 | 2
+(2 rows)
+
+-- MULTIPLE FUNCTIONS IN AN RTE
+SELECT * FROM ROWS FROM (NEXT_K_INTEGERS(5), NEXT_K_INTEGERS(10)) AS F(A, B),
+    TABLE1 WHERE ID = A ORDER BY ID ASC;
+DEBUG:  generating subplan XXX_1 for subquery SELECT A, B FROM ROWS FROM(FUNCTIONS_IN_JOINS.NEXT_K_INTEGERS(5), FUNCTIONS_IN_JOINS.NEXT_K_INTEGERS(10)) F(A, B)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT F.A, F.B, TABLE1.ID, TABLE1.DATA FROM (SELECT "intermediate_result".A, "intermediate_result".B FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(A INTEGER, B INTEGER)) F(A, B), FUNCTIONS_IN_JOINS.TABLE1 WHERE (TABLE1.ID OPERATOR(UX_CATALOG.=) F.A) ORDER BY TABLE1.ID
+ A | B  | ID | DATA
+---------------------------------------------------------------------
+ 5 | 10 |  5 |   25
+ 6 | 11 |  6 |   36
+ 7 | 12 |  7 |   49
+(3 rows)
+
+-- CUSTOM TYPE RETURNING FUNCTION USED IN A JOIN
+RESET CLIENT_MIN_MESSAGES;
+CREATE TYPE MIN_AND_MAX AS (
+  MINIMUM INT,
+  MAXIMUM INT
+);
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+CREATE OR REPLACE FUNCTION MAX_AND_MIN () RETURNS
+  MIN_AND_MAX AS $$
+DECLARE
+  RESULT MIN_AND_MAX%ROWTYPE;
+BEGIN
+  SELECT INTO RESULT MIN(DATA) AS MINIMUM, MAX(DATA) AS MAXIMUM FROM TABLE1;
+  RETURN RESULT;
+END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+SELECT * FROM TABLE1 JOIN MAX_AND_MIN() M ON (M.MAXIMUM = DATA OR M.MINIMUM = DATA) ORDER BY 1,2,3,4;
+DEBUG:  function does not have co-located tables
+DEBUG:  generating subplan XXX_1 for subquery SELECT MINIMUM, MAXIMUM FROM FUNCTIONS_IN_JOINS.MAX_AND_MIN() M(MINIMUM, MAXIMUM)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT TABLE1.ID, TABLE1.DATA, M.MINIMUM, M.MAXIMUM FROM (FUNCTIONS_IN_JOINS.TABLE1 JOIN (SELECT "intermediate_result".MINIMUM, "intermediate_result".MAXIMUM FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MINIMUM INTEGER, MAXIMUM INTEGER)) M ON (((M.MAXIMUM OPERATOR(UX_CATALOG.=) TABLE1.DATA) OR (M.MINIMUM OPERATOR(UX_CATALOG.=) TABLE1.DATA)))) ORDER BY TABLE1.ID, TABLE1.DATA, M.MINIMUM, M.MAXIMUM
+ ID  | DATA  | MINIMUM | MAXIMUM
+---------------------------------------------------------------------
+   1 |     1 |       1 |   10000
+ 100 | 10000 |       1 |   10000
+(2 rows)
+
+-- THE FOLLOWING TESTS WILL FAIL AS WE DO NOT SUPPORT  ALL JOINS ON
+-- ALL KINDS OF FUNCTIONS
+-- IN OTHER WORDS, WE CANNOT RECURSIVELY PLAN THE FUNCTIONS AND HENCE
+-- THE QUERY FAILS ON THE WORKERS
+SET CLIENT_MIN_MESSAGES TO ERROR;
+\set VERBOSITY TERSE
+-- FUNCTION JOINS IN CTE RESULTS CAN CREATE LATERAL JOINS THAT ARE NOT SUPPORTED
+-- WE EXECUTE THE QUERY WITHIN A FUNCTION TO CONSOLIDATE THE ERROR MESSAGES
+-- BETWEEN DIFFERENT EXECUTORS
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE FUNCTION RAISE_FAILED_EXECUTION_FUNC_JOIN(QUERY TEXT) RETURNS VOID AS $$
+BEGIN
+        EXECUTE QUERY;
+        EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM LIKE 'failed to execute task%' THEN
+                RAISE 'Task failed to execute';
+        ELSIF SQLERRM LIKE '%does not exist%' THEN
+          RAISE 'Task failed to execute';
+        END IF;
+END;
+$$LANGUAGE PLUXSQL;
+RESET uxmpp.enable_metadata_sync;
+SELECT RAISE_FAILED_EXECUTION_FUNC_JOIN($$
+  WITH ONE_ROW AS (
+      SELECT * FROM TABLE1 WHERE ID=52
+      )
+  SELECT TABLE1.ID, TABLE1.DATA
+  FROM ONE_ROW, TABLE1, NEXT_K_INTEGERS(ONE_ROW.ID, 5) NEXT_FIVE_IDS
+  WHERE TABLE1.ID = NEXT_FIVE_IDS;
+$$);
+ERROR:  Task failed to execute
+-- A USER-DEFINED IMMUTABLE FUNCTION
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION THE_ANSWER_TO_LIFE()
+  RETURNS INTEGER IMMUTABLE AS 'SELECT 42' LANGUAGE SQL;
+RESET uxmpp.enable_metadata_sync;
+SELECT RAISE_FAILED_EXECUTION_FUNC_JOIN($$
+  SELECT * FROM TABLE1 JOIN THE_ANSWER_TO_LIFE() THE_ANSWER ON (ID = THE_ANSWER);
+$$);
+ERROR:  Task failed to execute
+SELECT RAISE_FAILED_EXECUTION_FUNC_JOIN($$
+  SELECT *
+  FROM TABLE1
+         JOIN NEXT_K_INTEGERS(10,5) WITH ORDINALITY NEXT_INTEGERS
+           ON (ID = NEXT_INTEGERS.RESULT);
+$$);
+ERROR:  Task failed to execute
+-- WITH ORDINALITY CLAUSE
+SELECT RAISE_FAILED_EXECUTION_FUNC_JOIN($$
+  SELECT *
+  FROM TABLE1
+         JOIN NEXT_K_INTEGERS(10,5) WITH ORDINALITY NEXT_INTEGERS
+           ON (ID = NEXT_INTEGERS.RESULT)
+  ORDER BY ID ASC;
+$$);
+ERROR:  Task failed to execute
+RESET CLIENT_MIN_MESSAGES;
+DROP SCHEMA FUNCTIONS_IN_JOINS CASCADE;
+NOTICE:  drop cascades to 12 other objects
+SET SEARCH_PATH TO DEFAULT;

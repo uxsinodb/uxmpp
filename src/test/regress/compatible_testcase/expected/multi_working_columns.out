@@ -1,0 +1,86 @@
+--
+-- MULTI_WORKING_COLUMNS
+--
+-- COLUMNS THAT ARE USED IN SORTING AND GROUPING BUT THAT DO NOT APPEAR IN THE
+-- PROJECTION ORDER ARE CALLED WORKING (RESJUNK) COLUMNS. WE CHECK IN HERE THAT
+-- THESE COLUMNS ARE PULLED TO THE MASTER, AND ARE CORRECTLY USED IN SORTING AND
+-- GROUPING.
+SELECT L_QUANTITY FROM LINEITEM ORDER BY L_SHIPDATE, L_QUANTITY LIMIT 20;
+ L_QUANTITY 
+------------
+      38.00
+      13.00
+      15.00
+      17.00
+      30.00
+      24.00
+      24.00
+       5.00
+      38.00
+      13.00
+      26.00
+      30.00
+      30.00
+      35.00
+      38.00
+      24.00
+      37.00
+      11.00
+      18.00
+      17.00
+(20 rows)
+
+SELECT L_QUANTITY, COUNT(*) AS COUNT FROM LINEITEM
+	GROUP BY L_QUANTITY, L_SHIPDATE ORDER BY L_QUANTITY, COUNT
+	LIMIT 20;
+ L_QUANTITY | COUNT 
+------------+-------
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+       1.00 |     1
+(20 rows)
+
+SELECT L_QUANTITY, L_SHIPDATE, COUNT(*) AS COUNT FROM LINEITEM
+	GROUP BY L_QUANTITY, L_SHIPDATE ORDER BY L_QUANTITY, COUNT, L_SHIPDATE
+	LIMIT 20;
+ L_QUANTITY |        L_SHIPDATE        | COUNT 
+------------+--------------------------+-------
+       1.00 | Fri Feb 07 00:00:00 1992 |     1
+       1.00 | Sun Feb 23 00:00:00 1992 |     1
+       1.00 | Tue Mar 17 00:00:00 1992 |     1
+       1.00 | Wed Apr 22 00:00:00 1992 |     1
+       1.00 | Thu Apr 23 00:00:00 1992 |     1
+       1.00 | Thu Apr 30 00:00:00 1992 |     1
+       1.00 | Wed May 13 00:00:00 1992 |     1
+       1.00 | Fri May 15 00:00:00 1992 |     1
+       1.00 | Wed May 27 00:00:00 1992 |     1
+       1.00 | Fri May 29 00:00:00 1992 |     1
+       1.00 | Tue Jun 09 00:00:00 1992 |     1
+       1.00 | Tue Jun 23 00:00:00 1992 |     1
+       1.00 | Wed Jul 15 00:00:00 1992 |     1
+       1.00 | Sat Jul 18 00:00:00 1992 |     1
+       1.00 | Thu Jul 23 00:00:00 1992 |     1
+       1.00 | Mon Aug 03 00:00:00 1992 |     1
+       1.00 | Tue Aug 11 00:00:00 1992 |     1
+       1.00 | Sat Aug 29 00:00:00 1992 |     1
+       1.00 | Tue Sep 08 00:00:00 1992 |     1
+       1.00 | Fri Sep 11 00:00:00 1992 |     1
+(20 rows)
+

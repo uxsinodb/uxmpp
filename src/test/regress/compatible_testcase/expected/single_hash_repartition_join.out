@@ -1,0 +1,531 @@
+--
+-- MULTI_SINGLE_HASH_REPARTITION_JOIN
+--
+CREATE SCHEMA SINGLE_HASH_REPARTITION;
+SET SEARCH_PATH TO 'SINGLE_HASH_REPARTITION';
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+CREATE TABLE SINGLE_HASH_REPARTITION_FIRST (ID INT, SUM INT, AVG FLOAT);
+CREATE TABLE SINGLE_HASH_REPARTITION_SECOND (ID INT, SUM INT, AVG FLOAT);
+CREATE TABLE REF_TABLE (ID INT, SUM INT, AVG FLOAT);
+SET UXMPP.SHARD_COUNT TO 4;
+SELECT CREATE_DISTRIBUTED_TABLE('SINGLE_HASH_REPARTITION_FIRST', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_DISTRIBUTED_TABLE('SINGLE_HASH_REPARTITION_SECOND', 'ID');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+SET UXMPP.LOG_MULTI_JOIN_ORDER TO ON;
+SET CLIENT_MIN_MESSAGES TO DEBUG2;
+-- A VERY BASIC SINGLE HASH RE-PARTITIONING EXAMPLE
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2
+WHERE
+	T1.ID = T2.SUM;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- THE SAME QUERY WITH THE ORDERS OF THE TABLES HAVE CHANGED
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_SECOND T1, SINGLE_HASH_REPARTITION_FIRST T2
+WHERE
+	T2.SUM = T1.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_SECOND" ][ single hash partition join "SINGLE_HASH_REPARTITION_FIRST" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- SINGLE HASH REPARTITION AFTER BCAST JOINS
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	REF_TABLE R1, SINGLE_HASH_REPARTITION_SECOND T1, SINGLE_HASH_REPARTITION_FIRST T2
+WHERE
+	R1.ID = T1.ID AND T2.SUM = T1.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_SECOND" ][ reference join "REF_TABLE" ][ single hash partition join "SINGLE_HASH_REPARTITION_FIRST" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- A MORE COMPLICATED JOIN ORDER, FIRST COLOCATED JOIN, LATER SINGLE HASH REPARTITION JOIN
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_FIRST T2, SINGLE_HASH_REPARTITION_SECOND T3
+WHERE
+	T1.ID = T2.ID AND T1.SUM = T3.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ local partition join "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- A MORE COMPLICATED JOIN ORDER, FIRST HASH-REPARTITION JOIN, LATER SINGLE HASH REPARTITION JOIN
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_FIRST T2, SINGLE_HASH_REPARTITION_SECOND T3
+WHERE
+	T1.SUM = T2.SUM AND T1.SUM = T3.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ][ dual partition join "SINGLE_HASH_REPARTITION_FIRST" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  join prunable for task partitionId 0 and 1
+DEBUG:  join prunable for task partitionId 0 and 2
+DEBUG:  join prunable for task partitionId 0 and 3
+DEBUG:  join prunable for task partitionId 1 and 0
+DEBUG:  join prunable for task partitionId 1 and 2
+DEBUG:  join prunable for task partitionId 1 and 3
+DEBUG:  join prunable for task partitionId 2 and 0
+DEBUG:  join prunable for task partitionId 2 and 1
+DEBUG:  join prunable for task partitionId 2 and 3
+DEBUG:  join prunable for task partitionId 3 and 0
+DEBUG:  join prunable for task partitionId 3 and 1
+DEBUG:  join prunable for task partitionId 3 and 2
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 9
+DEBUG:  pruning merge fetch taskId 2
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 4
+DETAIL:  Creating dependency on merge taskId 14
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 19
+DEBUG:  pruning merge fetch taskId 8
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 10
+DETAIL:  Creating dependency on merge taskId 24
+DEBUG:  pruning merge fetch taskId 11
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- SINGLE HASH REPARTITIONING IS NOT SUPPORTED BETWEEN DIFFERENT COLUMN TYPES
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_FIRST T2, SINGLE_HASH_REPARTITION_SECOND T3
+WHERE
+	T1.ID = T2.ID AND T1.AVG = T3.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  single partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  dual partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  dual partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  dual partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  single partition column types do not match
+DEBUG:  dual partition column types do not match
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_SECOND" ][ cartesian product "SINGLE_HASH_REPARTITION_FIRST" ][ dual partition join "SINGLE_HASH_REPARTITION_FIRST" ]
+ERROR:  cannot perform distributed planning on this query
+DETAIL:  Cartesian products are currently unsupported
+-- SINGLE REPARTITION QUERY IN CTE
+-- SHOULD WORK FINE
+EXPLAIN WITH CTE1 AS
+(
+	SELECT
+		T1.ID * T2.AVG AS DATA
+	FROM
+		SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2
+	WHERE
+		T1.ID = T2.SUM
+	AND T1.SUM > 5000
+	ORDER BY 1 DESC
+	LIMIT 50
+)
+SELECT
+	COUNT(*)
+FROM
+	CTE1, SINGLE_HASH_REPARTITION_FIRST
+WHERE
+	CTE1.DATA > SINGLE_HASH_REPARTITION_FIRST.ID;
+DEBUG:  CTE CTE1 is going to be inlined via distributed planning
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  push down of limit count: 50
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  Router planner cannot handle multi-shard select queries
+DEBUG:  generating subplan 7_1 for CTE CTE1: SELECT ((T1.ID)::DOUBLE PRECISION OPERATOR(UX_CATALOG.*) T2.AVG) AS DATA FROM SINGLE_HASH_REPARTITION.SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION.SINGLE_HASH_REPARTITION_SECOND T2 WHERE ((T1.ID OPERATOR(UX_CATALOG.=) T2.SUM) AND (T1.SUM OPERATOR(UX_CATALOG.>) 5000)) ORDER BY ((T1.ID)::DOUBLE PRECISION OPERATOR(UX_CATALOG.*) T2.AVG) DESC LIMIT 50
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  push down of limit count: 50
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- TWO SINGLE REPARTITIONS
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2, SINGLE_HASH_REPARTITION_SECOND T3
+WHERE
+	T1.ID = T2.SUM AND T2.SUM = T3.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 9
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 14
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 19
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 24
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- TWO SINGLE REPARTITIONS AGAIN, BUT THIS
+-- TIME THE COLUMNS OF THE SECOND JOIN IS REVERTED
+EXPLAIN SELECT
+	AVG(T1.AVG + T2.AVG)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2, SINGLE_HASH_REPARTITION_SECOND T3
+WHERE
+	T1.ID = T2.SUM AND T2.ID = T3.SUM
+LIMIT 10;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_SECOND" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ][ single hash partition join "SINGLE_HASH_REPARTITION_FIRST" ]
+DEBUG:  push down of limit count: 10
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 9
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 14
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 19
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 24
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- LETS TRY ONE MORE THING, SHOW THAT NON UNIFORM SHARD DISTRIBUTION DOESN'T
+-- END UP WITH SINGLE HASH REPARTITIONING
+ UPDATE UX_DIST_SHARD SET SHARDMAXVALUE = SHARDMAXVALUE::INT - 1 WHERE LOGICALRELID IN ('SINGLE_HASH_REPARTITION_FIRST'::REGCLASS);
+-- THE FOLLOWING QUERIES SHOULD ALSO BE A SINGLE HASH REPARTITION QUERIES
+-- NOTE THAT SINCE WE'VE MANUALLY UPDATED THE METADATA WITHOUT CHANGING THE
+-- THE CORRESPONDING DATA, THE RESULTS OF THE QUERY WOULD BE WRONG
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2
+WHERE
+	T1.ID = T2.SUM;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741826] and [-1073741824,-2]
+DEBUG:  join prunable for intervals [-2147483648,-1073741826] and [0,1073741822]
+DEBUG:  join prunable for intervals [-2147483648,-1073741826] and [1073741824,2147483646]
+DEBUG:  join prunable for intervals [-1073741824,-2] and [-2147483648,-1073741826]
+DEBUG:  join prunable for intervals [-1073741824,-2] and [0,1073741822]
+DEBUG:  join prunable for intervals [-1073741824,-2] and [1073741824,2147483646]
+DEBUG:  join prunable for intervals [0,1073741822] and [-2147483648,-1073741826]
+DEBUG:  join prunable for intervals [0,1073741822] and [-1073741824,-2]
+DEBUG:  join prunable for intervals [0,1073741822] and [1073741824,2147483646]
+DEBUG:  join prunable for intervals [1073741824,2147483646] and [-2147483648,-1073741826]
+DEBUG:  join prunable for intervals [1073741824,2147483646] and [-1073741824,-2]
+DEBUG:  join prunable for intervals [1073741824,2147483646] and [0,1073741822]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+-- THE FOLLOWING QUERIES SHOULD ALSO BE A SINGLE HASH REPARTITION QUERIES
+-- NOTE THAT SINCE WE'VE MANUALLY UPDATED THE METADATA WITHOUT CHANGING THE
+-- THE CORRESPONDING DATA, THE RESULTS OF THE QUERY WOULD BE WRONG
+EXPLAIN SELECT
+	COUNT(*)
+FROM
+	SINGLE_HASH_REPARTITION_FIRST T1, SINGLE_HASH_REPARTITION_SECOND T2
+WHERE
+	T1.SUM = T2.ID;
+DEBUG:  Router planner cannot handle multi-shard select queries
+LOG:  join order: [ "SINGLE_HASH_REPARTITION_FIRST" ][ single hash partition join "SINGLE_HASH_REPARTITION_SECOND" ]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [0,1073741823]
+DEBUG:  join prunable for intervals [-2147483648,-1073741825] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [0,1073741823]
+DEBUG:  join prunable for intervals [-1073741824,-1] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [0,1073741823] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [0,1073741823] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [0,1073741823] and [1073741824,2147483647]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-2147483648,-1073741825]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [-1073741824,-1]
+DEBUG:  join prunable for intervals [1073741824,2147483647] and [0,1073741823]
+DEBUG:  pruning merge fetch taskId 1
+DETAIL:  Creating dependency on merge taskId 5
+DEBUG:  pruning merge fetch taskId 3
+DETAIL:  Creating dependency on merge taskId 10
+DEBUG:  pruning merge fetch taskId 5
+DETAIL:  Creating dependency on merge taskId 15
+DEBUG:  pruning merge fetch taskId 7
+DETAIL:  Creating dependency on merge taskId 20
+ERROR:  the query contains a join that requires repartitioning
+HINT:  Set uxmpp.enable_repartition_joins to on to enable repartitioning
+RESET CLIENT_MIN_MESSAGES;
+CREATE TABLE TEST_NUMERIC  (A NUMERIC, B NUMERIC);
+SET UXMPP.SHARD_COUNT TO 7;
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_NUMERIC', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_NUMERIC SELECT I,I FROM GENERATE_SERIES(0,1000) I;
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO ON;
+SET UXMPP.ENABLE_REPARTITION_JOINS TO ON;
+SELECT COUNT(*) FROM TEST_NUMERIC T1 JOIN TEST_NUMERIC AS T2 ON (T1.A = T2.B);
+ COUNT
+---------------------------------------------------------------------
+  1001
+(1 row)
+
+SET UXMPP.SHARD_REPLICATION_FACTOR TO 2;
+CREATE TABLE DIST_1 (A INT , B INT);
+SELECT CREATE_DISTRIBUTED_TABLE('DIST_1', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO DIST_1 SELECT X,10-X FROM GENERATE_SERIES(1,10) X;
+SELECT COUNT(*) FROM DIST_1 F, DIST_1 S WHERE F.A = S.B;
+ COUNT
+---------------------------------------------------------------------
+     9
+(1 row)
+
+SET CLIENT_MIN_MESSAGES TO ERROR;
+RESET SEARCH_PATH;
+DROP SCHEMA SINGLE_HASH_REPARTITION CASCADE;
+SET UXMPP.ENABLE_SINGLE_HASH_REPARTITION_JOINS TO OFF;

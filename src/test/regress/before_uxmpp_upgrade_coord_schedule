@@ -1,0 +1,7 @@
+# this schedule is to be run on only coordinators
+
+test: upgrade_basic_before
+test: upgrade_partition_constraints_before
+test: upgrade_ux_dist_object_test_before
+test: upgrade_columnar_metapage_before
+test: upgrade_post_11_before

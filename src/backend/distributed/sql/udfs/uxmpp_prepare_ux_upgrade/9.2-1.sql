@@ -1,0 +1,38 @@
+CREATE OR REPLACE FUNCTION ux_catalog.uxmpp_prepare_ux_upgrade()
+    RETURNS void
+    LANGUAGE pluxsql
+    SET search_path = ux_catalog
+    AS $cppu$
+BEGIN
+    --
+    -- backup uxmpp catalog tables
+    --
+    CREATE TABLE public.ux_dist_partition AS SELECT * FROM ux_catalog.ux_dist_partition;
+    CREATE TABLE public.ux_dist_shard AS SELECT * FROM ux_catalog.ux_dist_shard;
+    CREATE TABLE public.ux_dist_placement AS SELECT * FROM ux_catalog.ux_dist_placement;
+    CREATE TABLE public.ux_dist_node_metadata AS SELECT * FROM ux_catalog.ux_dist_node_metadata;
+    CREATE TABLE public.ux_dist_node AS SELECT * FROM ux_catalog.ux_dist_node;
+    CREATE TABLE public.ux_dist_local_group AS SELECT * FROM ux_catalog.ux_dist_local_group;
+    CREATE TABLE public.ux_dist_transaction AS SELECT * FROM ux_catalog.ux_dist_transaction;
+    CREATE TABLE public.ux_dist_colocation AS SELECT * FROM ux_catalog.ux_dist_colocation;
+    -- enterprise catalog tables
+    CREATE TABLE public.ux_dist_authinfo AS SELECT * FROM ux_catalog.ux_dist_authinfo;
+    CREATE TABLE public.ux_dist_poolinfo AS SELECT * FROM ux_catalog.ux_dist_poolinfo;
+    CREATE TABLE public.ux_dist_rebalance_strategy AS SELECT
+        name,
+        default_strategy,
+        shard_cost_function::regprocedure::text,
+        node_capacity_function::regprocedure::text,
+        shard_allowed_on_node_function::regprocedure::text,
+        default_threshold,
+        minimum_threshold
+    FROM ux_catalog.ux_dist_rebalance_strategy;
+
+    -- store upgrade stable identifiers on ux_dist_object catalog
+    UPDATE uxmpp.ux_dist_object
+       SET (type, object_names, object_args) = (SELECT * FROM ux_identify_object_as_address(classid, objid, objsubid));
+END;
+$cppu$;
+
+COMMENT ON FUNCTION ux_catalog.uxmpp_prepare_ux_upgrade()
+    IS 'perform tasks to copy uxmpp settings to a location that could later be restored after ux_upgrade is done';

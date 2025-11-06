@@ -1,0 +1,1109 @@
+CREATE SCHEMA INSERT_SELECT_INTO_LOCAL_TABLE;
+SET SEARCH_PATH TO INSERT_SELECT_INTO_LOCAL_TABLE;
+SET UXMPP.SHARD_COUNT = 4;
+SET UXMPP.NEXT_SHARD_ID TO 11235800;
+CREATE TABLE DIST_TABLE (A INT, B INT, C TEXT);
+SELECT CREATE_DISTRIBUTED_TABLE('DIST_TABLE', 'A');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO DIST_TABLE VALUES (1, 6, 'TXT1'), (2, 7, 'TXT2'), (3, 8, 'TXT3');
+CREATE TABLE NON_DIST_1 (A INT, B INT, C TEXT);
+CREATE TABLE NON_DIST_2 (A INT, C TEXT);
+CREATE TABLE NON_DIST_3 (A INT);
+-- TEST NON-ROUTER QUERIES
+INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE;
+INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE;
+INSERT INTO NON_DIST_3 SELECT A FROM DIST_TABLE;
+SELECT * FROM NON_DIST_1 ORDER BY 1, 2, 3;
+ A | B |  C
+---------------------------------------------------------------------
+ 1 | 6 | TXT1
+ 2 | 7 | TXT2
+ 3 | 8 | TXT3
+(3 rows)
+
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+ 3 | TXT3
+(3 rows)
+
+SELECT * FROM NON_DIST_3 ORDER BY 1;
+ A
+---------------------------------------------------------------------
+ 1
+ 2
+ 3
+(3 rows)
+
+TRUNCATE NON_DIST_1, NON_DIST_2, NON_DIST_3;
+-- TEST ROUTER QUERIES
+INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE WHERE A = 1;
+INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE WHERE A = 1;
+INSERT INTO NON_DIST_3 SELECT A FROM DIST_TABLE WHERE A = 1;
+SELECT * FROM NON_DIST_1 ORDER BY 1, 2, 3;
+ A | B |  C
+---------------------------------------------------------------------
+ 1 | 6 | TXT1
+(1 row)
+
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+(1 row)
+
+SELECT * FROM NON_DIST_3 ORDER BY 1;
+ A
+---------------------------------------------------------------------
+ 1
+(1 row)
+
+TRUNCATE NON_DIST_1, NON_DIST_2, NON_DIST_3;
+-- TEST COLUMNS IN DIFFERENT ORDER
+INSERT INTO NON_DIST_1(B, A, C) SELECT A, B, C FROM DIST_TABLE;
+SELECT * FROM NON_DIST_1 ORDER BY 1, 2, 3;
+ A | B |  C
+---------------------------------------------------------------------
+ 6 | 1 | TXT1
+ 7 | 2 | TXT2
+ 8 | 3 | TXT3
+(3 rows)
+
+TRUNCATE NON_DIST_1;
+-- TEST EXPLAIN
+EXPLAIN (COSTS FALSE) INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE;
+                           QUERY PLAN
+---------------------------------------------------------------------
+ Insert on NON_DIST_1
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 4
+         Tasks Shown: One of 4
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Seq Scan on DIST_TABLE_11235800 DIST_TABLE
+(7 rows)
+
+EXPLAIN (COSTS FALSE) INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE WHERE A = 1;
+                           QUERY PLAN
+---------------------------------------------------------------------
+ Insert on NON_DIST_1
+   ->  Custom Scan (UXmpp Adaptive)
+         Task Count: 1
+         Tasks Shown: All
+         ->  Task
+               Node: host=localhost port=xxxxx dbname=REGRESSION
+               ->  Seq Scan on DIST_TABLE_11235800 DIST_TABLE
+                     Filter: (A = 1)
+(8 rows)
+
+-- TEST RETURNING
+INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE ORDER BY 1, 2, 3 RETURNING *;
+ A | B |  C
+---------------------------------------------------------------------
+ 1 | 6 | TXT1
+ 2 | 7 | TXT2
+ 3 | 8 | TXT3
+(3 rows)
+
+INSERT INTO NON_DIST_1 SELECT * FROM DIST_TABLE WHERE A = 1 ORDER BY 1, 2, 3 RETURNING *;
+ A | B |  C
+---------------------------------------------------------------------
+ 1 | 6 | TXT1
+(1 row)
+
+-- TEST INSERT INTO A TABLE WITH UNIQUE
+CREATE TABLE NON_DIST_UNIQUE (A INT UNIQUE, B INT);
+INSERT INTO NON_DIST_UNIQUE SELECT A, B FROM DIST_TABLE;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+ A | B
+---------------------------------------------------------------------
+ 1 | 6
+ 2 | 7
+ 3 | 8
+(3 rows)
+
+INSERT INTO NON_DIST_UNIQUE SELECT A+1, B FROM DIST_TABLE ON CONFLICT (A) DO NOTHING;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+ A | B
+---------------------------------------------------------------------
+ 1 | 6
+ 2 | 7
+ 3 | 8
+ 4 | 8
+(4 rows)
+
+INSERT INTO NON_DIST_UNIQUE SELECT A+2, B FROM DIST_TABLE ON CONFLICT (A) DO UPDATE SET B = EXCLUDED.B + NON_DIST_UNIQUE.B;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+ A | B
+---------------------------------------------------------------------
+ 1 |  6
+ 2 |  7
+ 3 | 14
+ 4 | 15
+ 5 |  8
+(5 rows)
+
+INSERT INTO NON_DIST_UNIQUE
+SELECT A+1, B FROM DIST_TABLE
+UNION ALL
+SELECT A+100, B FROM DIST_TABLE
+ON CONFLICT (A) DO NOTHING;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+  A  | B
+---------------------------------------------------------------------
+   1 |  6
+   2 |  7
+   3 | 14
+   4 | 15
+   5 |  8
+ 101 |  6
+ 102 |  7
+ 103 |  8
+(8 rows)
+
+INSERT INTO NON_DIST_UNIQUE
+SELECT A+1, B FROM DIST_TABLE
+UNION ALL
+SELECT A+100, B FROM DIST_TABLE
+ON CONFLICT (A) DO UPDATE SET B = EXCLUDED.B + 1;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+  A  | B
+---------------------------------------------------------------------
+   1 | 6
+   2 | 7
+   3 | 8
+   4 | 9
+   5 | 8
+ 101 | 7
+ 102 | 8
+ 103 | 9
+(8 rows)
+
+WITH CTE1 AS (SELECT S FROM GENERATE_SERIES(1,10) S)
+INSERT INTO NON_DIST_UNIQUE
+WITH CTE2 AS (SELECT S FROM GENERATE_SERIES(1,10) S)
+SELECT A+1, B FROM DIST_TABLE WHERE B IN (SELECT S FROM CTE1)
+UNION ALL
+SELECT S, S FROM CTE1
+ON CONFLICT (A) DO NOTHING;
+SELECT * FROM NON_DIST_UNIQUE ORDER BY 1;
+  A  | B
+---------------------------------------------------------------------
+   1 |  6
+   2 |  7
+   3 |  8
+   4 |  9
+   5 |  8
+   6 |  6
+   7 |  7
+   8 |  8
+   9 |  9
+  10 | 10
+ 101 |  7
+ 102 |  8
+ 103 |  9
+(13 rows)
+
+DROP TABLE NON_DIST_UNIQUE;
+-- TEST INSERT INTO A TABLE WITH DEFAULT
+CREATE TABLE NON_DIST_DEFAULT (A INT, C TEXT DEFAULT 'DEF');
+INSERT INTO NON_DIST_DEFAULT SELECT A FROM DIST_TABLE WHERE A = 1;
+SELECT * FROM NON_DIST_DEFAULT ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | DEF
+(1 row)
+
+INSERT INTO NON_DIST_DEFAULT SELECT A FROM DIST_TABLE WHERE A > 1;
+SELECT * FROM NON_DIST_DEFAULT ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | DEF
+ 2 | DEF
+ 3 | DEF
+(3 rows)
+
+SELECT alter_table_set_access_method('NON_DIST_DEFAULT', 'COLUMNAR');
+NOTICE:  creating a new table for INSERT_SELECT_INTO_LOCAL_TABLE.NON_DIST_DEFAULT
+NOTICE:  moving the data of INSERT_SELECT_INTO_LOCAL_TABLE.NON_DIST_DEFAULT
+NOTICE:  dropping the old INSERT_SELECT_INTO_LOCAL_TABLE.NON_DIST_DEFAULT
+NOTICE:  renaming the new table to INSERT_SELECT_INTO_LOCAL_TABLE.NON_DIST_DEFAULT
+ ALTER_TABLE_SET_ACCESS_METHOD
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO NON_DIST_DEFAULT SELECT A, C FROM DIST_TABLE WHERE A = 1;
+SELECT * FROM NON_DIST_DEFAULT ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | DEF
+ 1 | TXT1
+ 2 | DEF
+ 3 | DEF
+(4 rows)
+
+INSERT INTO NON_DIST_DEFAULT SELECT A, C FROM DIST_TABLE WHERE A > 1;
+SELECT * FROM NON_DIST_DEFAULT ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | DEF
+ 1 | TXT1
+ 2 | DEF
+ 2 | TXT2
+ 3 | DEF
+ 3 | TXT3
+(6 rows)
+
+DROP TABLE NON_DIST_DEFAULT;
+-- TEST CTES
+WITH WITH_TABLE AS (SELECT A, C FROM DIST_TABLE ORDER BY A LIMIT 2) INSERT INTO NON_DIST_2 SELECT * FROM WITH_TABLE;
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+(2 rows)
+
+INSERT INTO NON_DIST_2 WITH WITH_TABLE AS (SELECT A, C FROM DIST_TABLE ORDER BY A LIMIT 2) SELECT * FROM WITH_TABLE;
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 1 | TXT1
+ 2 | TXT2
+ 2 | TXT2
+(4 rows)
+
+TRUNCATE NON_DIST_2;
+WITH DELETED_ROWS AS (DELETE FROM DIST_TABLE WHERE A < 3 RETURNING A, C) INSERT INTO NON_DIST_2 SELECT * FROM DELETED_ROWS;
+SELECT * FROM DIST_TABLE ORDER BY 1, 2, 3;
+ A | B |  C
+---------------------------------------------------------------------
+ 3 | 8 | TXT3
+(1 row)
+
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+(2 rows)
+
+TRUNCATE NON_DIST_2;
+INSERT INTO DIST_TABLE VALUES (1, 6, 'TXT1'), (2, 7, 'TXT2');
+WITH INSERT_TABLE AS (INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE RETURNING *) SELECT * FROM INSERT_TABLE ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+ 3 | TXT3
+(3 rows)
+
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+ 3 | TXT3
+(3 rows)
+
+TRUNCATE NON_DIST_2;
+-- TEST PREPARE
+PREPARE INSERT_SELECT_INTO_LOCAL AS INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE WHERE A = 1;
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+(5 rows)
+
+EXECUTE INSERT_SELECT_INTO_LOCAL;
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+ 1 | TXT1
+(6 rows)
+
+TRUNCATE NON_DIST_2;
+DEALLOCATE INSERT_SELECT_INTO_LOCAL;
+PREPARE INSERT_SELECT_INTO_LOCAL(INT) AS INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE WHERE A = $1;
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+(5 rows)
+
+EXECUTE INSERT_SELECT_INTO_LOCAL(2);
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+ 2 | TXT2
+(6 rows)
+
+TRUNCATE NON_DIST_2;
+DEALLOCATE INSERT_SELECT_INTO_LOCAL;
+PREPARE INSERT_SELECT_INTO_LOCAL(INT) AS INSERT INTO NON_DIST_2 SELECT A, C FROM DIST_TABLE WHERE B = $1;
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+(5 rows)
+
+EXECUTE INSERT_SELECT_INTO_LOCAL(8);
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+ 3 | TXT3
+(6 rows)
+
+TRUNCATE NON_DIST_2;
+DEALLOCATE INSERT_SELECT_INTO_LOCAL;
+-- TEST REFERENCE TABLE
+CREATE TABLE REF_TABLE (A INT, B INT, C TEXT);
+SELECT CREATE_REFERENCE_TABLE('REF_TABLE');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO REF_TABLE VALUES (1, 6, 'TXT1'), (2, 7, 'TXT2'), (3, 8, 'TXT3');
+INSERT INTO NON_DIST_2 SELECT A, C FROM REF_TABLE;
+SELECT * FROM NON_DIST_2 ORDER BY 1, 2;
+ A |  C
+---------------------------------------------------------------------
+ 1 | TXT1
+ 2 | TXT2
+ 3 | TXT3
+(3 rows)
+
+TRUNCATE NON_DIST_2;
+-- check issue https://github.com/uxmppdata/uxmpp/issues/5858
+CREATE TABLE local_dest_table(
+  col_1 integer,
+  col_2 integer,
+  col_3 text,
+  col_4 text,
+  drop_col text,
+  col_5 bigint,
+  col_6 text,
+  col_7 text default 'COL_7',
+  col_8 varchar
+);
+ALTER TABLE local_dest_table DROP COLUMN drop_col;
+CREATE TABLE dist_source_table_1(
+  int_col integer,
+  drop_col text,
+  text_col_1 text,
+  dist_col integer,
+  text_col_2 text
+);
+SELECT create_distributed_table('DIST_SOURCE_TABLE_1', 'DIST_COL');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+ALTER TABLE dist_source_table_1 DROP COLUMN drop_col;
+INSERT INTO dist_source_table_1 VALUES (1, 'VALUE', 1, 'VALUE');
+INSERT INTO dist_source_table_1 VALUES (2, 'VALUE2', 1, 'VALUE');
+INSERT INTO dist_source_table_1 VALUES (3, 'VALUE', 3, 'VALUE3');
+CREATE TABLE dist_source_table_2(
+  dist_col integer,
+  int_col integer
+);
+SELECT create_distributed_table('DIST_SOURCE_TABLE_2', 'DIST_COL');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO dist_source_table_2 VALUES (1, 1);
+INSERT INTO dist_source_table_2 VALUES (2, 2);
+INSERT INTO dist_source_table_2 VALUES (4, 4);
+CREATE TABLE local_source_table_1 AS SELECT * FROM dist_source_table_1;
+CREATE TABLE local_source_table_2 AS SELECT * FROM dist_source_table_2;
+/*
+ * query_results_equal compares the effect of two queries on local_dest_table.
+ * We use this to ensure that INSERT INTO local_dest_table SELECT behaves
+ * the same when selecting from a regular table (uxdb handles it) and
+ * a distributed table (UXmpp handles it).
+ *
+ * The queries are generated by calling format() on query_table twice,
+ * once for each source_table argument.
+ */
+CREATE OR REPLACE FUNCTION query_results_equal(query_template text, source_table_1 text, source_table_2 text)
+RETURNS bool
+AS $$
+DECLARE
+	l1 local_dest_table[];
+	l2 local_dest_table[];
+BEGIN
+	/* get the results using source_table_1 as source */
+    TRUNCATE local_dest_table;
+	EXECUTE format(query_template, source_table_1);
+	SELECT array_agg(l) INTO l1
+	FROM (SELECT * FROM local_dest_table ORDER BY 1, 2, 3, 4, 5, 6, 7, 8) l;
+
+	/* get the results using source_table_2 as source */
+    TRUNCATE local_dest_table;
+	EXECUTE format(query_template, source_table_2);
+	SELECT array_agg(l) INTO l2
+	FROM (SELECT * FROM local_dest_table ORDER BY 1, 2, 3, 4, 5, 6, 7, 8) l;
+
+	RAISE NOTICE 'l2=%', l1;
+	RAISE NOTICE 'l2=%', l2;
+	RETURN l1 = l2;
+END;
+$$ LANGUAGE pluxsql;
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table
+  SELECT
+    t1.dist_col,
+    1,
+    'STRING1',
+    'STRING2',
+    2,
+    'STRING3',
+    t1.text_col_1,
+    t1.text_col_2
+  FROM %1$s_1 t1
+  WHERE t1.int_col IN (SELECT int_col FROM %1$s_2)
+$$, 'LOCAL_SOURCE_TABLE', 'DIST_SOURCE_TABLE');
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table
+  SELECT
+    t1.dist_col,
+    1,
+    'STRING1',
+    'STRING2',
+    2,
+    'STRING3',
+    t1.text_col_1,
+    t1.text_col_2
+  FROM %1$s t1
+  returning *
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)","(3,1,STRING1,STRING2,2,STRING3,VALUE,VALUE3)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)","(3,1,STRING1,STRING2,2,STRING3,VALUE,VALUE3)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_3, col_4) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_7, col_4) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_4, col_3) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  WHERE dist_col = 1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING2,STRING1,,,COL_7,)","(,,STRING2,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING2,STRING1,,,COL_7,)","(,,STRING2,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s
+  UNION ALL
+  SELECT
+    'STRING',
+     int_col
+  FROM %1$s;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  WITH cte1 AS (SELECT s FROM generate_series(1,10) s)
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s WHERE int_col IN (SELECT s FROM cte1)
+  UNION ALL
+  SELECT
+    'STRING',
+     int_col
+  FROM %1$s WHERE int_col IN (SELECT s + 1 FROM cte1)
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  WITH cte1 AS (SELECT 'STRINGCTE', s FROM generate_series(1,10) s)
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s WHERE int_col IN (SELECT s FROM cte1)
+  UNION ALL
+  SELECT
+    *
+  FROM cte1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRINGCTE,,,COL_7,)","(2,,,STRINGCTE,,,COL_7,)","(3,,,STRING1,,,COL_7,)","(3,,,STRINGCTE,,,COL_7,)","(4,,,STRINGCTE,,,COL_7,)","(5,,,STRINGCTE,,,COL_7,)","(6,,,STRINGCTE,,,COL_7,)","(7,,,STRINGCTE,,,COL_7,)","(8,,,STRINGCTE,,,COL_7,)","(9,,,STRINGCTE,,,COL_7,)","(10,,,STRINGCTE,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRINGCTE,,,COL_7,)","(2,,,STRINGCTE,,,COL_7,)","(3,,,STRING1,,,COL_7,)","(3,,,STRINGCTE,,,COL_7,)","(4,,,STRINGCTE,,,COL_7,)","(5,,,STRINGCTE,,,COL_7,)","(6,,,STRINGCTE,,,COL_7,)","(7,,,STRINGCTE,,,COL_7,)","(8,,,STRINGCTE,,,COL_7,)","(9,,,STRINGCTE,,,COL_7,)","(10,,,STRINGCTE,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_3)
+  SELECT t1.text_col_1
+  FROM %1$s t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,VALUE,,,,COL_7,)","(,,VALUE2,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,VALUE,,,,COL_7,)","(,,VALUE2,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_1, col_2, col_3, col_5, col_6, col_7, col_8)
+  SELECT
+    max(t1.dist_col),
+    3,
+    'STRING_3',
+    4,
+    44,
+    t1.text_col_1,
+    'STRING_1000'
+  FROM %1$s t1
+  GROUP BY t1.text_col_2, t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,3,STRING_3,,4,44,VALUE,STRING_1000)","(1,3,STRING_3,,4,44,VALUE2,STRING_1000)","(3,3,STRING_3,,4,44,VALUE,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,3,STRING_3,,4,44,VALUE,STRING_1000)","(1,3,STRING_3,,4,44,VALUE2,STRING_1000)","(3,3,STRING_3,,4,44,VALUE,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_7, col_8)
+  SELECT
+    t1.text_col_1,
+    'STRING_1000'
+  FROM dist_source_table_1 t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,,,,VALUE,STRING_1000)","(,,,,,,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,,,,VALUE,STRING_1000)","(,,,,,,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_6, col_7, col_8)
+  SELECT
+    'STRING_4',
+    t1.text_col_1,
+    'STRING_1000'
+  FROM %1$s t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,,,STRING_4,VALUE,STRING_1000)","(,,,,,STRING_4,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,,,STRING_4,VALUE,STRING_1000)","(,,,,,STRING_4,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_5, col_3)
+  SELECT 12, 'STRING_11' FROM %1$s t1
+  UNION
+  SELECT int_col, 'STRING' FROM %1$s;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING,,1,,COL_7,)","(,,STRING,,2,,COL_7,)","(,,STRING,,3,,COL_7,)","(,,STRING_11,,12,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING,,1,,COL_7,)","(,,STRING,,2,,COL_7,)","(,,STRING,,3,,COL_7,)","(,,STRING_11,,12,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table(col_3, col_2)
+  SELECT text_col_1, count(*) FROM %1$s GROUP BY 1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,1,VALUE2,,,,COL_7,)","(,2,VALUE,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,1,VALUE2,,,,COL_7,)","(,2,VALUE,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table(col_3, col_5)
+  SELECT text_col_1, count(*)::int FROM %1$s GROUP BY 1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,VALUE,,2,,COL_7,)","(,,VALUE2,,1,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,VALUE,,2,,COL_7,)","(,,VALUE2,,1,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- repeat above tests with UXmpp local table
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table
+  SELECT
+    t1.dist_col,
+    1,
+    'STRING1',
+    'STRING2',
+    2,
+    'STRING3',
+    t1.text_col_1,
+    t1.text_col_2
+  FROM %1$s_1 t1
+  WHERE t1.int_col IN (SELECT int_col FROM %1$s_2)
+$$, 'LOCAL_SOURCE_TABLE', 'DIST_SOURCE_TABLE');
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table
+  SELECT
+    t1.dist_col,
+    1,
+    'STRING1',
+    'STRING2',
+    2,
+    'STRING3',
+    t1.text_col_1,
+    t1.text_col_2
+  FROM %1$s t1
+  returning *
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)","(3,1,STRING1,STRING2,2,STRING3,VALUE,VALUE3)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,1,STRING1,STRING2,2,STRING3,VALUE,VALUE)","(1,1,STRING1,STRING2,2,STRING3,VALUE2,VALUE)","(3,1,STRING1,STRING2,2,STRING3,VALUE,VALUE3)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_3, col_4) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)","(,,STRING1,STRING2,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_7, col_4) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)","(,,,STRING2,,,STRING1,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_4, col_3) SELECT
+    'STRING1',
+    'STRING2'::text
+  FROM %1$s t1
+  WHERE dist_col = 1
+  returning *;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING2,STRING1,,,COL_7,)","(,,STRING2,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING2,STRING1,,,COL_7,)","(,,STRING2,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s
+  UNION ALL
+  SELECT
+    'STRING',
+     int_col
+  FROM %1$s;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  WITH cte1 AS (SELECT s FROM generate_series(1,10) s)
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s WHERE int_col IN (SELECT s FROM cte1)
+  UNION ALL
+  SELECT
+    'STRING',
+     int_col
+  FROM %1$s WHERE int_col IN (SELECT s + 1 FROM cte1)
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(2,,,STRING,,,COL_7,)","(3,,,STRING,,,COL_7,)","(3,,,STRING1,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  WITH cte1 AS (SELECT 'STRINGCTE', s FROM generate_series(1,10) s)
+  INSERT INTO local_dest_table (col_4, col_1)
+  SELECT
+    'STRING1',
+     dist_col
+  FROM %1$s WHERE int_col IN (SELECT s FROM cte1)
+  UNION ALL
+  SELECT
+    *
+  FROM cte1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRINGCTE,,,COL_7,)","(2,,,STRINGCTE,,,COL_7,)","(3,,,STRING1,,,COL_7,)","(3,,,STRINGCTE,,,COL_7,)","(4,,,STRINGCTE,,,COL_7,)","(5,,,STRINGCTE,,,COL_7,)","(6,,,STRINGCTE,,,COL_7,)","(7,,,STRINGCTE,,,COL_7,)","(8,,,STRINGCTE,,,COL_7,)","(9,,,STRINGCTE,,,COL_7,)","(10,,,STRINGCTE,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,,,STRING1,,,COL_7,)","(1,,,STRING1,,,COL_7,)","(1,,,STRINGCTE,,,COL_7,)","(2,,,STRINGCTE,,,COL_7,)","(3,,,STRING1,,,COL_7,)","(3,,,STRINGCTE,,,COL_7,)","(4,,,STRINGCTE,,,COL_7,)","(5,,,STRINGCTE,,,COL_7,)","(6,,,STRINGCTE,,,COL_7,)","(7,,,STRINGCTE,,,COL_7,)","(8,,,STRINGCTE,,,COL_7,)","(9,,,STRINGCTE,,,COL_7,)","(10,,,STRINGCTE,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_3)
+  SELECT t1.text_col_1
+  FROM %1$s t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,VALUE,,,,COL_7,)","(,,VALUE2,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,VALUE,,,,COL_7,)","(,,VALUE2,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_1, col_2, col_3, col_5, col_6, col_7, col_8)
+  SELECT
+    max(t1.dist_col),
+    3,
+    'STRING_3',
+    4,
+    44,
+    t1.text_col_1,
+    'STRING_1000'
+  FROM %1$s t1
+  GROUP BY t1.text_col_2, t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(1,3,STRING_3,,4,44,VALUE,STRING_1000)","(1,3,STRING_3,,4,44,VALUE2,STRING_1000)","(3,3,STRING_3,,4,44,VALUE,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(1,3,STRING_3,,4,44,VALUE,STRING_1000)","(1,3,STRING_3,,4,44,VALUE2,STRING_1000)","(3,3,STRING_3,,4,44,VALUE,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_7, col_8)
+  SELECT
+    t1.text_col_1,
+    'STRING_1000'
+  FROM dist_source_table_1 t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,,,,VALUE,STRING_1000)","(,,,,,,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,,,,VALUE,STRING_1000)","(,,,,,,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_6, col_7, col_8)
+  SELECT
+    'STRING_4',
+    t1.text_col_1,
+    'STRING_1000'
+  FROM %1$s t1
+  GROUP BY t1.text_col_1;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,,,,STRING_4,VALUE,STRING_1000)","(,,,,,STRING_4,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,,,,STRING_4,VALUE,STRING_1000)","(,,,,,STRING_4,VALUE2,STRING_1000)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table (col_5, col_3)
+  SELECT 12, 'STRING_11' FROM %1$s t1
+  UNION
+  SELECT int_col, 'STRING' FROM %1$s;
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,STRING,,1,,COL_7,)","(,,STRING,,2,,COL_7,)","(,,STRING,,3,,COL_7,)","(,,STRING_11,,12,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,STRING,,1,,COL_7,)","(,,STRING,,2,,COL_7,)","(,,STRING,,3,,COL_7,)","(,,STRING_11,,12,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table(col_3, col_2)
+  SELECT text_col_1, count(*) FROM %1$s GROUP BY 1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,1,VALUE2,,,,COL_7,)","(,2,VALUE,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,1,VALUE2,,,,COL_7,)","(,2,VALUE,,,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+SELECT * FROM query_results_equal($$
+  INSERT INTO local_dest_table(col_3, col_5)
+  SELECT text_col_1, count(*)::int FROM %1$s GROUP BY 1
+$$, 'LOCAL_SOURCE_TABLE_1', 'DIST_SOURCE_TABLE_1');
+NOTICE:  l2={"(,,VALUE,,2,,COL_7,)","(,,VALUE2,,1,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+NOTICE:  l2={"(,,VALUE,,2,,COL_7,)","(,,VALUE2,,1,,COL_7,)"}
+CONTEXT:  PL/uxSQL function QUERY_RESULTS_EQUAL(TEXT,TEXT,TEXT) line XX at RAISE
+ QUERY_RESULTS_EQUAL
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- go back to proper local table for remaining tests
+TRUNCATE local_dest_table;
+SELECT undistribute_table('LOCAL_SOURCE_TABLE_1');
+ERROR:  cannot undistribute table because the table is not distributed
+-- use a sequence (cannot use query_results_equal, since sequence values would not match)
+CREATE SEQUENCE seq;
+BEGIN;
+INSERT INTO local_dest_table (col_5, col_3)
+SELECT 12, 'STRING_11' FROM dist_source_table_1
+UNION
+SELECT nextval('SEQ'), 'STRING' FROM dist_source_table_1;
+ERROR:  relation "INTERMEDIATE_RESULT" does not exist
+SELECT * FROM local_dest_table ORDER BY 1,2,3,4,5,6,7,8;
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK;
+-- add a bigserial column
+ALTER TABLE local_dest_table ADD COLUMN col_9 bigserial;
+-- not supported due to limitations in nextval handling
+INSERT INTO local_dest_table (col_5, col_3)
+SELECT 12, 'STRING_11' FROM dist_source_table_1
+UNION
+SELECT 11, 'STRING' FROM dist_source_table_1;
+SELECT * FROM local_dest_table ORDER BY 1,2,3,4,5,6,7,8;
+ COL_1 | COL_2 |   COL_3   | COL_4 | COL_5 | COL_6 | COL_7 | COL_8 | COL_9
+---------------------------------------------------------------------
+       |       | STRING    |       |    11 |       | COL_7 |       |     1
+       |       | STRING_11 |       |    12 |       | COL_7 |       |     2
+(2 rows)
+
+BEGIN;
+INSERT INTO local_dest_table(col_3, col_2)
+SELECT text_col_1, count(*) FROM dist_source_table_1 GROUP BY 1;
+SELECT * FROM local_dest_table ORDER BY 1,2,3,4,5,6,7,8;
+ COL_1 | COL_2 |   COL_3   | COL_4 | COL_5 | COL_6 | COL_7 | COL_8 | COL_9
+---------------------------------------------------------------------
+       |     1 | VALUE2    |       |       |       | COL_7 |       |     4
+       |     2 | VALUE     |       |       |       | COL_7 |       |     3
+       |       | STRING    |       |    11 |       | COL_7 |       |     1
+       |       | STRING_11 |       |    12 |       | COL_7 |       |     2
+(4 rows)
+
+ROLLBACK;
+BEGIN;
+INSERT INTO local_dest_table (col_4, col_3) SELECT
+  'STRING1',
+  'STRING2'::text
+FROM dist_source_table_1 t1
+WHERE dist_col = 1
+RETURNING *;
+ COL_1 | COL_2 |  COL_3  |  COL_4  | COL_5 | COL_6 | COL_7 | COL_8 | COL_9
+---------------------------------------------------------------------
+       |       | STRING2 | STRING1 |       |       | COL_7 |       |     5
+       |       | STRING2 | STRING1 |       |       | COL_7 |       |     6
+(2 rows)
+
+ROLLBACK;
+\set VERBOSITY TERSE
+DROP SCHEMA INSERT_SELECT_INTO_LOCAL_TABLE CASCADE;
+NOTICE:  drop cascades to 12 other objects

@@ -1,0 +1,644 @@
+CREATE SCHEMA VALUES_SUBQUERY;
+SET SEARCH_PATH TO VALUES_SUBQUERY;
+CREATE TABLE TEST_VALUES (KEY INT, VALUE TEXT, DATA JSONB);
+SELECT CREATE_DISTRIBUTED_TABLE('TEST_VALUES', 'KEY');
+ CREATE_DISTRIBUTED_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_VALUES SELECT I, I::TEXT,  ('{"VALUE":"' ||  I::TEXT ||  '"}')::JSONB FROM GENERATE_SERIES(0,100)I;
+CREATE TABLE TEST_VALUES_REF (KEY INT);
+SELECT CREATE_REFERENCE_TABLE('TEST_VALUES_REF');
+ CREATE_REFERENCE_TABLE
+---------------------------------------------------------------------
+
+(1 row)
+
+INSERT INTO TEST_VALUES_REF SELECT I FROM GENERATE_SERIES(0,100)I;
+-- THE AIM OF THIS TEST IS TO SHOW WHEN UXMPP CAN PUSHDOWN
+-- VALUES AND WHEN IT CANNOT. WITH DEBUG1, WE CAN SEE THE
+-- RECURSIVE PLANNING, SO WE CAN DETECT THE PUSHDOWN
+SET CLIENT_MIN_MESSAGES TO DEBUG1;
+-- VALUES IN WHERE CLAUSE
+WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- VALUES IN WHERE CLAUSE WITH DISTINCT
+WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT DISTINCT NUM FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- WE CAN CONTROL THE MATERIALIZATION THRESHOLD VIA GUC
+-- WE SET IT 2, AND THE QUERY HAS 3 TUPLES, SO THE PLANNER
+-- DECIDES TO MATERIALIZE THE VALUES CLAUSE
+BEGIN;
+	SET LOCAL UXMPP.VALUES_MATERIALIZATION_THRESHOLD TO 2;
+	WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+	SELECT
+		COUNT(*)
+	FROM
+		TEST_VALUES
+	WHERE KEY IN (SELECT DISTINCT NUM FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT COLUMN1 AS NUM, COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*"
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM VALUES_SUBQUERY.TEST_VALUES WHERE (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT DISTINCT CTE_1.NUM FROM (SELECT "intermediate_result".NUM, "intermediate_result".LETTER FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(NUM INTEGER, LETTER TEXT)) CTE_1))
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+COMMIT;
+-- WE CAN CONTROL THE MATERIALIZATION THRESHOLD VIA GUC
+-- WE SET IT -1, AND THE QUERY IS NEVER MATERIALIZED
+-- DECIDES TO MATERIALIZE THE VALUES CLAUSE
+BEGIN;
+	SET LOCAL UXMPP.VALUES_MATERIALIZATION_THRESHOLD TO -1;
+	WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+	SELECT
+		COUNT(*)
+	FROM
+		TEST_VALUES
+	WHERE KEY IN (SELECT DISTINCT NUM FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+COMMIT;
+-- VALUES WITH REPEAT CAN BE PUSHED DOWN
+WITH CTE_1 (LETTER) AS (VALUES (REPEAT('1',10)))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE VALUE IN (SELECT DISTINCT LETTER FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- VALUES IN WHERE CLAUSE WITH DISTINCT, AND CTE DEFINED IN SUBQUERY
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY
+	IN
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+	 SELECT DISTINCT NUM FROM CTE_1);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- VALUES IN WHERE CLAUSE WITHIN A SUBQUERY
+WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'), (3, '3'))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY
+	IN
+(SELECT KEY FROM TEST_VALUES WHERE VALUE NOT IN (SELECT LETTER FROM CTE_1) GROUP BY KEY);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+    98
+(1 row)
+
+-- VALUES NESTED MULTIPLE CTES
+WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'), (3, '3')),
+	 CTE_2 (NUM, LETTER) AS (SELECT * FROM CTE_1)
+SELECT COUNT(DISTINCT KEY) FROM TEST_VALUES WHERE KEY >ANY(SELECT NUM FROM CTE_2);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_2 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+    99
+(1 row)
+
+-- VALUES WITH SET OPERATIONS CAN BE PUSHED DOWN AS LONG AS
+-- THEY ARE JOINED WITH A DISTRIBUTED TABLE
+SELECT COUNT(*) FROM
+(
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'))
+	SELECT KEY FROM TEST_VALUES WHERE KEY >ANY(SELECT NUM FROM CTE_1))
+	UNION
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (2, '2'), (3, '3'))
+	SELECT KEY FROM TEST_VALUES WHERE KEY >ANY(SELECT NUM FROM CTE_1))
+) AS FOO;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+    99
+(1 row)
+
+-- VALUES WITH SET OPERATIONS CAN BE PUSHED DOWN AS LONG AS
+-- THEY ARE JOINED WITH A DISTRIBUTED TABLE
+SELECT COUNT(*) FROM
+(
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'))
+	SELECT KEY FROM TEST_VALUES WHERE KEY >ANY(SELECT NUM FROM CTE_1))
+	UNION ALL
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (2, '2'), (3, '3'))
+	SELECT KEY FROM TEST_VALUES WHERE KEY >ANY(SELECT NUM FROM CTE_1))
+) AS FOO GROUP BY KEY ORDER BY 1 DESC LIMIT 3;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  push down of limit count: 3
+ COUNT
+---------------------------------------------------------------------
+     2
+     2
+     2
+(3 rows)
+
+-- VALUES WITH SET OPERATIONS CANNOT BE PUSHED ALONG WITH
+-- DISTRIBUTED TABLES
+SELECT COUNT(*) FROM
+(
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'))
+	SELECT NUM FROM CTE_1)
+	UNION
+	(SELECT KEY FROM TEST_VALUES)
+) AS FOO;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT KEY FROM VALUES_SUBQUERY.TEST_VALUES
+DEBUG:  generating subplan XXX_2 for subquery SELECT CTE_1.NUM FROM (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'1'::TEXT), (2,'2'::TEXT)) "*VALUES*") CTE_1 UNION SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".NUM FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(NUM INTEGER)) FOO
+ COUNT
+---------------------------------------------------------------------
+   101
+(1 row)
+
+-- VALUES WITH SET OPERATIONS CANNOT BE PUSHED ALONG WITH
+-- DISTRIBUTED TABLES
+SELECT COUNT(*) FROM
+(
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, '1'), (2, '2'))
+	SELECT NUM FROM CTE_1)
+	UNION ALL
+	(SELECT KEY FROM TEST_VALUES)
+) AS FOO;
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT KEY FROM VALUES_SUBQUERY.TEST_VALUES
+DEBUG:  generating subplan XXX_2 for subquery SELECT CTE_1.NUM FROM (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'1'::TEXT), (2,'2'::TEXT)) "*VALUES*") CTE_1 UNION ALL SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT "intermediate_result".NUM FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(NUM INTEGER)) FOO
+ COUNT
+---------------------------------------------------------------------
+   103
+(1 row)
+
+-- VALUES IN WHERE CLAUSE WITH A SUBQUERY CAN BE PUSHED DOWN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V));
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- VALUES WITH INNER JOIN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM);
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- VALUES WITH SUPPORTED OUTER JOIN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		LEFT JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM);
+ COUNT
+---------------------------------------------------------------------
+   101
+(1 row)
+
+-- VALUES WITH UNSUPPORTED OUTER JOIN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		RIGHT JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM);
+DEBUG:  recursively planning left side of the right join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "TEST_VALUES" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "TEST_VALUES" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT KEY FROM VALUES_SUBQUERY.TEST_VALUES WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM ((SELECT TEST_VALUES_1.KEY, NULL::TEXT AS VALUE, NULL::JSONB AS DATA FROM (SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)) TEST_VALUES_1) TEST_VALUES RIGHT JOIN (SELECT T.A, T.B FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) T(A, B)) FOO(NUM, LETTER) ON ((TEST_VALUES.KEY OPERATOR(UX_CATALOG.=) FOO.NUM)))
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- VALUES WITH ROUTER QUERIES
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		LEFT JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM) WHERE KEY = 1;
+ COUNT
+---------------------------------------------------------------------
+     1
+(1 row)
+
+-- VALUES WITH REFERENCE TABLES
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES_REF
+		LEFT JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM);
+ COUNT
+---------------------------------------------------------------------
+   101
+(1 row)
+
+-- VALUES WITH NON-COLOATED SUBQUERY JOIN
+-- VALUES CAN STILL BE PUSHED DOWN, THE RECURSIVE PLANNING
+-- HAPPENS FOR NON-COLOCATED JOIN BETWEEN TABLES
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES WHERE KEY
+		NOT IN
+	(WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+	 SELECT KEY FROM TEST_VALUES WHERE VALUE NOT IN (SELECT LETTER FROM CTE_1));
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT KEY FROM VALUES_SUBQUERY.TEST_VALUES WHERE (NOT (VALUE OPERATOR(UX_CATALOG.=) ANY (SELECT CTE_1.LETTER FROM (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*") CTE_1)))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM VALUES_SUBQUERY.TEST_VALUES WHERE (NOT (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER))))
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- VALUES CAN BE RECURSIVELY PLANNED IF MERGE STEP IS REQUIRED
+WITH CTE_1 (NUM,LETTER) AS NOT MATERIALIZED (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')),
+CTE_2 (NUM,LETTER) AS NOT MATERIALIZED  (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		WHERE
+			KEY IN (SELECT COUNT(DISTINCT NUM) FROM CTE_1)
+				AND
+			KEY IN (SELECT NUM FROM CTE_2 ORDER BY LETTER LIMIT 1)
+				AND
+			KEY IN (SELECT MAX(NUM) FROM CTE_1 JOIN CTE_2 USING (NUM));
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_2 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT COUNT(DISTINCT NUM) AS COUNT FROM (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*") CTE_1
+DEBUG:  generating subplan XXX_2 for subquery SELECT NUM FROM (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*") CTE_2 ORDER BY LETTER LIMIT 1
+DEBUG:  generating subplan XXX_3 for subquery SELECT MAX(CTE_1.NUM) AS MAX FROM ((SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*") CTE_1 JOIN (SELECT "*VALUES*".COLUMN1 AS NUM, "*VALUES*".COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*") CTE_2 USING (NUM))
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM VALUES_SUBQUERY.TEST_VALUES WHERE ((KEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".COUNT FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COUNT BIGINT))) AND (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".NUM FROM READ_INTERMEDIATE_RESULT('XXX_2'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(NUM INTEGER))) AND (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT "intermediate_result".MAX FROM READ_INTERMEDIATE_RESULT('XXX_3'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MAX INTEGER))))
+ COUNT
+---------------------------------------------------------------------
+     0
+(1 row)
+
+-- SOME MORE COMPLEX JOINS
+-- IN THEORY WE CAN PUSHDOWN THE VALUES HERE AS WELL
+-- BUT TO BEHAVE CONSISTENTLY WITH OTHER RECURRING TUPLES
+-- WE PREFER RECURSIVE PLANNING
+SELECT COUNT(*) AS SUBQUERY_COUNT
+FROM (
+  SELECT
+    KEY
+  FROM
+    TEST_VALUES
+  WHERE
+    (VALUE = '5' OR VALUE = '13')
+  GROUP BY KEY HAVING COUNT(DISTINCT VALUE) < 2) AS A
+  LEFT JOIN (
+  SELECT
+    (SELECT A FROM (VALUES (1, 'ONE')) AS T(A,B))
+  ) AS FOO (NUM)
+  ON A.KEY = FOO.NUM
+WHERE FOO.NUM IS NULL
+GROUP BY A.KEY;
+DEBUG:  generating subplan XXX_1 for subquery SELECT (SELECT T.A FROM (VALUES (1,'ONE'::TEXT)) T(A, B)) AS A
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS SUBQUERY_COUNT FROM ((SELECT TEST_VALUES.KEY FROM VALUES_SUBQUERY.TEST_VALUES WHERE ((TEST_VALUES.VALUE OPERATOR(UX_CATALOG.=) '5'::TEXT) OR (TEST_VALUES.VALUE OPERATOR(UX_CATALOG.=) '13'::TEXT)) GROUP BY TEST_VALUES.KEY HAVING (COUNT(DISTINCT TEST_VALUES.VALUE) OPERATOR(UX_CATALOG.<) 2)) A LEFT JOIN (SELECT "intermediate_result".A FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(A INTEGER)) FOO(NUM) ON ((A.KEY OPERATOR(UX_CATALOG.=) FOO.NUM))) WHERE (FOO.NUM IS NULL) GROUP BY A.KEY
+ SUBQUERY_COUNT
+---------------------------------------------------------------------
+              1
+              1
+(2 rows)
+
+-- ONLY IMMUTABLE FUNCTIONS CAN BE PUSHED DOWN
+WITH CTE_1 (NUM,LETTER) AS (VALUES (RANDOM(), 'ONE'), (2, 'TWO'), (3, 'THREE'))
+SELECT
+	COUNT(*) > 0
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM CTE_1);
+DEBUG:  generating subplan XXX_1 for CTE CTE_1: VALUES (RANDOM(),'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT (COUNT(*) OPERATOR(UX_CATALOG.>) 0) AS "?COLUMN?" FROM VALUES_SUBQUERY.TEST_VALUES WHERE ((KEY)::DOUBLE PRECISION OPERATOR(UX_CATALOG.=) ANY (SELECT CTE_1.NUM FROM (SELECT "intermediate_result".COLUMN1 AS NUM, "intermediate_result".COLUMN2 AS LETTER FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 DOUBLE PRECISION, COLUMN2 TEXT)) CTE_1))
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- ONLY IMMUTABLE FUNCTIONS CAN BE PUSHED DOWN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM (VALUES (RANDOM(), 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V));
+DEBUG:  generating subplan XXX_1 for subquery VALUES (RANDOM(),'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM VALUES_SUBQUERY.TEST_VALUES WHERE ((KEY)::DOUBLE PRECISION OPERATOR(UX_CATALOG.=) ANY (SELECT T.NUM FROM (SELECT "intermediate_result".COLUMN1, "intermediate_result".COLUMN2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 DOUBLE PRECISION, COLUMN2 TEXT)) T(NUM, V)))
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- ONLY IMMUTABLE FUNCTIONS CAN BE PUSHED DOWN
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+		JOIN
+	(SELECT A,B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (RANDOM(), 'THREE')) AS T(A,B) ) AS FOO (NUM,LETTER)
+ON (KEY = NUM);
+DEBUG:  generating subplan XXX_1 for subquery VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (RANDOM(),'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (VALUES_SUBQUERY.TEST_VALUES JOIN (SELECT T.A, T.B FROM (SELECT "intermediate_result".COLUMN1, "intermediate_result".COLUMN2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 DOUBLE PRECISION, COLUMN2 TEXT)) T(A, B)) FOO(NUM, LETTER) ON (((TEST_VALUES.KEY)::DOUBLE PRECISION OPERATOR(UX_CATALOG.=) FOO.NUM)))
+ COUNT
+---------------------------------------------------------------------
+     2
+(1 row)
+
+-- MATERIALIZED CTES ARE RECURSIVELY PLANNED ALWAYS
+WITH CTE_1 (NUM,LETTER) AS MATERIALIZED (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+SELECT
+	COUNT(*) > 0
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM CTE_1);
+DEBUG:  generating subplan XXX_1 for CTE CTE_1: VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT (COUNT(*) OPERATOR(UX_CATALOG.>) 0) AS "?COLUMN?" FROM VALUES_SUBQUERY.TEST_VALUES WHERE (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT CTE_1.NUM FROM (SELECT "intermediate_result".COLUMN1 AS NUM, "intermediate_result".COLUMN2 AS LETTER FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 INTEGER, COLUMN2 TEXT)) CTE_1))
+ ?COLUMN?
+---------------------------------------------------------------------
+ t
+(1 row)
+
+-- BECAUSE THE FROM CLAUSE RECURS, THE SUBQUERY IN WHERE
+-- CLAUSE IS RECURSIVELY PLANNED
+SELECT
+	NUM
+FROM
+	(VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V)
+WHERE NUM > (SELECT MAX(KEY) FROM TEST_VALUES);
+DEBUG:  generating subplan XXX_1 for subquery SELECT MAX(KEY) AS MAX FROM VALUES_SUBQUERY.TEST_VALUES
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT NUM FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) T(NUM, V) WHERE (NUM OPERATOR(UX_CATALOG.>) (SELECT "intermediate_result".MAX FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MAX INTEGER)))
+ NUM
+---------------------------------------------------------------------
+(0 rows)
+
+-- BUT, WE CANNOT RECURSIVELY PLAN IF THE SUBQUERY THAT VALUES IS CORRELATED
+SELECT
+	*
+FROM
+	TEST_VALUES AS T1
+		JOIN LATERAL (
+			SELECT
+				T1.KEY
+			FROM
+				(VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V)
+				  WHERE NUM > (SELECT MAX(KEY) FROM TEST_VALUES)) AS FOO
+	ON (TRUE);
+DEBUG:  generating subplan XXX_1 for subquery SELECT MAX(KEY) AS MAX FROM VALUES_SUBQUERY.TEST_VALUES
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT T1.KEY, T1.VALUE, T1.DATA, FOO.KEY FROM (VALUES_SUBQUERY.TEST_VALUES T1 JOIN LATERAL (SELECT T1.KEY FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) T(NUM, V) WHERE (T.NUM OPERATOR(UX_CATALOG.>) (SELECT "intermediate_result".MAX FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(MAX INTEGER)))) FOO ON (true))
+ERROR:  correlated subqueries are not supported when the FROM clause contains VALUES
+-- VALUES CAN BE THE INNER RELATIONSHIP IN A JOIN
+SELECT COUNT(*) FROM
+  (SELECT RANDOM() FROM TEST_VALUES JOIN (SELECT A, B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B)) AS VALUES_DATA(A,B)
+  ON TEST_VALUES.KEY > VALUES_DATA.A) SUBQUERY_1;
+ COUNT
+---------------------------------------------------------------------
+   294
+(1 row)
+
+-- VALUES CAN BE THE LEFT RELATIONSHIP IN A JOIN
+SELECT COUNT(*) FROM
+  (SELECT RANDOM() FROM TEST_VALUES LEFT JOIN (SELECT A, B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B)) AS VALUES_DATA(A,B)
+  ON TEST_VALUES.KEY > VALUES_DATA.A) SUBQUERY_1;
+ COUNT
+---------------------------------------------------------------------
+   296
+(1 row)
+
+-- VALUES CANNOT BE THE RIGHT RELATIONSHIP IN A JOIN
+SELECT COUNT(*) FROM
+  (SELECT RANDOM() FROM TEST_VALUES RIGHT JOIN (SELECT A, B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B)) AS VALUES_DATA(A,B)
+  ON TEST_VALUES.KEY > VALUES_DATA.A) SUBQUERY_1;
+DEBUG:  recursively planning left side of the right join since the outer side is a recurring rel
+DEBUG:  recursively planning distributed relation "TEST_VALUES" since it is part of a distributed join node that is outer joined with a recurring rel
+DEBUG:  Wrapping relation "TEST_VALUES" to a subquery
+DEBUG:  generating subplan XXX_1 for subquery SELECT KEY FROM VALUES_SUBQUERY.TEST_VALUES WHERE true
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM (SELECT RANDOM() AS RANDOM FROM ((SELECT TEST_VALUES_1.KEY, NULL::TEXT AS VALUE, NULL::JSONB AS DATA FROM (SELECT "intermediate_result".KEY FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(KEY INTEGER)) TEST_VALUES_1) TEST_VALUES RIGHT JOIN (SELECT T.A, T.B FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) T(A, B)) VALUES_DATA(A, B) ON ((TEST_VALUES.KEY OPERATOR(UX_CATALOG.>) VALUES_DATA.A)))) SUBQUERY_1
+ COUNT
+---------------------------------------------------------------------
+   294
+(1 row)
+
+-- SUBQUERY IN WHERE CLAUSE NEED TO BE RECURSIVELY PLANNED
+-- BUT IT IS CORRELATED SO CANNOT BE PUSHED DOWN
+SELECT
+  COUNT(*)
+FROM
+ (SELECT A, B FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(A,B)) AS VALUES_DATA(A,B)
+WHERE
+  NOT EXISTS
+      (SELECT
+          VALUE
+       FROM
+          TEST_VALUES
+       WHERE
+          TEST_VALUES.KEY = VALUES_DATA.A
+      );
+ERROR:  correlated subqueries are not supported when the FROM clause contains VALUES
+-- WE CAN PUSHDOWN AS LONG AS GROUP BY ON DIST KEY
+SELECT
+  COUNT(*)
+FROM
+  TEST_VALUES
+WHERE
+  KEY IN
+          (
+          	SELECT A FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS VALUES_DATA(A,B)
+          )
+GROUP BY KEY
+ORDER BY 1 DESC
+LIMIT 3;
+DEBUG:  push down of limit count: 3
+ COUNT
+---------------------------------------------------------------------
+     1
+     1
+     1
+(3 rows)
+
+-- CTES ARE NOT INLINED FOR MODIFICATION QUERIES
+-- SO ALWAYS RECURSIVELY PLANNED
+WITH CTE_1 (NUM,LETTER) AS (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE'))
+UPDATE TEST_VALUES SET VALUE = '1' WHERE KEY IN (SELECT NUM FROM CTE_1);
+DEBUG:  generating subplan XXX_1 for CTE CTE_1: VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE VALUES_SUBQUERY.TEST_VALUES SET VALUE = '1'::TEXT WHERE (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT CTE_1.NUM FROM (SELECT "intermediate_result".COLUMN1 AS NUM, "intermediate_result".COLUMN2 AS LETTER FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 INTEGER, COLUMN2 TEXT)) CTE_1))
+-- WE CAN PUSHDOWN MODIFICATION QUERIES WITH VALUES
+UPDATE
+	TEST_VALUES
+SET
+	VALUE = '1'
+WHERE
+	KEY IN (SELECT NUM FROM (VALUES (1, 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V));
+-- WE CAN PUSHDOWN MODIFICATION QUERIES WITH VALUES AS LONG AS THEY CONTAIN IMMUTABLE FUNCTIONS
+UPDATE
+	TEST_VALUES
+SET
+	VALUE = '1'
+WHERE
+	KEY IN (SELECT NUM FROM (VALUES (RANDOM(), 'ONE'), (2, 'TWO'), (3, 'THREE')) AS T(NUM, V));
+DEBUG:  generating subplan XXX_1 for subquery VALUES (RANDOM(),'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: UPDATE VALUES_SUBQUERY.TEST_VALUES SET VALUE = '1'::TEXT WHERE ((KEY)::DOUBLE PRECISION OPERATOR(UX_CATALOG.=) ANY (SELECT T.NUM FROM (SELECT "intermediate_result".COLUMN1, "intermediate_result".COLUMN2 FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(COLUMN1 DOUBLE PRECISION, COLUMN2 TEXT)) T(NUM, V)))
+-- PREPARED STATEMENTS SHOULD BE FINE TO PUSHDOWN
+PREPARE TEST_VALUES_PUSHDOWN(INT, INT,INT) AS
+WITH CTE_1 (NUM,LETTER) AS (VALUES ($1, 'ONE'), ($2, 'TWO'), ($3, 'THREE'))
+SELECT
+	COUNT(*)
+FROM
+	TEST_VALUES
+WHERE KEY IN (SELECT NUM FROM CTE_1);
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- PREPARED STATEMENTS WITH VOLATILE FUNCTTIONS SHOULD BE STILL PUSHED DOWN
+-- BECAUSE THE FUNCTION IS EVALUATED ON THE COORDINATOR
+CREATE OR REPLACE FUNCTION FIXED_VOLATILE_VALUE() RETURNS INTEGER VOLATILE AS $$
+        BEGIN
+                RAISE NOTICE 'EVALUATED ON THE COORDINATOR';
+                RETURN 1;
+        END;
+$$ LANGUAGE PLUXSQL;
+DEBUG:  switching to sequential query execution mode
+DETAIL:  A command for a distributed function is run. To make sure subsequent commands see the function correctly we need to make sure to use only one connection for all future commands
+EXECUTE TEST_VALUES_PUSHDOWN(FIXED_VOLATILE_VALUE(),2,3);
+NOTICE:  EVALUATED ON THE COORDINATOR
+CONTEXT:  PL/uxSQL function FIXED_VOLATILE_VALUE() line XX at RAISE
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+-- THRESHOLD SHOULD TRIGGER MATERIALIZATION OF VALUES IN THE FIRST
+-- STATEMENT AND PUSHDOWN IN THE SECOND AS -1 DISABLES MATERIALIZATION
+BEGIN;
+	SET LOCAL UXMPP.VALUES_MATERIALIZATION_THRESHOLD TO 0;
+	EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+DEBUG:  generating subplan XXX_1 for subquery SELECT COLUMN1 AS NUM, COLUMN2 AS LETTER FROM (VALUES (1,'ONE'::TEXT), (2,'TWO'::TEXT), (3,'THREE'::TEXT)) "*VALUES*"
+DEBUG:  Plan XXX query after replacing subqueries and CTEs: SELECT COUNT(*) AS COUNT FROM VALUES_SUBQUERY.TEST_VALUES WHERE (KEY OPERATOR(UX_CATALOG.=) ANY (SELECT CTE_1.NUM FROM (SELECT "intermediate_result".NUM, "intermediate_result".LETTER FROM READ_INTERMEDIATE_RESULT('XXX_1'::TEXT, 'BINARY'::UXMPP_COPY_FORMAT) "intermediate_result"(NUM INTEGER, LETTER TEXT)) CTE_1))
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+	SET LOCAL UXMPP.VALUES_MATERIALIZATION_THRESHOLD TO -1;
+	EXECUTE TEST_VALUES_PUSHDOWN(1,2,3);
+DEBUG:  CTE CTE_1 is going to be inlined via distributed planning
+ COUNT
+---------------------------------------------------------------------
+     3
+(1 row)
+
+COMMIT;
+RESET CLIENT_MIN_MESSAGES;
+DROP SCHEMA VALUES_SUBQUERY CASCADE;
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to table TEST_VALUES
+drop cascades to table TEST_VALUES_REF
+drop cascades to function FIXED_VOLATILE_VALUE()

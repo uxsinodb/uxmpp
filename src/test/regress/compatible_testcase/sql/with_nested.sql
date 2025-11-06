@@ -1,0 +1,328 @@
+-- COMPLEX NESTED CTES
+CREATE SCHEMA WITH_NESTED;
+SET SEARCH_PATH TO WITH_NESTED, PUBLIC;
+
+CREATE TABLE WITH_NESTED.LOCAL_USERS (USER_ID INT, EVENT_TYPE INT);
+INSERT INTO LOCAL_USERS VALUES (0, 0), (1, 4), (1, 7), (2, 1), (3, 3), (5, 4), (6, 2), (10, 7);
+
+-- CAN REFER TO OUTER CTE BECAUSE IT IS RECURSIVELY PLANNED FIRST
+WITH CTE_1 AS (
+  SELECT DISTINCT USER_ID FROM USERS_TABLE
+),
+CTE_2 AS (
+  WITH CTE_1_1 AS (
+     SELECT * FROM CTE_1 WHERE USER_ID > 1
+  )
+  SELECT * FROM CTE_1_1 WHERE USER_ID < 3
+)
+SELECT USER_ID FROM CTE_2 LIMIT 1;
+
+-- NESTED CTES
+WITH USERS_EVENTS AS (
+  WITH USERS_EVENTS_2 AS (
+    SELECT
+        USERS_TABLE.USER_ID AS USER_ID,
+        EVENTS_TABLE.EVENT_TYPE AS EVENT_TYPE
+    FROM
+        USERS_TABLE,
+        EVENTS_TABLE
+    WHERE
+        USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+    GROUP BY
+        USERS_TABLE.USER_ID,
+        EVENTS_TABLE.EVENT_TYPE
+  )
+  SELECT
+      U_EVENTS.USER_ID, EVENTS_TABLE.EVENT_TYPE
+  FROM
+    USERS_EVENTS_2 AS U_EVENTS,
+    EVENTS_TABLE
+  WHERE
+    U_EVENTS.USER_ID = EVENTS_TABLE.USER_ID
+  )
+SELECT
+  *
+FROM
+  USERS_EVENTS
+ORDER BY
+  1, 2
+LIMIT 20;
+
+-- NESTED CTES
+WITH USERS_EVENTS AS (
+  WITH USERS_EVENTS AS (
+    WITH USERS_EVENTS AS (
+      WITH USERS_EVENTS AS (
+        WITH USERS_EVENTS AS (
+          WITH USERS_EVENTS AS (
+            WITH USERS_EVENTS AS (
+              SELECT
+                  USERS_TABLE.USER_ID AS USER_ID,
+                  EVENTS_TABLE.EVENT_TYPE AS EVENT_TYPE
+              FROM
+                  USERS_TABLE,
+                  EVENTS_TABLE
+              WHERE
+                  USERS_TABLE.USER_ID = EVENTS_TABLE.USER_ID
+              GROUP BY
+                  USERS_TABLE.USER_ID,
+                  EVENTS_TABLE.EVENT_TYPE
+
+            )
+            SELECT
+                UID, EVENT_TYPE, VALUE_2, VALUE_3
+            FROM
+               (
+                (
+                  SELECT
+                    USER_ID AS UID
+                  FROM
+                    USERS_EVENTS
+                ) USERS
+                JOIN
+                  EVENTS_TABLE
+                ON
+                  USERS.UID = EVENTS_TABLE.EVENT_TYPE
+                ) A
+            )
+          SELECT
+            *
+          FROM
+            USERS_EVENTS
+          ORDER BY
+            1, 3, 2, 4
+          LIMIT 100
+        )
+        SELECT
+          *
+        FROM
+          USERS_EVENTS
+        LIMIT 90
+      )
+      SELECT
+        *
+      FROM
+        USERS_EVENTS
+      LIMIT 50
+    )
+    SELECT
+      UID, EVENT_TYPE, VALUE_2, SUM(VALUE_3) AS SUM_3
+    FROM
+      USERS_EVENTS
+    GROUP BY
+      1, 2, 3
+    LIMIT 40
+  )
+  SELECT
+    UID, EVENT_TYPE, SUM(VALUE_2) AS SUM_2, SUM(SUM_3) AS SUM_3
+  FROM
+    USERS_EVENTS
+  GROUP BY
+    1, 2
+  LIMIT 30
+)
+SELECT
+  UID, AVG(EVENT_TYPE), SUM(SUM_2), SUM(SUM_3)
+FROM
+  USERS_EVENTS
+GROUP BY
+  1;
+
+
+-- NESTED CTES
+WITH USERS_EVENTS AS (
+  -- ROUTER SELECT QUERY
+  WITH USERS_EVENTS_1 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 1
+  ),
+  -- REAL-TIME SELECT QUERY
+  USERS_EVENTS_2_3 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 2
+      OR
+      USER_ID = 3
+  ),
+  -- ROUTER SELECT QUERY
+  -- SUB CTE IS A REAL-TIME EXECUTOR QUERY BUT THE TOP LEVEL IS ROUTER SELECT
+  USERS_EVENTS_4 AS (
+    WITH USERS_EVENTS_4_5 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 4
+      OR
+      USER_ID = 5
+    )
+    SELECT
+        *
+    FROM
+        USERS_EVENTS_4_5
+    WHERE
+        USER_ID = 4
+  ),
+  -- MERGE ALL THE RESULTS FROM CTES
+  MERGED_USERS AS (
+      SELECT
+        *
+      FROM
+        USERS_EVENTS_1
+    UNION
+      SELECT
+        *
+      FROM
+        USERS_EVENTS_2_3
+    UNION
+      SELECT
+        *
+      FROM
+        USERS_EVENTS_4
+  )
+  SELECT
+    *
+  FROM
+    MERGED_USERS
+)
+SELECT
+  *
+FROM
+  USERS_EVENTS
+ORDER BY
+  1, 2, 3, 4, 5, 6
+LIMIT
+  20;
+
+
+-- NESTED CTES - JOINED WITH LOCAL TABLE. NOT SUPPORTED YET.
+WITH USERS_EVENTS AS (
+  -- ROUTER SELECT QUERY
+  WITH USERS_EVENTS_1 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 1
+  ),
+  -- REAL-TIME SELECT QUERY
+  USERS_EVENTS_2_3 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 2
+      OR
+      USER_ID = 3
+  ),
+  -- ROUTER SELECT QUERY
+  -- SUB CTE IS A REAL-TIME EXECUTOR QUERY BUT THE TOP LEVEL IS ROUTER SELECT
+  USERS_EVENTS_4 AS (
+    WITH USERS_EVENTS_4_5 AS (
+    SELECT
+      *
+    FROM
+      USERS_TABLE
+    WHERE
+      USER_ID = 4
+      OR
+      USER_ID = 5
+    )
+    SELECT
+        *
+    FROM
+        USERS_EVENTS_4_5
+    WHERE
+        USER_ID = 4
+  )
+  -- MERGE ALL THE RESULTS FROM CTES
+      SELECT
+        *
+      FROM
+        USERS_EVENTS_1
+  UNION
+      SELECT
+        *
+      FROM
+        USERS_EVENTS_2_3
+  UNION
+      SELECT
+        *
+     FROM
+       USERS_EVENTS_4
+)
+SELECT
+  *
+FROM
+  USERS_EVENTS
+ORDER BY
+  1, 2, 3, 4, 5, 6
+LIMIT
+  20;
+
+-- ACCESS TO UNCLE, USE WINDOW FUNCTION, APPLY AGGREGATES, USE GROUP BY, LIMIT/OFFSET
+WITH CTE1 AS (
+  WITH CTE1_1 AS (
+    WITH CTE1_1_1 AS (
+      SELECT USER_ID, TIME, VALUE_2 FROM USERS_TABLE
+    ),
+    CTE1_1_2 AS (
+      SELECT
+        USER_ID, COUNT
+      FROM (
+              SELECT
+                      USER_ID,
+                      COUNT(VALUE_2) OVER (PARTITION BY USER_ID)
+              FROM
+                      USERS_TABLE
+              GROUP BY 1, USERS_TABLE.VALUE_2
+      )AA
+      GROUP BY
+        1,2
+      ORDER BY
+        1,2
+      LIMIT
+        4
+      OFFSET
+        2
+    )
+    SELECT CTE1_1_1.USER_ID, CTE1_1_1.TIME, CTE1_1_2.COUNT FROM CTE1_1_1 JOIN CTE1_1_2 ON CTE1_1_1.USER_ID=CTE1_1_2.USER_ID
+  ),
+  CTE1_2 AS (
+    WITH CTE1_2_1 AS (
+      SELECT
+        USER_ID, TIME, AVG(VALUE_1)::REAL AS VALUE_1, MIN(VALUE_2) AS VALUE_2
+      FROM
+        USERS_TABLE
+      GROUP BY
+        1, 2
+    ),
+    CTE1_2_2 AS (
+      SELECT CTE1_2_1.USER_ID, CTE1_1.TIME, CTE1_2_1.VALUE_1, CTE1_1.COUNT FROM CTE1_2_1 JOIN CTE1_1 ON CTE1_2_1.TIME=CTE1_1.TIME AND CTE1_2_1.USER_ID=CTE1_1.USER_ID
+    )
+    SELECT * FROM CTE1_2_2
+  )
+  SELECT * FROM CTE1_2
+),
+CTE2 AS (
+  WITH CTE2_1 AS (
+    WITH CTE2_1_1 AS (
+      SELECT * FROM CTE1
+    )
+    SELECT USER_ID, TIME, VALUE_1, MIN(COUNT) FROM CTE2_1_1 GROUP BY 1, 2, 3 ORDER BY 1,2,3
+  )
+  SELECT * FROM CTE2_1 ORDER BY 1,2,3,4 LIMIT 3 OFFSET 2
+)
+SELECT * FROM CTE2;
+
+DROP SCHEMA WITH_NESTED CASCADE;

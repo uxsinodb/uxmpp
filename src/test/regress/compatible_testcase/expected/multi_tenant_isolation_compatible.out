@@ -1,0 +1,1268 @@
+--
+-- MULTI_TENANT_ISOLATION
+--
+-- Tests tenant isolation feature
+--
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 1230000;
+SELECT nextval('ux_catalog.ux_dist_placement_placementid_seq') AS LAST_PLACEMENT_ID
+\gset
+ALTER SEQUENCE ux_catalog.ux_dist_placement_placementid_seq RESTART 100000;
+CREATE SCHEMA "Tenant Isolation";
+SET search_path to "Tenant Isolation";
+CREATE ROLE mx_isolation_role_ent WITH LOGIN;
+GRANT ALL ON SCHEMA "Tenant Isolation", public TO mx_isolation_role_ent;
+-- connect with this new role
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count to 2;
+CREATE TABLE LINEITEM_STREAMING (
+	L_ORDERKEY bigint not null,
+	l_partkey integer not null,
+	l_suppkey integer not null,
+	l_linenumber integer not null,
+	l_quantity decimal(15, 2) not null,
+	l_extendedprice decimal(15, 2) not null,
+	l_discount decimal(15, 2) not null,
+	l_tax decimal(15, 2) not null,
+	l_returnflag char(1) not null,
+	l_linestatus char(1) not null,
+	L_SHIPDATE date not null,
+	l_commitdate date not null,
+	l_receiptdate date not null,
+	l_shipinstruct char(25) not null,
+	l_shipmode char(10) not null,
+	l_comment varchar(44) not null);
+SELECT create_distributed_table('LINEITEM_STREAMING', 'L_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE ORDERS_STREAMING (
+	O_ORDERKEY bigint not null primary key,
+	o_custkey integer not null,
+	o_orderstatus char(1) not null,
+	o_totalprice decimal(15,2) not null,
+	o_orderdate date not null,
+	o_orderpriority char(15) not null,
+	o_clerk char(15) not null,
+	o_shippriority integer not null,
+	o_comment varchar(79) not null);
+SELECT create_distributed_table('ORDERS_STREAMING', 'O_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\COPY LINEITEM_STREAMING FROM STDIN WITH DELIMITER '|'
+\COPY ORDERS_STREAMING FROM STDIN WITH DELIMITER '|'
+ALTER TABLE LINEITEM_STREAMING ADD CONSTRAINT test_constraint
+	FOREIGN KEY(L_ORDERKEY) REFERENCES ORDERS_STREAMING(O_ORDERKEY);
+-- test failing foreign constraints
+\COPY LINEITEM_STREAMING FROM STDIN WITH DELIMITER '|'
+ERROR:  insert or update on table "LINEITEM_STREAMING_1230001" violates foreign key constraint "TEST_CONSTRAINT_1230001"
+DETAIL:  Key (L_ORDERKEY)=(128) is not present in table "ORDERS_STREAMING_1230003".
+-- tests for cluster health
+SELECT count(*) FROM LINEITEM_STREAMING;
+ COUNT 
+-------
+    22
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING;
+ COUNT 
+-------
+     7
+(1 row)
+
+SELECT
+	L_ORDERKEY,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate
+FROM
+	ORDERS_STREAMING,
+	LINEITEM_STREAMING
+WHERE
+	L_ORDERKEY = O_ORDERKEY
+GROUP BY
+	L_ORDERKEY,
+	o_orderdate
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY  |   REVENUE   |       O_ORDERDATE        
+-------------+-------------+--------------------------
+         100 | 181042.2683 | Sat Feb 28 00:00:00 1998
+         102 | 159639.9677 | Fri May 09 00:00:00 1997
+         101 | 124074.5328 | Sun Mar 17 00:00:00 1996
+         103 | 119741.5469 | Thu Jun 20 00:00:00 1996
+          99 | 109604.3256 | Sun Mar 13 00:00:00 1994
+ -1995148554 |  16890.6816 | Mon May 08 00:00:00 1995
+ -1686493264 |   1988.7134 | Fri Sep 05 00:00:00 1997
+(7 rows)
+
+-- Checks to see if metadata and data are isolated properly. If there are problems in
+-- metadata and/or data on workers, these queries should return different results below
+-- after tenant isolation operations are applied.
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 99;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 100;
+ COUNT 
+-------
+     5
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 101;
+ COUNT 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 102;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 103;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 99;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 100;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 101;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 102;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 103;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT * FROM ux_dist_shard
+	WHERE logicalrelid = 'LINEITEM_STREAMING'::regclass OR logicalrelid = 'ORDERS_STREAMING'::regclass
+	ORDER BY shardminvalue::BIGINT, logicalrelid;
+    LOGICALRELID    | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE 
+--------------------+---------+--------------+---------------+---------------
+ LINEITEM_STREAMING | 1230000 | t            | -2147483648   | -1
+ ORDERS_STREAMING   | 1230002 | t            | -2147483648   | -1
+ LINEITEM_STREAMING | 1230001 | t            | 0             | 2147483647
+ ORDERS_STREAMING   | 1230003 | t            | 0             | 2147483647
+(4 rows)
+
+-- check without cascade option
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 100, shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenant because "LINEITEM_STREAMING" has colocated tables
+HINT:  Use CASCADE option to isolate tenants for the colocated tables too. Example usage: isolate_tenant_to_new_shard('LINEITEM_STREAMING', '100', 'CASCADE')
+-- check with an input not castable to bigint
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 'abc', 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  invalid input syntax for type bigint: "abc"
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 100, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230005
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 101, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230011
+(1 row)
+
+-- add an explain check to see if we hit the new isolated shard
+EXPLAIN (COSTS false) SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 101;
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Custom Scan (UXmpp Adaptive)
+   Task Count: 1
+   Tasks Shown: All
+   ->  Task
+         Node: host=localhost port=57637 dbname=REGRESSION
+         ->  Aggregate
+               ->  Seq Scan on LINEITEM_STREAMING_1230011 LINEITEM_STREAMING
+                     Filter: (L_ORDERKEY = 101)
+(8 rows)
+
+-- create an MX node
+\c - uxdb - :MASTER_PORT
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ START_METADATA_SYNC_TO_NODE 
+-----------------------------
+ 
+(1 row)
+
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+-- test a failing transaction block
+BEGIN;
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 102, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230020
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 102, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  table LINEITEM_STREAMING has already been isolated for the given value
+COMMIT;
+-- test a rollback transaction block
+BEGIN;
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 102, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230026
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 103, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenant after other modifications in the same transaction.
+ROLLBACK;
+-- test a succesfull transaction block
+BEGIN;
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 102, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230032
+(1 row)
+
+COMMIT;
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 103, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230038
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', 100, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  table LINEITEM_STREAMING has already been isolated for the given value
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 101, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  table ORDERS_STREAMING has already been isolated for the given value
+-- test corner cases: hash(-1995148554) = -2147483648 and hash(-1686493264) = 2147483647
+SELECT isolate_tenant_to_new_shard('LINEITEM_STREAMING', -1995148554, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230040
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', -1686493264, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230047
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = -1995148554;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = -1686493264;
+ COUNT 
+-------
+     1
+(1 row)
+
+-- tests for cluster health
+SELECT count(*) FROM LINEITEM_STREAMING;
+ COUNT 
+-------
+    22
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING;
+ COUNT 
+-------
+     7
+(1 row)
+
+SELECT
+	L_ORDERKEY,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate
+FROM
+	ORDERS_STREAMING,
+	LINEITEM_STREAMING
+WHERE
+	L_ORDERKEY = O_ORDERKEY
+GROUP BY
+	L_ORDERKEY,
+	o_orderdate
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY  |   REVENUE   |       O_ORDERDATE        
+-------------+-------------+--------------------------
+         100 | 181042.2683 | Sat Feb 28 00:00:00 1998
+         102 | 159639.9677 | Fri May 09 00:00:00 1997
+         101 | 124074.5328 | Sun Mar 17 00:00:00 1996
+         103 | 119741.5469 | Thu Jun 20 00:00:00 1996
+          99 | 109604.3256 | Sun Mar 13 00:00:00 1994
+ -1995148554 |  16890.6816 | Mon May 08 00:00:00 1995
+ -1686493264 |   1988.7134 | Fri Sep 05 00:00:00 1997
+(7 rows)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 99;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 100;
+ COUNT 
+-------
+     5
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 101;
+ COUNT 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 102;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 103;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 99;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 100;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 101;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 102;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 103;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT * FROM ux_dist_shard
+	WHERE logicalrelid = 'LINEITEM_STREAMING'::regclass OR logicalrelid = 'ORDERS_STREAMING'::regclass
+	ORDER BY shardminvalue::BIGINT, logicalrelid;
+    LOGICALRELID    | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE 
+--------------------+---------+--------------+---------------+---------------
+ LINEITEM_STREAMING | 1230040 | t            | -2147483648   | -2147483648
+ ORDERS_STREAMING   | 1230042 | t            | -2147483648   | -2147483648
+ LINEITEM_STREAMING | 1230041 | t            | -2147483647   | -136164586
+ ORDERS_STREAMING   | 1230043 | t            | -2147483647   | -136164586
+ LINEITEM_STREAMING | 1230035 | t            | -136164585    | -136164585
+ ORDERS_STREAMING   | 1230038 | t            | -136164585    | -136164585
+ LINEITEM_STREAMING | 1230036 | t            | -136164584    | -85071815
+ ORDERS_STREAMING   | 1230039 | t            | -136164584    | -85071815
+ LINEITEM_STREAMING | 1230011 | t            | -85071814     | -85071814
+ ORDERS_STREAMING   | 1230014 | t            | -85071814     | -85071814
+ LINEITEM_STREAMING | 1230012 | t            | -85071813     | -1
+ ORDERS_STREAMING   | 1230015 | t            | -85071813     | -1
+ LINEITEM_STREAMING | 1230004 | t            | 0             | 108199380
+ ORDERS_STREAMING   | 1230007 | t            | 0             | 108199380
+ LINEITEM_STREAMING | 1230005 | t            | 108199381     | 108199381
+ ORDERS_STREAMING   | 1230008 | t            | 108199381     | 108199381
+ LINEITEM_STREAMING | 1230028 | t            | 108199382     | 412880111
+ ORDERS_STREAMING   | 1230031 | t            | 108199382     | 412880111
+ LINEITEM_STREAMING | 1230029 | t            | 412880112     | 412880112
+ ORDERS_STREAMING   | 1230032 | t            | 412880112     | 412880112
+ LINEITEM_STREAMING | 1230044 | t            | 412880113     | 2147483646
+ ORDERS_STREAMING   | 1230046 | t            | 412880113     | 2147483646
+ LINEITEM_STREAMING | 1230045 | t            | 2147483647    | 2147483647
+ ORDERS_STREAMING   | 1230047 | t            | 2147483647    | 2147483647
+(24 rows)
+
+SELECT * FROM ux_dist_shard_placement WHERE shardid BETWEEN 1230000 AND 1399999 ORDER BY nodeport, shardid;
+ SHARDID | SHARDSTATE | SHARDLENGTH | NODENAME  | NODEPORT | PLACEMENTID 
+---------+------------+-------------+-----------+----------+-------------
+ 1230011 |          1 |           0 | localhost |    57637 |      100011
+ 1230012 |          1 |           0 | localhost |    57637 |      100012
+ 1230014 |          1 |           0 | localhost |    57637 |      100014
+ 1230015 |          1 |           0 | localhost |    57637 |      100015
+ 1230035 |          1 |           0 | localhost |    57637 |      100035
+ 1230036 |          1 |           0 | localhost |    57637 |      100036
+ 1230038 |          1 |           0 | localhost |    57637 |      100038
+ 1230039 |          1 |           0 | localhost |    57637 |      100039
+ 1230040 |          1 |           0 | localhost |    57637 |      100040
+ 1230041 |          1 |           0 | localhost |    57637 |      100041
+ 1230042 |          1 |           0 | localhost |    57637 |      100042
+ 1230043 |          1 |           0 | localhost |    57637 |      100043
+ 1230004 |          1 |           0 | localhost |    57638 |      100004
+ 1230005 |          1 |           0 | localhost |    57638 |      100005
+ 1230007 |          1 |           0 | localhost |    57638 |      100007
+ 1230008 |          1 |           0 | localhost |    57638 |      100008
+ 1230028 |          1 |           0 | localhost |    57638 |      100028
+ 1230029 |          1 |           0 | localhost |    57638 |      100029
+ 1230031 |          1 |           0 | localhost |    57638 |      100031
+ 1230032 |          1 |           0 | localhost |    57638 |      100032
+ 1230044 |          1 |           0 | localhost |    57638 |      100044
+ 1230045 |          1 |           0 | localhost |    57638 |      100045
+ 1230046 |          1 |           0 | localhost |    57638 |      100046
+ 1230047 |          1 |           0 | localhost |    57638 |      100047
+(24 rows)
+
+-- test failing foreign constraints after multiple tenant isolation
+\COPY LINEITEM_STREAMING FROM STDIN WITH DELIMITER '|'
+ERROR:  insert or update on table "LINEITEM_STREAMING_1230044" violates foreign key constraint "TEST_CONSTRAINT_1230044"
+DETAIL:  Key (L_ORDERKEY)=(128) is not present in table "ORDERS_STREAMING_1230046".
+\c - uxdb - :MASTER_PORT
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP 
+---------------------------
+ 
+(1 row)
+
+-- connect to the worker node with metadata
+\c - mx_isolation_role_ent - :WORKER_1_PORT
+SET search_path to "Tenant Isolation";
+-- check mx tables
+SELECT count(*) FROM LINEITEM_STREAMING;
+ COUNT 
+-------
+    22
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING;
+ COUNT 
+-------
+     7
+(1 row)
+
+SELECT
+	L_ORDERKEY,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate
+FROM
+	ORDERS_STREAMING,
+	LINEITEM_STREAMING
+WHERE
+	L_ORDERKEY = O_ORDERKEY
+GROUP BY
+	L_ORDERKEY,
+	o_orderdate
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY  |   REVENUE   |       O_ORDERDATE        
+-------------+-------------+--------------------------
+         100 | 181042.2683 | Sat Feb 28 00:00:00 1998
+         102 | 159639.9677 | Fri May 09 00:00:00 1997
+         101 | 124074.5328 | Sun Mar 17 00:00:00 1996
+         103 | 119741.5469 | Thu Jun 20 00:00:00 1996
+          99 | 109604.3256 | Sun Mar 13 00:00:00 1994
+ -1995148554 |  16890.6816 | Mon May 08 00:00:00 1995
+ -1686493264 |   1988.7134 | Fri Sep 05 00:00:00 1997
+(7 rows)
+
+-- check shards
+SET uxmpp.override_table_visibility TO false;
+\d
+                                        List of relations
+      Schema      |                   Name                    |   Type   |         Owner         
+------------------+-------------------------------------------+----------+-----------------------
+ Tenant Isolation | LINEITEM_STREAMING                        | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_UXDB_ROWID_SEQ         | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING                          | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_UXDB_ROWID_SEQ           | SEQUENCE | MX_ISOLATION_ROLE_ENT
+(28 rows)
+
+\c - uxdb - :WORKER_1_PORT
+SET search_path to "Tenant Isolation";
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM public.table_desc WHERE relid='ORDERS_STREAMING_1230039'::regclass;
+     COLUMN      |            TYPE             | MODIFIERS 
+-----------------+-----------------------------+-----------
+ O_ORDERKEY      | BIGINT                      | not null
+ O_CUSTKEY       | INTEGER                     | not null
+ O_ORDERSTATUS   | CHARACTER(1)                | not null
+ O_TOTALPRICE    | NUMERIC(15,2)               | not null
+ O_ORDERDATE     | TIMESTAMP WITHOUT TIME ZONE | not null
+ O_ORDERPRIORITY | CHARACTER(15)               | not null
+ O_CLERK         | CHARACTER(15)               | not null
+ O_SHIPPRIORITY  | INTEGER                     | not null
+ O_COMMENT       | CHARACTER VARYING(79)       | not null
+(9 rows)
+
+\c - mx_isolation_role_ent - :WORKER_1_PORT
+SET search_path to "Tenant Isolation";
+-- check MX metadata
+SELECT * FROM ux_dist_shard
+	WHERE logicalrelid = 'LINEITEM_STREAMING'::regclass OR logicalrelid = 'ORDERS_STREAMING'::regclass
+	ORDER BY shardminvalue::BIGINT, logicalrelid;
+    LOGICALRELID    | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE 
+--------------------+---------+--------------+---------------+---------------
+ LINEITEM_STREAMING | 1230040 | t            | -2147483648   | -2147483648
+ ORDERS_STREAMING   | 1230042 | t            | -2147483648   | -2147483648
+ LINEITEM_STREAMING | 1230041 | t            | -2147483647   | -136164586
+ ORDERS_STREAMING   | 1230043 | t            | -2147483647   | -136164586
+ LINEITEM_STREAMING | 1230035 | t            | -136164585    | -136164585
+ ORDERS_STREAMING   | 1230038 | t            | -136164585    | -136164585
+ LINEITEM_STREAMING | 1230036 | t            | -136164584    | -85071815
+ ORDERS_STREAMING   | 1230039 | t            | -136164584    | -85071815
+ LINEITEM_STREAMING | 1230011 | t            | -85071814     | -85071814
+ ORDERS_STREAMING   | 1230014 | t            | -85071814     | -85071814
+ LINEITEM_STREAMING | 1230012 | t            | -85071813     | -1
+ ORDERS_STREAMING   | 1230015 | t            | -85071813     | -1
+ LINEITEM_STREAMING | 1230004 | t            | 0             | 108199380
+ ORDERS_STREAMING   | 1230007 | t            | 0             | 108199380
+ LINEITEM_STREAMING | 1230005 | t            | 108199381     | 108199381
+ ORDERS_STREAMING   | 1230008 | t            | 108199381     | 108199381
+ LINEITEM_STREAMING | 1230028 | t            | 108199382     | 412880111
+ ORDERS_STREAMING   | 1230031 | t            | 108199382     | 412880111
+ LINEITEM_STREAMING | 1230029 | t            | 412880112     | 412880112
+ ORDERS_STREAMING   | 1230032 | t            | 412880112     | 412880112
+ LINEITEM_STREAMING | 1230044 | t            | 412880113     | 2147483646
+ ORDERS_STREAMING   | 1230046 | t            | 412880113     | 2147483646
+ LINEITEM_STREAMING | 1230045 | t            | 2147483647    | 2147483647
+ ORDERS_STREAMING   | 1230047 | t            | 2147483647    | 2147483647
+(24 rows)
+
+-- return to master node
+\c - mx_isolation_role_ent - :MASTER_PORT
+-- test a distribution type which does not have a sql hash function
+SET search_path to "Tenant Isolation";
+SET uxmpp.shard_replication_factor TO 2;
+SET uxmpp.shard_count to 2;
+CREATE TABLE LINEITEM_DATE (
+	L_ORDERKEY bigint not null,
+	l_partkey integer not null,
+	l_suppkey integer not null,
+	l_linenumber integer not null,
+	l_quantity decimal(15, 2) not null,
+	l_extendedprice decimal(15, 2) not null,
+	l_discount decimal(15, 2) not null,
+	l_tax decimal(15, 2) not null,
+	l_returnflag char(1) not null,
+	l_linestatus char(1) not null,
+	L_SHIPDATE date not null,
+	l_commitdate date not null,
+	l_receiptdate date not null,
+	l_shipinstruct char(25) not null,
+	l_shipmode char(10) not null,
+	l_comment varchar(44) not null);
+SELECT create_distributed_table('LINEITEM_DATE', 'L_SHIPDATE');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\COPY LINEITEM_DATE FROM STDIN WITH DELIMITER '|'
+SELECT count(*) FROM LINEITEM_DATE;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1998-05-26';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1997-07-30';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1998-01-15';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1997-08-08';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('LINEITEM_DATE', '1998-05-26', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenants when using shard replication
+SELECT isolate_tenant_to_new_shard('LINEITEM_DATE', '1997-07-30', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenants when using shard replication
+SELECT isolate_tenant_to_new_shard('LINEITEM_DATE', '1998-01-15', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenants when using shard replication
+SELECT count(*) FROM LINEITEM_DATE;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1998-05-26';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1997-07-30';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1998-01-15';
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM LINEITEM_DATE WHERE L_SHIPDATE = '1997-08-08';
+ COUNT 
+-------
+     1
+(1 row)
+
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+DROP TABLE LINEITEM_DATE;
+-- test on append distributed table
+CREATE TABLE TEST_APPEND (
+	TENANT_ID integer
+);
+SELECT create_distributed_table('TEST_APPEND', 'TENANT_ID', 'APPEND');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT isolate_tenant_to_new_shard('TEST_APPEND', 100, shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenant because tenant isolation is only support for hash distributed tables
+-- check metadata for comparison
+SELECT * FROM ux_dist_shard
+	WHERE logicalrelid = 'LINEITEM_STREAMING'::regclass OR logicalrelid = 'ORDERS_STREAMING'::regclass
+	ORDER BY shardminvalue::BIGINT, logicalrelid;
+    LOGICALRELID    | SHARDID | SHARDSTORAGE | SHARDMINVALUE | SHARDMAXVALUE 
+--------------------+---------+--------------+---------------+---------------
+ LINEITEM_STREAMING | 1230040 | t            | -2147483648   | -2147483648
+ ORDERS_STREAMING   | 1230042 | t            | -2147483648   | -2147483648
+ LINEITEM_STREAMING | 1230041 | t            | -2147483647   | -136164586
+ ORDERS_STREAMING   | 1230043 | t            | -2147483647   | -136164586
+ LINEITEM_STREAMING | 1230035 | t            | -136164585    | -136164585
+ ORDERS_STREAMING   | 1230038 | t            | -136164585    | -136164585
+ LINEITEM_STREAMING | 1230036 | t            | -136164584    | -85071815
+ ORDERS_STREAMING   | 1230039 | t            | -136164584    | -85071815
+ LINEITEM_STREAMING | 1230011 | t            | -85071814     | -85071814
+ ORDERS_STREAMING   | 1230014 | t            | -85071814     | -85071814
+ LINEITEM_STREAMING | 1230012 | t            | -85071813     | -1
+ ORDERS_STREAMING   | 1230015 | t            | -85071813     | -1
+ LINEITEM_STREAMING | 1230004 | t            | 0             | 108199380
+ ORDERS_STREAMING   | 1230007 | t            | 0             | 108199380
+ LINEITEM_STREAMING | 1230005 | t            | 108199381     | 108199381
+ ORDERS_STREAMING   | 1230008 | t            | 108199381     | 108199381
+ LINEITEM_STREAMING | 1230028 | t            | 108199382     | 412880111
+ ORDERS_STREAMING   | 1230031 | t            | 108199382     | 412880111
+ LINEITEM_STREAMING | 1230029 | t            | 412880112     | 412880112
+ ORDERS_STREAMING   | 1230032 | t            | 412880112     | 412880112
+ LINEITEM_STREAMING | 1230044 | t            | 412880113     | 2147483646
+ ORDERS_STREAMING   | 1230046 | t            | 412880113     | 2147483646
+ LINEITEM_STREAMING | 1230045 | t            | 2147483647    | 2147483647
+ ORDERS_STREAMING   | 1230047 | t            | 2147483647    | 2147483647
+(24 rows)
+
+\c - uxdb - :MASTER_PORT
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP 
+---------------------------
+ 
+(1 row)
+
+-- test failure scenarios with triggers on workers
+\c - uxdb - :WORKER_1_PORT
+SET search_path to "Tenant Isolation";
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION abort_any_command()
+  RETURNS event_trigger
+ LANGUAGE pluxsql
+  AS $$
+BEGIN
+  RAISE EXCEPTION 'command % is disabled', tg_tag;
+END;
+$$;
+RESET uxmpp.enable_metadata_sync;
+CREATE EVENT TRIGGER abort_ddl ON ddl_command_end
+   EXECUTE PROCEDURE abort_any_command();
+SET uxmpp.override_table_visibility TO false;
+\d
+                                        List of relations
+      Schema      |                   Name                    |   Type   |         Owner         
+------------------+-------------------------------------------+----------+-----------------------
+ Tenant Isolation | LINEITEM_STREAMING                        | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_UXDB_ROWID_SEQ         | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING                          | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_UXDB_ROWID_SEQ           | SEQUENCE | MX_ISOLATION_ROLE_ENT
+(28 rows)
+
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+\set VERBOSITY terse
+SELECT isolate_tenant_to_new_shard('ORDERS_STREAMING', 104, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  command CREATE TABLE is disabled
+\set VERBOSITY default
+\c - uxdb - :WORKER_1_PORT
+SET search_path to "Tenant Isolation";
+SET uxmpp.override_table_visibility TO false;
+\d
+                                        List of relations
+      Schema      |                   Name                    |   Type   |         Owner         
+------------------+-------------------------------------------+----------+-----------------------
+ Tenant Isolation | LINEITEM_STREAMING                        | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230011_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230012_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230035_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230036_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230040_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041                | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_1230041_UXDB_ROWID_SEQ | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | LINEITEM_STREAMING_UXDB_ROWID_SEQ         | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING                          | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230014_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230015_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230038_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230039_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230042_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043                  | TABLE    | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_1230043_UXDB_ROWID_SEQ   | SEQUENCE | MX_ISOLATION_ROLE_ENT
+ Tenant Isolation | ORDERS_STREAMING_UXDB_ROWID_SEQ           | SEQUENCE | MX_ISOLATION_ROLE_ENT
+(28 rows)
+
+DROP EVENT TRIGGER abort_ddl;
+-- create a trigger for drops
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE OR REPLACE FUNCTION abort_drop_command()
+  RETURNS event_trigger
+ LANGUAGE pluxsql
+  AS $$
+BEGIN
+  RAISE EXCEPTION 'command % is disabled', tg_tag;
+END;
+$$;
+RESET uxmpp.enable_metadata_sync;
+CREATE EVENT TRIGGER abort_drop ON sql_drop
+   EXECUTE PROCEDURE abort_drop_command();
+\c - uxdb - :WORKER_1_PORT
+DROP EVENT TRIGGER abort_drop;
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+-- tests for cluster health
+SELECT count(*) FROM LINEITEM_STREAMING;
+ COUNT 
+-------
+    22
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING;
+ COUNT 
+-------
+     7
+(1 row)
+
+SELECT
+	L_ORDERKEY,
+	sum(l_extendedprice * (1 - l_discount)) as revenue,
+	o_orderdate
+FROM
+	ORDERS_STREAMING,
+	LINEITEM_STREAMING
+WHERE
+	L_ORDERKEY = O_ORDERKEY
+GROUP BY
+	L_ORDERKEY,
+	o_orderdate
+ORDER BY
+	revenue DESC,
+	o_orderdate;
+ L_ORDERKEY  |   REVENUE   |       O_ORDERDATE        
+-------------+-------------+--------------------------
+         100 | 181042.2683 | Sat Feb 28 00:00:00 1998
+         102 | 159639.9677 | Fri May 09 00:00:00 1997
+         101 | 124074.5328 | Sun Mar 17 00:00:00 1996
+         103 | 119741.5469 | Thu Jun 20 00:00:00 1996
+          99 | 109604.3256 | Sun Mar 13 00:00:00 1994
+ -1995148554 |  16890.6816 | Mon May 08 00:00:00 1995
+ -1686493264 |   1988.7134 | Fri Sep 05 00:00:00 1997
+(7 rows)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 99;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 100;
+ COUNT 
+-------
+     5
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 101;
+ COUNT 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 102;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM LINEITEM_STREAMING WHERE L_ORDERKEY = 103;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 99;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 100;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 101;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 102;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM ORDERS_STREAMING WHERE O_ORDERKEY = 103;
+ COUNT 
+-------
+     1
+(1 row)
+
+-- test composite types with tenant isolation
+set search_path to default;
+\c - uxdb - :WORKER_1_PORT
+SET search_path to "Tenant Isolation", public, ux_catalog;
+-- ... create a test HASH function. Though it is a poor hash function,
+-- it is acceptable for our tests
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE FUNCTION test_composite_type_hash(test_composite_type) RETURNS int
+AS 'SELECT hashtext( ($1.i + $1.i2)::text);'
+LANGUAGE SQL
+IMMUTABLE
+RETURNS NULL ON NULL INPUT;
+RESET uxmpp.enable_metadata_sync;
+CREATE OPERATOR CLASS cats_op_fam_class
+DEFAULT FOR TYPE test_composite_type USING HASH AS
+OPERATOR 1 = (test_composite_type, test_composite_type),
+FUNCTION 1 test_composite_type_hash(test_composite_type);
+\c - - - :WORKER_2_PORT
+SET search_path to "Tenant Isolation", public, ux_catalog;
+-- ... create a test HASH function. Though it is a poor hash function,
+-- it is acceptable for our tests
+SET uxmpp.enable_metadata_sync TO OFF;
+CREATE FUNCTION test_composite_type_hash(test_composite_type) RETURNS int
+AS 'SELECT hashtext( ($1.i + $1.i2)::text);'
+LANGUAGE SQL
+IMMUTABLE
+RETURNS NULL ON NULL INPUT;
+RESET uxmpp.enable_metadata_sync;
+CREATE OPERATOR CLASS cats_op_fam_class
+DEFAULT FOR TYPE test_composite_type USING HASH AS
+OPERATOR 1 = (test_composite_type, test_composite_type),
+FUNCTION 1 test_composite_type_hash(test_composite_type);
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation", public, ux_catalog;
+CREATE TABLE composite_table (
+	composite_key test_composite_type);
+SELECT create_distributed_table('COMPOSITE_TABLE', 'COMPOSITE_KEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO composite_table VALUES  ('(1, 2)'::test_composite_type);
+INSERT INTO composite_table VALUES  ('(1, 3)'::test_composite_type);
+INSERT INTO composite_table VALUES  ('(1, 4)'::test_composite_type);
+SELECT isolate_tenant_to_new_shard('COMPOSITE_TABLE', '(1, 3)', shard_transfer_mode => 'BLOCK_WRITES');
+ERROR:  cannot isolate tenants when using shard replication
+SELECT count(*) FROM composite_table WHERE composite_key = '(1, 2)'::test_composite_type;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM composite_table WHERE composite_key = '(1, 3)'::test_composite_type;
+ COUNT 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM composite_table WHERE composite_key = '(1, 4)'::test_composite_type;
+ COUNT 
+-------
+     1
+(1 row)
+
+DROP TABLE composite_table;
+-- create foreign keys from a reference and distributed table
+-- to another distributed table
+SET search_path to "Tenant Isolation", public, ux_catalog;
+SET uxmpp.shard_replication_factor TO 1;
+SET uxmpp.shard_count to 8;
+CREATE TABLE test_reference_table_fkey(id int PRIMARY KEY);
+SELECT create_reference_table('TEST_REFERENCE_TABLE_FKEY');
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+CREATE TABLE TEST_COLOCATED_TABLE_1(id int PRIMARY KEY, value_1 int, FOREIGN KEY(id) REFERENCES TEST_COLOCATED_TABLE_1(id));
+SELECT create_distributed_table('TEST_COLOCATED_TABLE_1', 'ID', colocate_with => 'NONE');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE TEST_COLOCATED_TABLE_2(id int PRIMARY KEY, value_1 int, FOREIGN KEY(value_1) REFERENCES test_reference_table_fkey(id), FOREIGN KEY(id) REFERENCES TEST_COLOCATED_TABLE_1(id));
+SELECT create_distributed_table('TEST_COLOCATED_TABLE_2', 'ID', colocate_with => 'TEST_COLOCATED_TABLE_1');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE TEST_COLOCATED_TABLE_3(id int PRIMARY KEY, value_1 int, FOREIGN KEY(value_1) REFERENCES test_reference_table_fkey(id), FOREIGN KEY(id) REFERENCES TEST_COLOCATED_TABLE_1(id), FOREIGN KEY(id) REFERENCES TEST_COLOCATED_TABLE_2(id));
+SELECT create_distributed_table('TEST_COLOCATED_TABLE_3', 'ID', colocate_with => 'TEST_COLOCATED_TABLE_1');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO test_reference_table_fkey SELECT i FROM generate_series (0, 100) i;
+INSERT INTO TEST_COLOCATED_TABLE_1 SELECT i, i FROM generate_series (0, 100) i;
+INSERT INTO TEST_COLOCATED_TABLE_2 SELECT i, i FROM generate_series (0, 100) i;
+INSERT INTO TEST_COLOCATED_TABLE_3 SELECT i, i FROM generate_series (0, 100) i;
+SELECT isolate_tenant_to_new_shard('TEST_COLOCATED_TABLE_2', 1, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ISOLATE_TENANT_TO_NEW_SHARD 
+-----------------------------
+                     1230089
+(1 row)
+
+SELECT count(*) FROM TEST_COLOCATED_TABLE_2;
+ COUNT 
+-------
+   101
+(1 row)
+
+\c - uxdb - :MASTER_PORT
+SELECT public.wait_for_resource_cleanup();
+ WAIT_FOR_RESOURCE_CLEANUP 
+---------------------------
+ 
+(1 row)
+
+\c - uxdb - :WORKER_1_PORT
+-- show the foreign keys of the main table & its colocated shard on other tables
+SELECT tbl.relname, fk."CONSTRAINT", fk."DEFINITION"
+FROM ux_catalog.ux_class tbl
+JOIN public.table_fkeys fk on tbl.oid = fk.relid
+WHERE tbl.relname like 'TEST_COLOCATED_TABLE_%'
+ORDER BY 1, 2;
+            RELNAME             |                 CONSTRAINT                  |                                        DEFINITION                                         
+--------------------------------+---------------------------------------------+-------------------------------------------------------------------------------------------
+ TEST_COLOCATED_TABLE_1         | TEST_COLOCATED_TABLE_1_ID_FKEY              | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1(ID)
+ TEST_COLOCATED_TABLE_1_1230063 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230063      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230063(ID)
+ TEST_COLOCATED_TABLE_1_1230065 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230065      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230065(ID)
+ TEST_COLOCATED_TABLE_1_1230067 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230067      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230067(ID)
+ TEST_COLOCATED_TABLE_1_1230085 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230085      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230085(ID)
+ TEST_COLOCATED_TABLE_1_1230086 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230086      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230086(ID)
+ TEST_COLOCATED_TABLE_1_1230087 | TEST_COLOCATED_TABLE_1_ID_FKEY_1230087      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230087(ID)
+ TEST_COLOCATED_TABLE_2         | TEST_COLOCATED_TABLE_2_ID_FKEY              | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1(ID)
+ TEST_COLOCATED_TABLE_2         | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY         | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY(ID)
+ TEST_COLOCATED_TABLE_2_1230071 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230071      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230063(ID)
+ TEST_COLOCATED_TABLE_2_1230071 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230071 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_2_1230073 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230073      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230065(ID)
+ TEST_COLOCATED_TABLE_2_1230073 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230073 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_2_1230075 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230075      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230067(ID)
+ TEST_COLOCATED_TABLE_2_1230075 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230075 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_2_1230088 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230088      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230085(ID)
+ TEST_COLOCATED_TABLE_2_1230088 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230088 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_2_1230089 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230089      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230086(ID)
+ TEST_COLOCATED_TABLE_2_1230089 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230089 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_2_1230090 | TEST_COLOCATED_TABLE_2_ID_FKEY_1230090      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230087(ID)
+ TEST_COLOCATED_TABLE_2_1230090 | TEST_COLOCATED_TABLE_2_VALUE_1_FKEY_1230090 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3         | TEST_COLOCATED_TABLE_3_ID_FKEY              | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1(ID)
+ TEST_COLOCATED_TABLE_3         | TEST_COLOCATED_TABLE_3_ID_FKEY1             | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2(ID)
+ TEST_COLOCATED_TABLE_3         | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY         | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY(ID)
+ TEST_COLOCATED_TABLE_3_1230079 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230079     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230071(ID)
+ TEST_COLOCATED_TABLE_3_1230079 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230079      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230063(ID)
+ TEST_COLOCATED_TABLE_3_1230079 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230079 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3_1230081 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230081     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230073(ID)
+ TEST_COLOCATED_TABLE_3_1230081 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230081      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230065(ID)
+ TEST_COLOCATED_TABLE_3_1230081 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230081 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3_1230083 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230083     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230075(ID)
+ TEST_COLOCATED_TABLE_3_1230083 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230083      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230067(ID)
+ TEST_COLOCATED_TABLE_3_1230083 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230083 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3_1230091 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230091     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230088(ID)
+ TEST_COLOCATED_TABLE_3_1230091 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230091      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230085(ID)
+ TEST_COLOCATED_TABLE_3_1230091 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230091 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3_1230092 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230092     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230089(ID)
+ TEST_COLOCATED_TABLE_3_1230092 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230092      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230086(ID)
+ TEST_COLOCATED_TABLE_3_1230092 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230092 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+ TEST_COLOCATED_TABLE_3_1230093 | TEST_COLOCATED_TABLE_3_ID_FKEY1_1230093     | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_2_1230090(ID)
+ TEST_COLOCATED_TABLE_3_1230093 | TEST_COLOCATED_TABLE_3_ID_FKEY_1230093      | FOREIGN KEY (ID) REFERENCES "Tenant Isolation".TEST_COLOCATED_TABLE_1_1230087(ID)
+ TEST_COLOCATED_TABLE_3_1230093 | TEST_COLOCATED_TABLE_3_VALUE_1_FKEY_1230093 | FOREIGN KEY (VALUE_1) REFERENCES "Tenant Isolation".TEST_REFERENCE_TABLE_FKEY_1230060(ID)
+(42 rows)
+
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+--
+-- Make sure that isolate_tenant_to_new_shard() replicats reference tables
+--
+CREATE TABLE ref_table(a int);
+SELECT create_reference_table('ref_table');
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+\c - uxdb - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+-- partitioning tests
+-- create partitioned table
+CREATE TABLE PARTITIONING_TEST(id int, time date) PARTITION BY RANGE (time);
+-- create a regular partition
+CREATE TABLE PARTITIONING_TEST_2009 PARTITION OF PARTITIONING_TEST FOR VALUES FROM ('2009-01-01') TO ('2010-01-01');
+-- create a columnar partition
+CREATE TABLE PARTITIONING_TEST_2010 PARTITION OF PARTITIONING_TEST FOR VALUES FROM ('2010-01-01') TO ('2011-01-01') USING columnar;
+-- load some data and distribute tables
+INSERT INTO PARTITIONING_TEST VALUES (1, '2009-06-06');
+INSERT INTO PARTITIONING_TEST VALUES (2, '2010-07-07');
+INSERT INTO PARTITIONING_TEST_2009 VALUES (3, '2009-09-09');
+INSERT INTO PARTITIONING_TEST_2010 VALUES (4, '2010-03-03');
+-- distribute partitioned table
+SET uxmpp.shard_replication_factor TO 1;
+SELECT create_distributed_table('PARTITIONING_TEST', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$"Tenant Isolation".PARTITIONING_TEST_2009$$)
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$"Tenant Isolation".PARTITIONING_TEST_2010$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT count(*) FROM ux_dist_shard WHERE logicalrelid = 'PARTITIONING_TEST'::regclass;
+ COUNT 
+-------
+     4
+(1 row)
+
+SELECT count(*) FROM PARTITIONING_TEST;
+ COUNT 
+-------
+     4
+(1 row)
+
+-- isolate a value into its own shard
+SELECT 1 FROM isolate_tenant_to_new_shard('PARTITIONING_TEST', 2, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+SELECT count(*) FROM ux_dist_shard WHERE logicalrelid = 'PARTITIONING_TEST'::regclass;
+ COUNT 
+-------
+     6
+(1 row)
+
+SELECT count(*) FROM PARTITIONING_TEST;
+ COUNT 
+-------
+     4
+(1 row)
+
+SET client_min_messages TO WARNING;
+SELECT 1 FROM master_add_node('localhost', :MASTER_PORT, groupId=>0);
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+SELECT count(*) FROM ux_dist_shard NATURAL JOIN ux_dist_shard_placement WHERE logicalrelid = 'ref_table'::regclass;
+ COUNT 
+-------
+     2
+(1 row)
+
+\c - mx_isolation_role_ent - :MASTER_PORT
+SET search_path to "Tenant Isolation";
+SELECT 1 FROM isolate_tenant_to_new_shard('TEST_COLOCATED_TABLE_2', 2, 'CASCADE', shard_transfer_mode => 'BLOCK_WRITES');
+NOTICE:  replicating reference table 'TEST_REFERENCE_TABLE_FKEY' to localhost:57636 ...
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+SELECT count(*) FROM ux_dist_shard NATURAL JOIN ux_dist_shard_placement WHERE logicalrelid = 'ref_table'::regclass;
+ COUNT 
+-------
+     3
+(1 row)
+
+\c - uxdb - :MASTER_PORT
+SELECT 1 FROM master_remove_node('localhost', :MASTER_PORT);
+ ?COLUMN? 
+----------
+        1
+(1 row)
+
+SET client_min_messages TO WARNING;
+DROP SCHEMA "Tenant Isolation" CASCADE;
+REVOKE ALL ON SCHEMA public FROM mx_isolation_role_ent;
+DROP ROLE mx_isolation_role_ent;
+-- stop  & resync and stop syncing metadata
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ STOP_METADATA_SYNC_TO_NODE 
+----------------------------
+ 
+(1 row)
+
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ START_METADATA_SYNC_TO_NODE 
+-----------------------------
+ 
+(1 row)
+
+SELECT stop_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ STOP_METADATA_SYNC_TO_NODE 
+----------------------------
+ 
+(1 row)
+
+-- restart metadata sync for rest of the tests
+SELECT start_metadata_sync_to_node('localhost', :WORKER_1_PORT);
+ START_METADATA_SYNC_TO_NODE 
+-----------------------------
+ 
+(1 row)
+
+-- make sure there are no tables with non-zero colocationid
+SELECT count(*) FROM ux_catalog.ux_dist_partition WHERE colocationid > 0;
+ COUNT 
+-------
+     0
+(1 row)
+
+TRUNCATE TABLE ux_catalog.ux_dist_colocation;
+ALTER SEQUENCE ux_catalog.ux_dist_colocationid_seq RESTART 1;
+ALTER SEQUENCE ux_catalog.ux_dist_placement_placementid_seq RESTART :LAST_PLACEMENT_ID;

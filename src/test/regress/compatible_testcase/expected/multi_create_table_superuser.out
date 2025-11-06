@@ -1,0 +1,702 @@
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 360005;
+ALTER SEQUENCE ux_catalog.ux_dist_colocationid_seq RESTART 100000;
+SET uxmpp.shard_replication_factor TO 1;
+-- test that range and append distributed tables have coordinator replication
+CREATE TABLE repmodel_test (a int);
+SELECT create_distributed_table('REPMODEL_TEST', 'A', 'APPEND');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT repmodel FROM ux_dist_partition WHERE logicalrelid='REPMODEL_TEST'::regclass;
+ REPMODEL 
+----------
+ c
+(1 row)
+
+DROP TABLE repmodel_test;
+CREATE TABLE repmodel_test (a int);
+SELECT create_distributed_table('REPMODEL_TEST', 'A', 'RANGE');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT repmodel FROM ux_dist_partition WHERE logicalrelid='REPMODEL_TEST'::regclass;
+ REPMODEL 
+----------
+ c
+(1 row)
+
+DROP TABLE repmodel_test;
+RESET uxmpp.shard_replication_factor;
+ALTER SEQUENCE ux_catalog.ux_dist_shardid_seq RESTART 360025;
+-- There should be no table on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT relname FROM ux_class WHERE relname LIKE 'DATA_LOAD_TEST%';
+ RELNAME 
+---------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- creating an index after loading data works
+BEGIN;
+CREATE TABLE data_load_test (col1 int, col2 text, col3 serial);
+INSERT INTO data_load_test VALUES (132, 'hello');
+SELECT create_distributed_table('DATA_LOAD_TEST', 'COL1');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.DATA_LOAD_TEST$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE INDEX data_load_test_idx ON data_load_test (col2);
+DROP TABLE data_load_test;
+END;
+-- popping in and out of existence in the same transaction works
+BEGIN;
+CREATE TABLE data_load_test (col1 int, col2 text, col3 serial);
+INSERT INTO data_load_test VALUES (132, 'hello');
+SELECT create_distributed_table('DATA_LOAD_TEST', 'COL1');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.DATA_LOAD_TEST$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+DROP TABLE data_load_test;
+END;
+-- but dropping after a write on the distributed table is currently disallowed
+BEGIN;
+CREATE TABLE data_load_test (col1 int, col2 text, col3 serial);
+INSERT INTO data_load_test VALUES (132, 'hello');
+SELECT create_distributed_table('DATA_LOAD_TEST', 'COL1');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.DATA_LOAD_TEST$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO data_load_test VALUES (243, 'world');
+DROP TABLE data_load_test;
+END;
+-- Test data loading after dropping a column
+CREATE TABLE data_load_test (col1 int, col2 text, col3 text, "COL4"")" int);
+INSERT INTO data_load_test VALUES (132, 'hello', 'world');
+INSERT INTO data_load_test VALUES (243, 'world', 'hello');
+ALTER TABLE data_load_test DROP COLUMN col1;
+SELECT create_distributed_table('DATA_LOAD_TEST', 'COL3');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.DATA_LOAD_TEST$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT * FROM data_load_test ORDER BY col2;
+ COL2  | COL3  | COL4") 
+-------+-------+--------
+ hello | world |       
+ world | hello |       
+(2 rows)
+
+-- make sure the tuple went to the right shard
+SELECT * FROM data_load_test WHERE col3 = 'world';
+ COL2  | COL3  | COL4") 
+-------+-------+--------
+ hello | world |       
+(1 row)
+
+DROP TABLE data_load_test;
+SET uxmpp.shard_replication_factor TO default;
+SET uxmpp.shard_count to 4;
+CREATE TABLE lineitem_hash_part (like lineitem);
+SELECT create_distributed_table('LINEITEM_HASH_PART', 'L_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE orders_hash_part (like orders);
+SELECT create_distributed_table('ORDERS_HASH_PART', 'O_ORDERKEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE UNLOGGED TABLE unlogged_table
+(
+	key text,
+	value text
+);
+SELECT create_distributed_table('UNLOGGED_TABLE', 'KEY');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT * FROM master_get_table_ddl_events('UNLOGGED_TABLE');
+                          MASTER_GET_TABLE_DDL_EVENTS                          
+-------------------------------------------------------------------------------
+ CREATE UNLOGGED TABLE PUBLIC.UNLOGGED_TABLE (KEY TEXT, VALUE TEXT) USING HEAP
+ ALTER TABLE PUBLIC.UNLOGGED_TABLE OWNER TO UXDB
+(2 rows)
+
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT relpersistence FROM ux_class WHERE relname LIKE 'UNLOGGED_TABLE_%';
+ RELPERSISTENCE 
+----------------
+ u
+ u
+ u
+ u
+ u
+ u
+ u
+ u
+ u
+(9 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- Test rollback of create table
+BEGIN;
+CREATE TABLE rollback_table(id int, name varchar(20));
+SELECT create_distributed_table('ROLLBACK_TABLE','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+ROLLBACK;
+-- Table should not exist on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = (SELECT oid FROM ux_class WHERE relname LIKE 'ROLLBACK_TABLE%');
+ COLUMN | TYPE | MODIFIERS 
+--------+------+-----------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- Insert 3 rows to make sure that copy after shard creation touches the same
+-- worker node twice.
+BEGIN;
+CREATE TABLE rollback_table(id int, name varchar(20));
+INSERT INTO rollback_table VALUES(1, 'Name_1');
+INSERT INTO rollback_table VALUES(2, 'Name_2');
+INSERT INTO rollback_table VALUES(3, 'Name_3');
+SELECT create_distributed_table('ROLLBACK_TABLE','ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.ROLLBACK_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+ROLLBACK;
+-- Table should not exist on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = (SELECT oid FROM ux_class WHERE relname LIKE 'ROLLBACK_TABLE%');
+ COLUMN | TYPE | MODIFIERS 
+--------+------+-----------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+BEGIN;
+CREATE TABLE rollback_table(id int, name varchar(20));
+SELECT create_distributed_table('ROLLBACK_TABLE','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\copy rollback_table from stdin delimiter ','
+CREATE INDEX rollback_index ON rollback_table(id);
+COMMIT;
+-- Check the table is created
+SELECT count(*) FROM rollback_table;
+ COUNT 
+-------
+     3
+(1 row)
+
+DROP TABLE rollback_table;
+BEGIN;
+CREATE TABLE rollback_table(id int, name varchar(20));
+SELECT create_distributed_table('ROLLBACK_TABLE','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\copy rollback_table from stdin delimiter ','
+ROLLBACK;
+-- Table should not exist on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = (SELECT oid FROM ux_class WHERE relname LIKE 'ROLLBACK_TABLE%');
+ COLUMN | TYPE | MODIFIERS 
+--------+------+-----------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+BEGIN;
+CREATE TABLE tt1(id int);
+SELECT create_distributed_table('TT1','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE tt2(id int);
+SELECT create_distributed_table('TT2','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO tt1 VALUES(1);
+INSERT INTO tt2 SELECT * FROM tt1 WHERE id = 1;
+COMMIT;
+-- Table should exist on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = 'PUBLIC.TT1_360069'::regclass;
+ COLUMN |  TYPE   | MODIFIERS 
+--------+---------+-----------
+ ID     | INTEGER | 
+(1 row)
+
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = 'PUBLIC.TT2_360073'::regclass;
+ COLUMN |  TYPE   | MODIFIERS 
+--------+---------+-----------
+ ID     | INTEGER | 
+(1 row)
+
+\c - - :MASTER_HOST :MASTER_PORT
+DROP TABLE tt1;
+DROP TABLE tt2;
+-- It is known that creating a table with master_create_empty_shard is not
+-- transactional, so table stay remaining on the worker node after the rollback
+BEGIN;
+CREATE TABLE append_tt1(id int);
+SELECT create_distributed_table('APPEND_TT1','ID','APPEND');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+SELECT master_create_empty_shard('APPEND_TT1');
+ MASTER_CREATE_EMPTY_SHARD 
+---------------------------
+                    360077
+(1 row)
+
+ROLLBACK;
+-- Table exists on the worker node.
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = 'PUBLIC.APPEND_TT1_360077'::regclass;
+ COLUMN |  TYPE   | MODIFIERS 
+--------+---------+-----------
+ ID     | INTEGER | 
+(1 row)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- There should be no table on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = (SELECT oid from ux_class WHERE relname LIKE 'PUBLIC.TT1%');
+ COLUMN | TYPE | MODIFIERS 
+--------+------+-----------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- Queries executing with router executor is allowed in the same transaction
+-- with create_distributed_table
+BEGIN;
+CREATE TABLE tt1(id int);
+INSERT INTO tt1 VALUES(1);
+SELECT create_distributed_table('TT1','ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.TT1$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO tt1 VALUES(2);
+SELECT * FROM tt1 WHERE id = 1;
+ ID 
+----
+  1
+(1 row)
+
+COMMIT;
+-- Placements should be created on the worker
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = 'PUBLIC.TT1_360078'::regclass;
+ COLUMN |  TYPE   | MODIFIERS 
+--------+---------+-----------
+ ID     | INTEGER | 
+(1 row)
+
+\c - - :MASTER_HOST :MASTER_PORT
+DROP TABLE tt1;
+BEGIN;
+CREATE TABLE tt1(id int);
+SELECT create_distributed_table('TT1','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+DROP TABLE tt1;
+COMMIT;
+-- There should be no table on the worker node
+\c - - :PUBLIC_WORKER_1_HOST :WORKER_1_PORT
+SELECT "COLUMN", "TYPE", "MODIFIERS" FROM table_desc WHERE relid = (SELECT oid from ux_class WHERE  relname LIKE 'TT1%');
+ COLUMN | TYPE | MODIFIERS 
+--------+------+-----------
+(0 rows)
+
+\c - - :MASTER_HOST :MASTER_PORT
+-- Tests with create_distributed_table & DDL & DML commands
+-- Test should pass since GetPlacementListConnection can provide connections
+-- in this order of execution
+CREATE TABLE sample_table(id int);
+SELECT create_distributed_table('SAMPLE_TABLE','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+BEGIN;
+CREATE TABLE stage_table (LIKE sample_table);
+\COPY stage_table FROM stdin; -- Note that this operation is a local copy
+SELECT create_distributed_table('STAGE_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.STAGE_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+INSERT INTO sample_table SELECT * FROM stage_table;
+DROP TABLE stage_table;
+SELECT * FROM sample_table WHERE id = 3;
+ ID 
+----
+  3
+(1 row)
+
+COMMIT;
+-- Show that rows of sample_table are updated
+SELECT count(*) FROM sample_table;
+ COUNT 
+-------
+     4
+(1 row)
+
+DROP table sample_table;
+-- Test as create_distributed_table - copy - create_distributed_table - copy
+-- This combination is used by tests written by some ORMs.
+BEGIN;
+CREATE TABLE tt1(id int);
+SELECT create_distributed_table('TT1','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\COPY tt1 from stdin;
+CREATE TABLE tt2(like tt1);
+SELECT create_distributed_table('TT2','ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+\COPY tt2 from stdin;
+INSERT INTO tt1 SELECT * FROM tt2;
+SELECT * FROM tt1 WHERE id = 3;
+ ID 
+----
+  3
+(1 row)
+
+SELECT * FROM tt2 WHERE id = 6;
+ ID 
+----
+  6
+(1 row)
+
+END;
+SELECT count(*) FROM tt1;
+ COUNT 
+-------
+     6
+(1 row)
+
+-- the goal of the following test is to make sure that
+-- both create_reference_table and create_distributed_table
+-- calls creates the schemas without leading to any deadlocks
+-- first create reference table, then hash distributed table
+BEGIN;
+CREATE SCHEMA sc;
+CREATE TABLE sc.ref(a int);
+insert into sc.ref SELECT s FROM generate_series(0, 100) s;
+SELECT create_reference_table('SC.REF');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC.REF$$)
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+CREATE TABLE sc.hash(a int);
+insert into sc.hash SELECT s FROM generate_series(0, 100) s;
+SELECT create_distributed_table('SC.HASH', 'A');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC.HASH$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+-- first create hash distributed table, then reference table
+BEGIN;
+CREATE SCHEMA sc2;
+CREATE TABLE sc2.hash(a int);
+insert into sc2.hash SELECT s FROM generate_series(0, 100) s;
+SELECT create_distributed_table('SC2.HASH', 'A');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC2.HASH$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE sc2.ref(a int);
+insert into sc2.ref SELECT s FROM generate_series(0, 100) s;
+SELECT create_reference_table('SC2.REF');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC2.REF$$)
+ CREATE_REFERENCE_TABLE 
+------------------------
+ 
+(1 row)
+
+COMMIT;
+SET uxmpp.shard_count TO 4;
+BEGIN;
+CREATE SCHEMA sc3;
+CREATE TABLE sc3.alter_replica_table
+(
+	name text,
+	id int PRIMARY KEY
+);
+ALTER TABLE sc3.alter_replica_table REPLICA IDENTITY USING INDEX alter_replica_table_pkey;
+SELECT create_distributed_table('SC3.ALTER_REPLICA_TABLE', 'ID');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT run_command_on_workers($$SELECT relreplident FROM ux_class join information_schema.tables AS tables ON (ux_class.relname=tables.table_name) WHERE relname LIKE 'ALTER_REPLICA_TABLE_%' AND table_schema='SC3' LIMIT 1$$);
+ RUN_COMMAND_ON_WORKERS 
+------------------------
+ (localhost,57637,t,i)
+ (localhost,57638,t,i)
+(2 rows)
+
+BEGIN;
+CREATE SCHEMA sc4;
+CREATE TABLE sc4.alter_replica_table
+(
+	name text,
+	id int PRIMARY KEY
+);
+INSERT INTO sc4.alter_replica_table(id) SELECT generate_series(1,100);
+SET search_path = 'SC4';
+ALTER TABLE alter_replica_table REPLICA IDENTITY USING INDEX alter_replica_table_pkey;
+SELECT create_distributed_table('ALTER_REPLICA_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC4.ALTER_REPLICA_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT run_command_on_workers($$SELECT relreplident FROM ux_class join information_schema.tables AS tables ON (ux_class.relname=tables.table_name) WHERE relname LIKE 'ALTER_REPLICA_TABLE_%' AND table_schema='SC4' LIMIT 1$$);
+ RUN_COMMAND_ON_WORKERS 
+------------------------
+ (localhost,57637,t,i)
+ (localhost,57638,t,i)
+(2 rows)
+
+SET search_path = 'PUBLIC';
+BEGIN;
+CREATE SCHEMA sc5;
+CREATE TABLE sc5.alter_replica_table
+(
+	name text,
+	id int NOT NULL
+);
+INSERT INTO sc5.alter_replica_table(id) SELECT generate_series(1,100);
+ALTER TABLE sc5.alter_replica_table REPLICA IDENTITY FULL;
+SELECT create_distributed_table('SC5.ALTER_REPLICA_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC5.ALTER_REPLICA_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT run_command_on_workers($$SELECT relreplident FROM ux_class join information_schema.tables AS tables ON (ux_class.relname=tables.table_name) WHERE relname LIKE 'ALTER_REPLICA_TABLE_%' AND table_schema='SC5' LIMIT 1$$);
+ RUN_COMMAND_ON_WORKERS 
+------------------------
+ (localhost,57637,t,f)
+ (localhost,57638,t,f)
+(2 rows)
+
+BEGIN;
+CREATE SCHEMA sc6;
+CREATE TABLE sc6.alter_replica_table
+(
+	name text,
+	id int NOT NULL
+);
+INSERT INTO sc6.alter_replica_table(id) SELECT generate_series(1,100);
+CREATE UNIQUE INDEX unique_idx ON sc6.alter_replica_table(id);
+ALTER TABLE sc6.alter_replica_table REPLICA IDENTITY USING INDEX unique_idx;
+SELECT create_distributed_table('SC6.ALTER_REPLICA_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$SC6.ALTER_REPLICA_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT run_command_on_workers($$SELECT relreplident FROM ux_class join information_schema.tables AS tables ON (ux_class.relname=tables.table_name) WHERE relname LIKE 'ALTER_REPLICA_TABLE_%' AND table_schema='SC6' LIMIT 1$$);
+ RUN_COMMAND_ON_WORKERS 
+------------------------
+ (localhost,57637,t,i)
+ (localhost,57638,t,i)
+(2 rows)
+
+BEGIN;
+CREATE TABLE alter_replica_table
+(
+	name text,
+	id int NOT NULL
+);
+INSERT INTO alter_replica_table(id) SELECT generate_series(1,100);
+CREATE UNIQUE INDEX unique_idx ON alter_replica_table(id);
+ALTER TABLE alter_replica_table REPLICA IDENTITY USING INDEX unique_idx;
+SELECT create_distributed_table('ALTER_REPLICA_TABLE', 'ID');
+NOTICE:  Copying data from local table...
+NOTICE:  copying the data has completed
+DETAIL:  The local data in the table is no longer visible, but is still on disk.
+HINT:  To remove the local data, run: SELECT truncate_local_data_after_distributing_table($$PUBLIC.ALTER_REPLICA_TABLE$$)
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT run_command_on_workers($$SELECT relreplident FROM ux_class join information_schema.tables AS tables ON (ux_class.relname=tables.table_name) WHERE relname LIKE 'ALTER_REPLICA_TABLE_%' AND table_schema='PUBLIC' LIMIT 1$$);
+ RUN_COMMAND_ON_WORKERS 
+------------------------
+ (localhost,57637,t,i)
+ (localhost,57638,t,i)
+(2 rows)
+
+DROP TABLE tt1;
+DROP TABLE tt2;
+DROP TABLE alter_replica_table;
+DROP SCHEMA sc CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table SC.REF
+drop cascades to table SC.HASH
+DROP SCHEMA sc2 CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table SC2.HASH
+drop cascades to table SC2.REF
+DROP SCHEMA sc3 CASCADE;
+NOTICE:  drop cascades to table SC3.ALTER_REPLICA_TABLE
+DROP SCHEMA sc4 CASCADE;
+NOTICE:  drop cascades to table SC4.ALTER_REPLICA_TABLE
+DROP SCHEMA sc5 CASCADE;
+NOTICE:  drop cascades to table SC5.ALTER_REPLICA_TABLE
+DROP SCHEMA sc6 CASCADE;
+NOTICE:  drop cascades to table SC6.ALTER_REPLICA_TABLE
+CREATE TABLE shard_col_table (a INT, b INT);
+CREATE TABLE shard_col_table_2 (a INT, b INT);
+SELECT create_distributed_table('SHARD_COL_TABLE', 'A');
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- ensure there are no colocation group with 11 shards
+SELECT count(*) FROM ux_dist_colocation WHERE shardcount = 11;
+ COUNT 
+-------
+     0
+(1 row)
+
+UPDATE ux_dist_colocation SET shardcount = 11 WHERE colocationid IN
+(
+	SELECT colocation_id FROM uxmpp_tables WHERE table_name = 'SHARD_COL_TABLE'::regclass
+);
+SELECT create_distributed_table('SHARD_COL_TABLE_2', 'A', shard_count:=11);
+ CREATE_DISTRIBUTED_TABLE 
+--------------------------
+ 
+(1 row)
+
+-- ensure shard_col_table and shard_col_table_2 are not colocated
+SELECT a.colocation_id = b.colocation_id FROM uxmpp_tables a, uxmpp_tables b
+	WHERE a.table_name = 'SHARD_COL_TABLE'::regclass AND b.table_name = 'SHARD_COL_TABLE_2'::regclass;
+ ?COLUMN? 
+----------
+ f
+(1 row)
+
+UPDATE ux_dist_colocation SET shardcount = 12 WHERE colocationid IN
+(
+	SELECT colocation_id FROM uxmpp_tables WHERE table_name = 'SHARD_COL_TABLE'::regclass
+);
+DROP TABLE shard_col_table, shard_col_table_2;
